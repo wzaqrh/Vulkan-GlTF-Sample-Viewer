@@ -1,4 +1,66 @@
 #include "VulkanGLTFSampleViewer.h"
+#include "IniFileHelper.h"
+#include <filesystem>
+#ifdef _WIN32
+#include <windows.h>
+#include <commdlg.h>
+#endif
+
+#ifdef _WIN32
+static std::string WideToUtf8(const std::wstring& wide)
+{
+	if (wide.empty()) return {};
+	int len = WideCharToMultiByte(CP_UTF8, 0, wide.c_str(), (int)wide.size(), nullptr, 0, nullptr, nullptr);
+	if (len <= 0) return {};
+	std::string out(len, '\0');
+	WideCharToMultiByte(CP_UTF8, 0, wide.c_str(), (int)wide.size(), out.data(), len, nullptr, nullptr);
+	return out;
+}
+
+static std::string OpenModelFileDialog(const std::string& initialPathOrDir)
+{
+	wchar_t fileBuffer[MAX_PATH] = { 0 };
+	wchar_t dirBuffer[MAX_PATH] = { 0 };
+
+	if (!initialPathOrDir.empty()) {
+		const bool hasExt = std::filesystem::path(initialPathOrDir).has_extension();
+		const std::string initialDir = hasExt ? std::filesystem::path(initialPathOrDir).parent_path().string() : initialPathOrDir;
+
+		if (hasExt) {
+			std::wstring wfile;
+			int len = MultiByteToWideChar(CP_UTF8, 0, initialPathOrDir.c_str(), -1, nullptr, 0);
+			if (len > 0 && len <= MAX_PATH) {
+				wfile.resize(len - 1);
+				MultiByteToWideChar(CP_UTF8, 0, initialPathOrDir.c_str(), -1, wfile.data(), len);
+				wcsncpy_s(fileBuffer, wfile.c_str(), _TRUNCATE);
+			}
+		}
+
+		if (!initialDir.empty()) {
+			std::wstring wdir;
+			int len = MultiByteToWideChar(CP_UTF8, 0, initialDir.c_str(), -1, nullptr, 0);
+			if (len > 0 && len <= MAX_PATH) {
+				wdir.resize(len - 1);
+				MultiByteToWideChar(CP_UTF8, 0, initialDir.c_str(), -1, wdir.data(), len);
+				wcsncpy_s(dirBuffer, wdir.c_str(), _TRUNCATE);
+			}
+		}
+	}
+
+	OPENFILENAMEW ofn = {};
+	ofn.lStructSize = sizeof(ofn);
+	ofn.hwndOwner = GetActiveWindow();
+	ofn.lpstrFile = fileBuffer;
+	ofn.nMaxFile = MAX_PATH;
+	ofn.lpstrFilter = L"glTF Files (*.gltf;*.glb)\0*.gltf;*.glb\0All Files (*.*)\0*.*\0";
+	ofn.nFilterIndex = 1;
+	ofn.lpstrInitialDir = dirBuffer[0] ? dirBuffer : nullptr;
+	ofn.Flags = OFN_PATHMUSTEXIST | OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR;
+
+	if (!GetOpenFileNameW(&ofn)) return {};
+	return WideToUtf8(fileBuffer);
+}
+#endif
 
 static void ImGui_Combo(std::string uiName, std::map<int, std::string> channelMap, int& channelIndex)
 {
@@ -163,9 +225,30 @@ void VulkanGLTFSampleViewer::OnUpdateUIOverlay(vks::UIOverlay* overlay)
 
 		bool isGlb = modelGlb_;
 		int modelIndex, modelIndexOld;
-		modelIndex = modelIndexOld = getIndex(sModelAssets, modelName_);
+		modelIndex = modelIndexOld = getIndex(sModelAssets, modelFilleName_);
 		ImGui_Combo("Model", vector2map(sModelAssets), modelIndex);
 		overlay->checkBox("glTF-Binary", &isGlb);
+
+	#ifdef _WIN32
+		if (ImGui::Button("Open Model File...")) {
+			ImGuiIO& io = ImGui::GetIO();
+			const std::string iniPath = (io.IniFilename && io.IniFilename[0]) ? io.IniFilename : "imgui.ini";
+			std::string initPath = IniFileHelper::readValue(iniPath, "GLTFSampleViewer", "LastModelFile");
+			if (initPath.empty()) initPath = modelFilleName_.empty() ? getModelAssetPath() : modelFilleName_;
+			std::string picked = OpenModelFileDialog(initPath);
+			if (!picked.empty()) {
+				modelFilleName_ = picked;
+				isGlb = modelGlb_ = (vks::tools::getFileNameExtension(picked) == "glb");
+				modelIndex = modelIndexOld;
+				if (reloadModel()) {
+					IniFileHelper::writeValue(iniPath, "GLTFSampleViewer", "LastModelFile", picked);
+				}
+			}
+		}
+		if (!modelFilleName_.empty()) {
+			ImGui::TextWrapped("Model: %s", modelFilleName_.c_str());
+		}
+	#endif
 
 		overlay->checkBox("Show EnviromentMap", &showEnviromentMap_);
 		overlay->checkBox("Blur Enviroment", &enviroment_->environmentBlur);
@@ -205,7 +288,7 @@ void VulkanGLTFSampleViewer::OnUpdateUIOverlay(vks::UIOverlay* overlay)
 		}
 		if (modelIndex != modelIndexOld || isGlb != modelGlb_)
 		{
-			modelName_ = sModelAssets[modelIndex];
+			modelFilleName_ = sModelAssets[modelIndex];
 			modelGlb_ = isGlb;
 			reloadModel();
 		}

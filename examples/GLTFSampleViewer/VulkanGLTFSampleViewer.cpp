@@ -23,7 +23,7 @@ VulkanGLTFSampleViewer::VulkanGLTFSampleViewer()
 		"sky.frag"
 	};
 
-	modelName_ = "ToyCar";
+	modelFilleName_ = "ToyCar";
 	enviromentName_ = "neutral";
 }
 void MultiSampleTarget::destroy(VkDevice device)
@@ -422,12 +422,17 @@ bool VulkanGLTFSampleViewer::initScene()
 	tinygltf::TinyGLTF gltfContext;
 	if (!LoadGltfModelFromFile(gltfSkybox, getAssetPath() + "models/cube.gltf")) return false;
 #if 1
-	if (modelGlb_) {
-		if (!LoadGltfModelFromFile(gltfMdl, getModelAssetPath() + "Models/" + modelName_ + "/glTF-Binary/" + modelName_ + ".glb")) 
+	const bool isExternalModelPath = !vks::tools::getFileNameExtension(modelFilleName_).empty();
+	if (isExternalModelPath) {
+		if (!LoadGltfModelFromFile(gltfMdl, modelFilleName_))
+			return false;
+	}
+	else if (modelGlb_) {
+		if (!LoadGltfModelFromFile(gltfMdl, getModelAssetPath() + "Models/" + modelFilleName_ + "/glTF-Binary/" + modelFilleName_ + ".glb"))
 			return false;
 	}
 	else {
-		if (!LoadGltfModelFromFile(gltfMdl, getModelAssetPath() + "Models/" + modelName_ + "/glTF/" + modelName_ + ".gltf"))
+		if (!LoadGltfModelFromFile(gltfMdl, getModelAssetPath() + "Models/" + modelFilleName_ + "/glTF/" + modelFilleName_ + ".gltf"))
 			return false;
 	}
 	gltfCamera = gltfMdl;
@@ -558,12 +563,17 @@ bool VulkanGLTFSampleViewer::reloadModel()
 	tinygltf::Model gltfMdl, gltfCamera;
 	{
 		tinygltf::TinyGLTF gltfContext;
-		if (modelGlb_) {
-			if (!LoadGltfModelFromFile(gltfMdl, getModelAssetPath() + "Models/" + modelName_ + "/glTF-Binary/" + modelName_ + ".glb"))
+		const bool isExternalModelPath = !vks::tools::getFileNameExtension(modelFilleName_).empty();
+		if (isExternalModelPath) {
+			if (!LoadGltfModelFromFile(gltfMdl, modelFilleName_))
+				return false;
+		}
+		else if (modelGlb_) {
+			if (!LoadGltfModelFromFile(gltfMdl, getModelAssetPath() + "Models/" + modelFilleName_ + "/glTF-Binary/" + modelFilleName_ + ".glb"))
 				return false;
 		}
 		else {
-			if (!LoadGltfModelFromFile(gltfMdl, getModelAssetPath() + "Models/" + modelName_ + "/glTF/" + modelName_ + ".gltf"))
+			if (!LoadGltfModelFromFile(gltfMdl, getModelAssetPath() + "Models/" + modelFilleName_ + "/glTF/" + modelFilleName_ + ".gltf"))
 				return false;
 		}
 		gltfCamera = gltfMdl;

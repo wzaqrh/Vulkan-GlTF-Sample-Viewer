@@ -87,7 +87,7 @@ public:
 
 	float animationTime_ = 0.0f;
 	bool cameraFixed_ = false;
-	std::string modelName_, enviromentName_;
+	std::string modelFilleName_, enviromentName_;
 	bool modelGlb_ = false;
 
 	struct ShaderName {
