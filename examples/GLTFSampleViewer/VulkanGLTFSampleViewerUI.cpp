@@ -258,18 +258,18 @@ void VulkanGLTFSampleViewer::OnUpdateUIOverlay(vks::UIOverlay* overlay)
 		int cameraIndex = userCamera_->getCurrentIndex();
 		ConstantValue oldConstantValue = constantValue_;
 		{
-			overlay->checkBox("Enable IBL", &constantValue_.USE_IBL);
+			overlay->checkBox("Enable IBL", &constantValue_.useIbl());
 			ImGui::SliderFloat("IBL Intensity", &enviroment_->envIntensity, 0.01f, 100.0f, "%.2f", 10);
-			overlay->checkBox("Enable Punctual", &constantValue_.USE_PUNCTUAL);
+			overlay->checkBox("Enable Punctual", &constantValue_.usePunctual());
 
 			ImGui_Combo("Cameras", vector2map(userCamera_->getCameraNames()), cameraIndex);
 			ImGui::SliderFloat("Exposure", &userCamera_->Exposure, 0.001f, 64.0f, "%.2f", 2);
-			ImGui_Combo("Tone Map", sToneMappings, constantValue_.TONEMAP);
+			ImGui_Combo("Tone Map", sToneMappings, constantValue_.toneMap());
 
 			ImGui_Combo("Animations", vector2map(model_->getAnimationNames()), cameraIndex);
-			ImGui_ScrollView("Debug Channel", ImVec2(200, 200), sDebugChannels, constantValue_.DEBUG1);
+			ImGui_ScrollView("Debug Channel", ImVec2(200, 200), sDebugChannels, constantValue_.debugChannel());
 		}
-		if (memcmp(&oldConstantValue, &constantValue_, sizeof(constantValue_))) 
+		if (oldConstantValue != constantValue_)
 		{
 			preparePipelines();
 		}

@@ -6,6 +6,8 @@
 #include "Light.h"
 #include "Enviroment.h"
 #include "VulkanFrameBuffer.hpp"
+#include "GLTFPipelineManager.h"
+#include <memory>
 
 struct MultiSampleTarget 
 {
@@ -23,43 +25,6 @@ struct MultiSampleTarget
 	void destroy(VkDevice device);
 };
 
-struct ConstantValue 
-{
-	int TONEMAP = TONEMAP_KHR_PBR_NEUTRAL;
-	int USE_IBL = 1;
-	int USE_PUNCTUAL = 1;
-	int DEBUG1 = 0;
-	int USE_SKELETON = 0;
-
-	// Hash function
-	struct Hash {
-		size_t operator()(const ConstantValue& cv) const {
-			size_t hashValue = 0;
-			hashValue ^= std::hash<int>{}(cv.TONEMAP) + 0x9e3779b9 + (hashValue << 6) + (hashValue >> 2);
-			hashValue ^= std::hash<int>{}(cv.USE_IBL) + 0x9e3779b9 + (hashValue << 6) + (hashValue >> 2);
-			hashValue ^= std::hash<int>{}(cv.USE_PUNCTUAL) + 0x9e3779b9 + (hashValue << 6) + (hashValue >> 2);
-			hashValue ^= std::hash<int>{}(cv.DEBUG1) + 0x9e3779b9 + (hashValue << 6) + (hashValue >> 2);
-			hashValue ^= std::hash<int>{}(cv.USE_SKELETON) + 0x9e3779b9 + (hashValue << 6) + (hashValue >> 2);
-			return hashValue;
-		}
-	};
-
-	// Equality operator
-	bool operator==(const ConstantValue& other) const {
-		return TONEMAP == other.TONEMAP &&
-			USE_IBL == other.USE_IBL &&
-			USE_PUNCTUAL == other.USE_PUNCTUAL &&
-			DEBUG1 == other.DEBUG1 &&
-			USE_SKELETON == other.USE_SKELETON;
-	}
-
-	// Less-than operator (used for ordering in std::map and std::set)
-	bool operator<(const ConstantValue& other) const {
-		return std::tie(TONEMAP, USE_IBL, USE_PUNCTUAL, DEBUG1, USE_SKELETON)
-			< std::tie(other.TONEMAP, other.USE_IBL, other.USE_PUNCTUAL, other.DEBUG1, USE_SKELETON);
-	}
-};
-
 class VulkanGLTFSampleViewer : public VulkanExampleBase
 {
 public:
@@ -67,16 +32,7 @@ public:
 	bool showEnviromentMap_ = true;
 
 	ConstantValue constantValue_;
-
-	VkPipelineLayout modelPipelineLayout_ = VK_NULL_HANDLE;
-	struct ModelPipeline {
-		VkPipelineLayout layout = VK_NULL_HANDLE;
-		VkPipeline solid = VK_NULL_HANDLE;
-		VkPipeline wireframe = VK_NULL_HANDLE;
-	};
-	std::unordered_map<ConstantValue, ModelPipeline, ConstantValue::Hash> modelPipelineByConstant_;
-	VkPipelineLayout skyboxPipelineLayout_ = VK_NULL_HANDLE;
-	ModelPipeline skyboxPipeline_, skyboxLinearPipeline_;
+	std::unique_ptr<GLTFPipelineManager> pipelineMgr_;
 
 	MaterialFactoryPtr mtlFac_;
 	CameraFactoryPtr cameraFac_;
@@ -121,8 +77,6 @@ public:
 	void initSettings();
 	void createOpaqueFramebuffer();
 	bool initScene();
-	bool createModelPipeline(const ConstantValue& cv, ModelPipeline& mpipe);
-	bool createSkyboxPipeline(int TONEMAP, ModelPipeline& mpipe);
 	void preparePipelines();
 
 	void prepare();

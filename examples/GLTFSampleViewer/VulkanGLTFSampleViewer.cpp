@@ -23,6 +23,8 @@ VulkanGLTFSampleViewer::VulkanGLTFSampleViewer()
 		"sky.frag"
 	};
 
+	pipelineMgr_ = std::make_unique<GLTFPipelineManager>();
+
 	modelFilleName_ = "ToyCar";
 	enviromentName_ = "neutral";
 }
@@ -38,18 +40,7 @@ void MultiSampleTarget::destroy(VkDevice device)
 }
 VulkanGLTFSampleViewer::~VulkanGLTFSampleViewer()
 {
-	vkSafeDestroyPipelineLayout(this->device, skyboxPipelineLayout_, nullptr);
-	vkSafeDestroyPipeline(this->device, skyboxPipeline_.solid, nullptr);
-	vkSafeDestroyPipeline(this->device, skyboxPipeline_.wireframe, nullptr);
-	vkSafeDestroyPipeline(this->device, skyboxLinearPipeline_.solid, nullptr);
-	vkSafeDestroyPipeline(this->device, skyboxLinearPipeline_.wireframe, nullptr);
-
-	vkSafeDestroyPipelineLayout(this->device, modelPipelineLayout_, nullptr);
-	for (auto& it : modelPipelineByConstant_) {
-		vkSafeDestroyPipeline(this->device, it.second.solid, nullptr);
-		vkSafeDestroyPipeline(this->device, it.second.wireframe, nullptr);
-	}
-	modelPipelineByConstant_.clear();
+	if (pipelineMgr_) pipelineMgr_->destroy();
 	
 	multisampleTarget_.destroy(this->device);
 	if (opaqueFramebuffer_) opaqueFramebuffer_->destroy();
@@ -463,7 +454,7 @@ bool VulkanGLTFSampleViewer::initScene()
 	lightMgr_->load(gltfMdl);
 
 	model_->load(gltfMdl, *mtlFac_);
-	constantValue_.USE_SKELETON = model_->hasSkin();
+	constantValue_.useSkeleton() = model_->hasSkin();
 
 	BoundingBox bbox = model_->getWorldBBox();
 	userCamera_ = cameraFac_->creatCamera((float)width / (float)height, bbox.min, bbox.max, gltfCamera);
@@ -583,10 +574,8 @@ bool VulkanGLTFSampleViewer::reloadModel()
 
 	model_->load(gltfMdl, *mtlFac_);
 
-	constantValue_.USE_SKELETON = model_->hasSkin();
-	if (!modelPipelineByConstant_.count(constantValue_)) {
-		createModelPipeline(constantValue_, modelPipelineByConstant_[constantValue_]);
-	}
+	constantValue_.useSkeleton() = model_->hasSkin();
+	preparePipelines();
 
 	BoundingBox bbox = model_->getWorldBBox();
 	userCamera_ = cameraFac_->creatCamera((float)width / (float)height, bbox.min, bbox.max, gltfCamera);
@@ -612,172 +601,41 @@ bool VulkanGLTFSampleViewer::reloadModel()
 	return true;
 }
 
-bool VulkanGLTFSampleViewer::createSkyboxPipeline(int TONEMAP, ModelPipeline& mdlpipe)
-{
-	mdlpipe.layout = skyboxPipelineLayout_;
-
-	// Vertex input bindings and attributes
-	VkPipelineVertexInputStateCreateInfo vertexInputStateCI = vks::initializers::pipelineVertexInputStateCreateInfo();
-	const std::vector<VkVertexInputBindingDescription> vertexInputBindings = {
-		vks::initializers::vertexInputBindingDescription(0, sizeof(AnimatedModel::Vertex), VK_VERTEX_INPUT_RATE_VERTEX),
-	};
-	vertexInputStateCI.vertexBindingDescriptionCount = static_cast<uint32_t>(vertexInputBindings.size());
-	vertexInputStateCI.pVertexBindingDescriptions = vertexInputBindings.data();
-	const std::vector<VkVertexInputAttributeDescription> vertexInputAttributes = model_->getVertexAttributesDesc();
-	vertexInputStateCI.vertexAttributeDescriptionCount = static_cast<uint32_t>(vertexInputAttributes.size());
-	vertexInputStateCI.pVertexAttributeDescriptions = vertexInputAttributes.data();
-
-	VkPipelineInputAssemblyStateCreateInfo inputAssemblyStateCI = vks::initializers::pipelineInputAssemblyStateCreateInfo(VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, 0, VK_FALSE);
-	VkPipelineRasterizationStateCreateInfo rasterizationStateCI = vks::initializers::pipelineRasterizationStateCreateInfo(VK_POLYGON_MODE_FILL, VK_CULL_MODE_BACK_BIT, VK_FRONT_FACE_COUNTER_CLOCKWISE, 0);
-	VkPipelineColorBlendAttachmentState blendAttachmentStateCI = vks::initializers::pipelineColorBlendAttachmentState(0xf, VK_FALSE);
-	VkPipelineColorBlendStateCreateInfo colorBlendStateCI = vks::initializers::pipelineColorBlendStateCreateInfo(1, &blendAttachmentStateCI);
-	VkPipelineDepthStencilStateCreateInfo depthStencilStateCI = vks::initializers::pipelineDepthStencilStateCreateInfo(VK_TRUE, VK_TRUE, VK_COMPARE_OP_LESS_OR_EQUAL);
-	VkPipelineViewportStateCreateInfo viewportStateCI = vks::initializers::pipelineViewportStateCreateInfo(1, 1, 0);
-	VkPipelineMultisampleStateCreateInfo multisampleStateCI = vks::initializers::pipelineMultisampleStateCreateInfo(sampleCount_, 0);
-	const std::vector<VkDynamicState> dynamicStateEnables = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR };
-	VkPipelineDynamicStateCreateInfo dynamicStateCI = vks::initializers::pipelineDynamicStateCreateInfo(dynamicStateEnables.data(), static_cast<uint32_t>(dynamicStateEnables.size()), 0);
-
-	std::array<VkPipelineShaderStageCreateInfo, 2> shaderStages = {
-		loadShader(getSampleShadersPath() + skyboxShaderName_.vertex + ".spv", VK_SHADER_STAGE_VERTEX_BIT),
-		loadShader(getSampleShadersPath() + skyboxShaderName_.pixel + ".spv", VK_SHADER_STAGE_FRAGMENT_BIT)
-	};
-	std::vector<VkSpecializationMapEntry> constantEntries;
-	for (size_t constantId = 0; constantId < 1; ++constantId) {
-		constantEntries.push_back(vks::initializers::specializationMapEntry(constantId, sizeof(int) * constantId, sizeof(int)));
-	}
-	VkSpecializationInfo psSpec = vks::initializers::specializationInfo(constantEntries, sizeof(TONEMAP), &TONEMAP);
-	shaderStages[0].pSpecializationInfo = &psSpec;
-	shaderStages[1].pSpecializationInfo = &psSpec;
-
-	// mdlpipe.solid
-	// mdlpipe.wireframe
-	VkGraphicsPipelineCreateInfo pipelineCI = vks::initializers::pipelineCreateInfo(mdlpipe.layout, renderPass, 0);
-	pipelineCI.pVertexInputState = &vertexInputStateCI;
-	pipelineCI.pInputAssemblyState = &inputAssemblyStateCI;
-	pipelineCI.pRasterizationState = &rasterizationStateCI;
-	pipelineCI.pColorBlendState = &colorBlendStateCI;
-	pipelineCI.pMultisampleState = &multisampleStateCI;
-	pipelineCI.pViewportState = &viewportStateCI;
-	pipelineCI.pDepthStencilState = &depthStencilStateCI;
-	pipelineCI.pDynamicState = &dynamicStateCI;
-	pipelineCI.stageCount = static_cast<uint32_t>(shaderStages.size());
-	pipelineCI.pStages = shaderStages.data();
-
-	// mdlpipe.solid
-	rasterizationStateCI.polygonMode = VK_POLYGON_MODE_FILL;
-	VK_CHECK_RESULT(vkCreateGraphicsPipelines(device, pipelineCache, 1, &pipelineCI, nullptr, &mdlpipe.solid));
-
-	// mdlpipe.wireframe
-	if (deviceFeatures.fillModeNonSolid) {
-		rasterizationStateCI.polygonMode = VK_POLYGON_MODE_LINE;
-		VK_CHECK_RESULT(vkCreateGraphicsPipelines(device, pipelineCache, 1, &pipelineCI, nullptr, &mdlpipe.wireframe));
-	}
-	return true;
-}
-bool VulkanGLTFSampleViewer::createModelPipeline(const ConstantValue& cv, ModelPipeline& mdlpipe)
-{
-	mdlpipe.layout = modelPipelineLayout_;
-
-	// Vertex input bindings and attributes
-	VkPipelineVertexInputStateCreateInfo vertexInputStateCI = vks::initializers::pipelineVertexInputStateCreateInfo();
-	const std::vector<VkVertexInputBindingDescription> vertexInputBindings = {
-		vks::initializers::vertexInputBindingDescription(0, sizeof(AnimatedModel::Vertex), VK_VERTEX_INPUT_RATE_VERTEX),
-	};
-	vertexInputStateCI.vertexBindingDescriptionCount = static_cast<uint32_t>(vertexInputBindings.size());
-	vertexInputStateCI.pVertexBindingDescriptions = vertexInputBindings.data();
-	const std::vector<VkVertexInputAttributeDescription> vertexInputAttributes = model_->getVertexAttributesDesc();
-	vertexInputStateCI.vertexAttributeDescriptionCount = static_cast<uint32_t>(vertexInputAttributes.size());
-	vertexInputStateCI.pVertexAttributeDescriptions = vertexInputAttributes.data();
-
-	VkPipelineInputAssemblyStateCreateInfo inputAssemblyStateCI = vks::initializers::pipelineInputAssemblyStateCreateInfo(VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, 0, VK_FALSE);
-	VkPipelineRasterizationStateCreateInfo rasterizationStateCI = vks::initializers::pipelineRasterizationStateCreateInfo(VK_POLYGON_MODE_FILL, VK_CULL_MODE_BACK_BIT, VK_FRONT_FACE_COUNTER_CLOCKWISE, 0);
-	VkPipelineColorBlendAttachmentState blendAttachmentStateCI = vks::initializers::pipelineColorBlendAttachmentState(0xf, VK_FALSE);
-	VkPipelineColorBlendStateCreateInfo colorBlendStateCI = vks::initializers::pipelineColorBlendStateCreateInfo(1, &blendAttachmentStateCI);
-	VkPipelineDepthStencilStateCreateInfo depthStencilStateCI = vks::initializers::pipelineDepthStencilStateCreateInfo(VK_TRUE, VK_TRUE, VK_COMPARE_OP_LESS_OR_EQUAL);
-	VkPipelineViewportStateCreateInfo viewportStateCI = vks::initializers::pipelineViewportStateCreateInfo(1, 1, 0);
-	VkPipelineMultisampleStateCreateInfo multisampleStateCI = vks::initializers::pipelineMultisampleStateCreateInfo(sampleCount_, 0);
-	const std::vector<VkDynamicState> dynamicStateEnables = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR };
-	VkPipelineDynamicStateCreateInfo dynamicStateCI = vks::initializers::pipelineDynamicStateCreateInfo(dynamicStateEnables.data(), static_cast<uint32_t>(dynamicStateEnables.size()), 0);
-
-	std::array<VkPipelineShaderStageCreateInfo, 2> shaderStages = {
-		loadShader(getSampleShadersPath() + modelShaderName_.vertex + ".spv", VK_SHADER_STAGE_VERTEX_BIT),
-		loadShader(getSampleShadersPath() + modelShaderName_.pixel + ".spv", VK_SHADER_STAGE_FRAGMENT_BIT)
-	};
-	std::vector<VkSpecializationMapEntry> constantEntries;
-	for (size_t constantId = 0; constantId < sizeof(cv) / sizeof(int); ++constantId) {
-		constantEntries.push_back(vks::initializers::specializationMapEntry(constantId, sizeof(int) * constantId, sizeof(int)));
-	}
-	VkSpecializationInfo psSpec = vks::initializers::specializationInfo(constantEntries, sizeof(cv), &cv);
-	shaderStages[0].pSpecializationInfo = &psSpec;
-	shaderStages[1].pSpecializationInfo = &psSpec;
-
-	// mdlpipe.solid
-	// mdlpipe.wireframe
-	VkGraphicsPipelineCreateInfo pipelineCI = vks::initializers::pipelineCreateInfo(mdlpipe.layout, renderPass, 0);
-	pipelineCI.pVertexInputState = &vertexInputStateCI;
-	pipelineCI.pInputAssemblyState = &inputAssemblyStateCI;
-	pipelineCI.pRasterizationState = &rasterizationStateCI;
-	pipelineCI.pColorBlendState = &colorBlendStateCI;
-	pipelineCI.pMultisampleState = &multisampleStateCI;
-	pipelineCI.pViewportState = &viewportStateCI;
-	pipelineCI.pDepthStencilState = &depthStencilStateCI;
-	pipelineCI.pDynamicState = &dynamicStateCI;
-	pipelineCI.stageCount = static_cast<uint32_t>(shaderStages.size());
-	pipelineCI.pStages = shaderStages.data();
-
-	// mdlpipe.solid
-	rasterizationStateCI.polygonMode = VK_POLYGON_MODE_FILL;
-	VK_CHECK_RESULT(vkCreateGraphicsPipelines(device, pipelineCache, 1, &pipelineCI, nullptr, &mdlpipe.solid));
-
-	// mdlpipe.wireframe
-	if (deviceFeatures.fillModeNonSolid) {
-		rasterizationStateCI.polygonMode = VK_POLYGON_MODE_LINE;
-		VK_CHECK_RESULT(vkCreateGraphicsPipelines(device, pipelineCache, 1, &pipelineCI, nullptr, &mdlpipe.wireframe));
-	}
-	return true;
-}
 void VulkanGLTFSampleViewer::preparePipelines()
 {
-	if (!modelPipelineLayout_)
-	{
-		std::array<VkDescriptorSetLayout, SET_COUNT> dsLayouts = {
-			enviroment_->descriptorSetLayout,
-			cameraFac_->descriptorSetLayout,
-			lightMgr_->descriptorSetLayout,
-			mtlFac_->getDescriptorSetLayout(),
-			model_->skeletonDSLayout
-		};
-		VkPipelineLayoutCreateInfo pipelineLayoutCI = vks::initializers::pipelineLayoutCreateInfo(dsLayouts.data(), dsLayouts.size());
-		std::vector<VkPushConstantRange> pushConstantRanges = {
-			vks::initializers::pushConstantRange(VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, sizeof(PushConsts), 0),
-		};
-		pipelineLayoutCI.pushConstantRangeCount = pushConstantRanges.size();
-		pipelineLayoutCI.pPushConstantRanges = pushConstantRanges.data();
-		VK_CHECK_RESULT(vkCreatePipelineLayout(device, &pipelineLayoutCI, nullptr, &modelPipelineLayout_));
-	}
-	createModelPipeline(constantValue_, modelPipelineByConstant_[constantValue_]);
-	auto constantValueLinear = constantValue_; constantValueLinear.TONEMAP = TONEMAP_LINEAR;
-	createModelPipeline(constantValueLinear, modelPipelineByConstant_[constantValueLinear]);
+	GLTFPipelineConfig cfg;
+	cfg.device = device;
+	cfg.renderPass = renderPass;
+	cfg.pipelineCache = pipelineCache;
+	cfg.sampleCount = sampleCount_;
+	cfg.fillModeNonSolid = (deviceFeatures.fillModeNonSolid == VK_TRUE);
+	cfg.descriptorSetLayouts = {
+		enviroment_->descriptorSetLayout,
+		cameraFac_->descriptorSetLayout,
+		lightMgr_->descriptorSetLayout,
+		mtlFac_->getDescriptorSetLayout(),
+		model_->skeletonDSLayout
+	};
+	cfg.vertexAttributes = model_->getVertexAttributesDesc();
+	cfg.vertexStride = sizeof(AnimatedModel::Vertex);
+	cfg.shaderDir = getSampleShadersPath();
+	cfg.modelVertexShader = modelShaderName_.vertex;
+	cfg.modelFragmentShader = modelShaderName_.pixel;
+	cfg.skyVertexShader = skyboxShaderName_.vertex;
+	cfg.skyFragmentShader = skyboxShaderName_.pixel;
+	cfg.loadShader = [this](const std::string& file, VkShaderStageFlagBits stage) {
+		return loadShader(file, stage);
+	};
 
-	if (!skyboxPipelineLayout_)
-	{
-		std::array<VkDescriptorSetLayout, SET_COUNT> dsLayouts = {
-			enviroment_->descriptorSetLayout,
-			cameraFac_->descriptorSetLayout,
-			lightMgr_->descriptorSetLayout,
-			mtlFac_->getDescriptorSetLayout(),
-			model_->skeletonDSLayout
-		};
-		VkPipelineLayoutCreateInfo pipelineLayoutCI = vks::initializers::pipelineLayoutCreateInfo(dsLayouts.data(), dsLayouts.size());
-		std::vector<VkPushConstantRange> pushConstantRanges = {
-			vks::initializers::pushConstantRange(VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, sizeof(PushConsts), 0),
-		};
-		pipelineLayoutCI.pushConstantRangeCount = pushConstantRanges.size();
-		pipelineLayoutCI.pPushConstantRanges = pushConstantRanges.data();
-		VK_CHECK_RESULT(vkCreatePipelineLayout(device, &pipelineLayoutCI, nullptr, &skyboxPipelineLayout_));
-	}
-	if (!skyboxPipeline_.layout) createSkyboxPipeline(constantValue_.TONEMAP, skyboxPipeline_);
-	if (!skyboxLinearPipeline_.layout) createSkyboxPipeline(TONEMAP_LINEAR, skyboxLinearPipeline_);
+	assert(pipelineMgr_);
+	SAFE_ASSERT(pipelineMgr_->configure(cfg));
+
+	SAFE_ASSERT(pipelineMgr_->ensureModelPipeline(constantValue_));
+	const auto linearConstant = constantValue_.withToneMap(TONEMAP_LINEAR);
+	SAFE_ASSERT(pipelineMgr_->ensureModelPipeline(linearConstant));
+
+	SAFE_ASSERT(pipelineMgr_->ensureSkyboxPipeline(constantValue_));
+	SAFE_ASSERT(pipelineMgr_->ensureSkyboxPipeline(linearConstant));
 }
 
 void VulkanGLTFSampleViewer::drawScene(int currentBuffer)
@@ -827,14 +685,14 @@ void VulkanGLTFSampleViewer::drawScene(int currentBuffer)
 			vkCmdBindIndexBuffer(drawCmdBuffers[currentBuffer], mdl.indices.buffer, 0, VK_INDEX_TYPE_UINT32);
 		};
 
-		auto& mdl_pipe = modelPipelineByConstant_[constantValue_];
-		auto constantValueLinear = constantValue_; constantValueLinear.TONEMAP = TONEMAP_LINEAR;
-		auto& mdl_linear_pipe = modelPipelineByConstant_[constantValueLinear];
-		
-		auto& sky_pipe = skyboxPipeline_;
-		auto& sky_linear_pipe = skyboxLinearPipeline_;
+		const auto* mdl_pipe = pipelineMgr_->findModelPipeline(constantValue_);
+		const auto linearConstant = constantValue_.withToneMap(TONEMAP_LINEAR);
+		const auto* mdl_linear_pipe = pipelineMgr_->findModelPipeline(linearConstant);
+		const auto* sky_pipe = pipelineMgr_->findSkyboxPipeline(constantValue_);
+		const auto* sky_linear_pipe = pipelineMgr_->findSkyboxPipeline(linearConstant);
+		SAFE_ASSERT(mdl_pipe && mdl_linear_pipe && sky_pipe && sky_linear_pipe);
 
-		auto func_bindPipeline = [&](ModelPipeline& mpipe) {
+		auto func_bindPipeline = [&](const GLTFPipelineSet& mpipe) {
 			// bind pipeline
 			vkCmdBindPipeline(drawCmdBuffers[currentBuffer], VK_PIPELINE_BIND_POINT_GRAPHICS, wireframe_ ? mpipe.wireframe : mpipe.solid);
 			// bind descriptor set
@@ -856,7 +714,7 @@ void VulkanGLTFSampleViewer::drawScene(int currentBuffer)
 			vkCmdEndRenderPass(drawCmdBuffers[currentBuffer]);
 		};
 
-		auto func_draw = [&](Drawable& drawable, ModelPipeline& mpipe) {
+		auto func_draw = [&](Drawable& drawable, const GLTFPipelineSet& mpipe) {
 			drawable.draw(drawCmdBuffers[currentBuffer], mpipe.layout);
 		};
 		if (hasTransmission_) 
@@ -864,18 +722,18 @@ void VulkanGLTFSampleViewer::drawScene(int currentBuffer)
 			func_beginPass(opaqueFramebuffer_->renderPass, opaqueFramebuffer_->width, opaqueFramebuffer_->height, opaqueFramebuffer_->framebuffer);
 			{
 				if (showEnviromentMap_) {
-					func_bindPipeline(sky_linear_pipe);
+					func_bindPipeline(*sky_linear_pipe);
 					func_bindVboIbo(*skyBox_);
 					for (auto& drawable : skyDQG.opaqueQueue_)
-						func_draw(drawable, sky_linear_pipe);
+						func_draw(drawable, *sky_linear_pipe);
 				}
 
-				func_bindPipeline(mdl_linear_pipe);
+				func_bindPipeline(*mdl_linear_pipe);
 				func_bindVboIbo(*model_);
 				for (auto& drawable : modelDQG.opaqueQueue_)
-					func_draw(drawable, mdl_linear_pipe);
+					func_draw(drawable, *mdl_linear_pipe);
 				for (auto& drawable : modelDQG.transparentQueue_)
-					func_draw(drawable, mdl_linear_pipe);
+					func_draw(drawable, *mdl_linear_pipe);
 			}
 			func_endPass();
 
@@ -891,20 +749,20 @@ void VulkanGLTFSampleViewer::drawScene(int currentBuffer)
 			func_beginPass(renderPass, width, height, frameBuffers[currentBuffer]);
 			{
 				if (showEnviromentMap_) {
-					func_bindPipeline(sky_pipe);
+					func_bindPipeline(*sky_pipe);
 					func_bindVboIbo(*skyBox_);
 					for (auto& drawable : skyDQG.opaqueQueue_)
-						func_draw(drawable, sky_pipe);
+						func_draw(drawable, *sky_pipe);
 				}
 
-				func_bindPipeline(mdl_pipe);
+				func_bindPipeline(*mdl_pipe);
 				func_bindVboIbo(*model_);
 				for (auto& drawable : modelDQG.opaqueQueue_)
-					func_draw(drawable, mdl_pipe);
+					func_draw(drawable, *mdl_pipe);
 				for (auto& drawable : modelDQG.transmissionQueue_)
-					func_draw(drawable, mdl_pipe);
+					func_draw(drawable, *mdl_pipe);
 				for (auto& drawable : modelDQG.transparentQueue_)
-					func_draw(drawable, mdl_pipe);
+					func_draw(drawable, *mdl_pipe);
 
 				drawUI(drawCmdBuffers[currentBuffer]);
 			}
@@ -915,20 +773,20 @@ void VulkanGLTFSampleViewer::drawScene(int currentBuffer)
 			func_beginPass(renderPass, width, height, frameBuffers[currentBuffer]);
 			{
 				if (showEnviromentMap_) {
-					func_bindPipeline(sky_pipe);
+					func_bindPipeline(*sky_pipe);
 					func_bindVboIbo(*skyBox_);
 					for (auto& drawable : skyDQG.opaqueQueue_)
-						func_draw(drawable, sky_pipe);
+						func_draw(drawable, *sky_pipe);
 				}
 
-				func_bindPipeline(mdl_pipe);
+				func_bindPipeline(*mdl_pipe);
 				func_bindVboIbo(*model_);
 				for (auto& drawable : modelDQG.opaqueQueue_)
-					func_draw(drawable, mdl_pipe);
+					func_draw(drawable, *mdl_pipe);
 				for (auto& drawable : modelDQG.transmissionQueue_)
-					func_draw(drawable, mdl_pipe);
+					func_draw(drawable, *mdl_pipe);
 				for (auto& drawable : modelDQG.transparentQueue_)
-					func_draw(drawable, mdl_pipe);
+					func_draw(drawable, *mdl_pipe);
 				drawUI(drawCmdBuffers[currentBuffer]);
 			}
 			func_endPass();
