@@ -65,8 +65,8 @@ void GLTFPipelineManager::destroy()
 {
 	clearPipelineCaches();
 
-	vkSafeDestroyPipelineLayout(config_.device, modelPipelineLayout_, nullptr);
-	vkSafeDestroyPipelineLayout(config_.device, skyboxPipelineLayout_, nullptr);
+	vkSafeDestroyPipelineLayout(config_.device, modelPipelineLayout_);
+	vkSafeDestroyPipelineLayout(config_.device, skyboxPipelineLayout_);
 	modelPipelineLayout_ = VK_NULL_HANDLE;
 	skyboxPipelineLayout_ = VK_NULL_HANDLE;
 	config_ = {};
@@ -106,8 +106,8 @@ bool GLTFPipelineManager::createPipeline(const std::string& vertShader, const st
 	VkPipelineDynamicStateCreateInfo dynamicStateCI = vks::initializers::pipelineDynamicStateCreateInfo(dynamicStateEnables.data(), static_cast<uint32_t>(dynamicStateEnables.size()), 0);
 
 	std::array<VkPipelineShaderStageCreateInfo, 2> shaderStages = {
-		config_.loadShader(config_.shaderDir + vertShader + ".spv", VK_SHADER_STAGE_VERTEX_BIT),
-		config_.loadShader(config_.shaderDir + fragShader + ".spv", VK_SHADER_STAGE_FRAGMENT_BIT)
+		config_.loadShader(vertShader),
+		config_.loadShader(fragShader)
 	};
 
 	std::vector<VkSpecializationMapEntry> constantEntries;
@@ -143,8 +143,8 @@ bool GLTFPipelineManager::createPipeline(const std::string& vertShader, const st
 
 void GLTFPipelineManager::destroyPipelineSet(GLTFPipelineSet& pipelineSet) const
 {
-	vkSafeDestroyPipeline(config_.device, pipelineSet.solid, nullptr);
-	vkSafeDestroyPipeline(config_.device, pipelineSet.wireframe, nullptr);
+	vkSafeDestroyPipeline(config_.device, pipelineSet.solid);
+	vkSafeDestroyPipeline(config_.device, pipelineSet.wireframe);
 	pipelineSet.solid = VK_NULL_HANDLE;
 	pipelineSet.wireframe = VK_NULL_HANDLE;
 }
@@ -157,4 +157,3 @@ void GLTFPipelineManager::clearPipelineCaches()
 	for (auto& it : skyboxPipelines_) destroyPipelineSet(it.second);
 	skyboxPipelines_.clear();
 }
-

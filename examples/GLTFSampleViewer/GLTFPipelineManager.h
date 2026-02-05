@@ -88,7 +88,7 @@ struct GLTFPipelineConfig
 	std::string skyVertexShader;
 	std::string skyFragmentShader;
 
-	std::function<VkPipelineShaderStageCreateInfo(const std::string&, VkShaderStageFlagBits)> loadShader;
+	std::function<VkPipelineShaderStageCreateInfo(const std::string&)> loadShader;
 };
 
 class GLTFPipelineManager
@@ -119,4 +119,3 @@ private:
 	std::unordered_map<ConstantValue, GLTFPipelineSet, ConstantValue::Hash> modelPipelines_;
 	std::unordered_map<ConstantValue, GLTFPipelineSet, ConstantValue::Hash> skyboxPipelines_;
 };
-

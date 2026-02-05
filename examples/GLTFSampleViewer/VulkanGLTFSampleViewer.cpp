@@ -24,6 +24,7 @@ VulkanGLTFSampleViewer::VulkanGLTFSampleViewer()
 	};
 
 	pipelineMgr_ = std::make_unique<GLTFPipelineManager>();
+	shaderMgr_ = std::make_unique<GLTFShaderManager>();
 
 	modelFilleName_ = "ToyCar";
 	enviromentName_ = "neutral";
@@ -41,6 +42,7 @@ void MultiSampleTarget::destroy(VkDevice device)
 VulkanGLTFSampleViewer::~VulkanGLTFSampleViewer()
 {
 	if (pipelineMgr_) pipelineMgr_->destroy();
+	if (shaderMgr_) shaderMgr_->destroy();
 	
 	multisampleTarget_.destroy(this->device);
 	if (opaqueFramebuffer_) opaqueFramebuffer_->destroy();
@@ -623,8 +625,10 @@ void VulkanGLTFSampleViewer::preparePipelines()
 	cfg.modelFragmentShader = modelShaderName_.pixel;
 	cfg.skyVertexShader = skyboxShaderName_.vertex;
 	cfg.skyFragmentShader = skyboxShaderName_.pixel;
-	cfg.loadShader = [this](const std::string& file, VkShaderStageFlagBits stage) {
-		return loadShader(file, stage);
+	assert(shaderMgr_);
+	shaderMgr_->configure(device, cfg.shaderDir);
+	cfg.loadShader = [this](const std::string& shaderName) {
+		return shaderMgr_->loadShaderStage(shaderName);
 	};
 
 	assert(pipelineMgr_);

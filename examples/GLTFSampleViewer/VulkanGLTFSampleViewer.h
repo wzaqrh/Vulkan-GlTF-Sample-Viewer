@@ -7,6 +7,7 @@
 #include "Enviroment.h"
 #include "VulkanFrameBuffer.hpp"
 #include "GLTFPipelineManager.h"
+#include "GLTFShaderManager.h"
 #include <memory>
 
 struct MultiSampleTarget 
@@ -33,6 +34,7 @@ public:
 
 	ConstantValue constantValue_;
 	std::unique_ptr<GLTFPipelineManager> pipelineMgr_;
+	std::unique_ptr<GLTFShaderManager> shaderMgr_;
 
 	MaterialFactoryPtr mtlFac_;
 	CameraFactoryPtr cameraFac_;
