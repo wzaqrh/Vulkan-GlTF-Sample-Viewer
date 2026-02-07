@@ -4,6 +4,7 @@
 #include <cassert>
 #include <cctype>
 #include <cstring>
+#include <algorithm>
 #include <fstream>
 #include <iostream>
 #include <sstream>
@@ -82,7 +83,7 @@ void GLTFShaderManager::configure(VkDevice device, const std::string& shaderDir)
 		destroy();
 	}
 	device_ = device;
-	shaderDir_ = shaderDir;
+	shaderDir_ = std::filesystem::path(shaderDir);
 	cacheDir_ = std::filesystem::current_path() / "cache" / "shaders";
 	std::filesystem::create_directories(cacheDir_);
 }
@@ -100,11 +101,17 @@ void GLTFShaderManager::destroy()
 
 VkPipelineShaderStageCreateInfo GLTFShaderManager::loadShaderStage(const std::string& shaderName)
 {
+	ShaderMacroList emptyMacros;
+	return loadShaderStage(shaderName, emptyMacros);
+}
+
+VkPipelineShaderStageCreateInfo GLTFShaderManager::loadShaderStage(const std::string& shaderName, const ShaderMacroList& macros)
+{
 	assert(device_ != VK_NULL_HANDLE);
 	auto stage = parseStageFromName(shaderName);
 	assert(stage != static_cast<VkShaderStageFlagBits>(0));
 
-	auto& rec = loadOrReloadShader(shaderName);
+	auto& rec = loadOrReloadShader(shaderName, macros);
 	assert(rec.module != VK_NULL_HANDLE);
 
 	VkPipelineShaderStageCreateInfo shaderStage = {};
@@ -123,11 +130,21 @@ std::array<VkPipelineShaderStageCreateInfo, 2> GLTFShaderManager::loadShaderStag
 	};
 }
 
-GLTFShaderManager::ShaderRecord& GLTFShaderManager::loadOrReloadShader(const std::string& shaderName)
+std::array<VkPipelineShaderStageCreateInfo, 2> GLTFShaderManager::loadShaderStages(const std::string& vertexShaderName, const std::string& fragmentShaderName, const ShaderMacroList& macros)
 {
-	auto& rec = shaderByName_[shaderName];
+	return {
+		loadShaderStage(vertexShaderName, macros),
+		loadShaderStage(fragmentShaderName, macros)
+	};
+}
+
+GLTFShaderManager::ShaderRecord& GLTFShaderManager::loadOrReloadShader(const std::string& shaderName, const ShaderMacroList& macros)
+{
+	const std::string macroKey = buildMacroKey(macros);
+	const std::string recordKey = shaderName + "|" + macroKey;
+	auto& rec = shaderByName_[recordKey];
 	const std::filesystem::path sourcePath = makeSourcePath(shaderName);
-	const std::filesystem::path cacheSpvPath = buildCacheSpvPath(shaderName);
+	const std::filesystem::path cacheSpvPath = buildCacheSpvPath(shaderName, macros);
 
 	const bool sourceExists = std::filesystem::exists(sourcePath);
 	const std::filesystem::file_time_type sourceTime = sourceExists ? getNewestDependencyTime(sourcePath) : std::filesystem::file_time_type::min();
@@ -140,10 +157,19 @@ GLTFShaderManager::ShaderRecord& GLTFShaderManager::loadOrReloadShader(const std
 	std::filesystem::file_time_type cacheSpvTime = cacheSpvExists ? std::filesystem::last_write_time(cacheSpvPath) : std::filesystem::file_time_type::min();
 	bool sourceIsNewest = sourceExists && (sourceTime >= localSpvTime) && (sourceTime >= cacheSpvTime);
 	if (sourceIsNewest) {
-		if (compileToSpv(sourcePath, cacheSpvPath)) {
-			cacheSpvExists = std::filesystem::exists(cacheSpvPath);
-			cacheSpvTime = cacheSpvExists ? std::filesystem::last_write_time(cacheSpvPath) : std::filesystem::file_time_type::min();
+		if (!compileToSpv(sourcePath, cacheSpvPath, macros)) {
+			std::cout << "shader compile failed, abort load: " << sourcePath.string() << std::endl;
+			if (rec.module) {
+				vkDestroyShaderModule(device_, rec.module, nullptr);
+				rec.module = VK_NULL_HANDLE;
+			}
+			rec.cacheSpvPath.clear();
+			rec.spvTime = std::filesystem::file_time_type::min();
+			rec.sourceTime = sourceTime;
+			return rec;
 		}
+		cacheSpvExists = std::filesystem::exists(cacheSpvPath);
+		cacheSpvTime = cacheSpvExists ? std::filesystem::last_write_time(cacheSpvPath) : std::filesystem::file_time_type::min();
 	}
 
 	std::filesystem::path selectedSpvPath;
@@ -179,21 +205,72 @@ GLTFShaderManager::ShaderRecord& GLTFShaderManager::loadOrReloadShader(const std
 	return rec;
 }
 
-std::string GLTFShaderManager::buildCacheSpvPath(const std::string& shaderName) const
+std::string GLTFShaderManager::buildCacheSpvPath(const std::string& shaderName, const ShaderMacroList& macros) const
 {
-	return (cacheDir_ / (shortenCacheName(shaderName) + ".spv")).string();
+	return (cacheDir_ / (shortenCacheName(shaderName, macros) + ".spv")).string();
 }
 
-std::string GLTFShaderManager::shortenCacheName(const std::string& shaderName) const
+std::string GLTFShaderManager::shortenCacheName(const std::string& shaderName, const ShaderMacroList& macros) const
 {
 	constexpr size_t kMaxLen = 72;
 	std::string safe = shaderName;
 	for (char& c : safe) {
 		if (!(std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '-' || c == '.')) c = '_';
 	}
-	if (safe.size() <= kMaxLen) return safe;
-	const std::string md5 = calcMD5Hex(shaderName);
-	return safe.substr(0, 40) + "_" + md5;
+	const std::string macroKey = buildMacroKey(macros);
+	if (macroKey.empty() && safe.size() <= kMaxLen) return safe;
+
+	std::string name = safe;
+	bool truncated = safe.size() > kMaxLen;
+	if (!macroKey.empty()) {
+		name += "__";
+		std::vector<std::string> pairs;
+		pairs.reserve(macros.size());
+		for (const auto& m : macros) {
+			if (m.name.empty()) continue;
+			pairs.push_back(m.name + "=" + std::to_string(m.value));
+		}
+		std::sort(pairs.begin(), pairs.end());
+		bool appendedAll = true;
+		for (size_t i = 0; i < pairs.size(); ++i) {
+			const std::string& pair = pairs[i];
+			const size_t extra = pair.size() + (i + 1 < pairs.size() ? 1 : 0);
+			if (name.size() + extra > kMaxLen) {
+				appendedAll = false;
+				break;
+			}
+			name += pair;
+			if (i + 1 < pairs.size()) name += "_";
+		}
+		if (!appendedAll) truncated = true;
+	}
+
+	const std::string md5 = calcMD5Hex(safe + "|" + macroKey);
+	const size_t md5SuffixLen = 1 + md5.size();
+	size_t maxBaseLen = (kMaxLen > md5SuffixLen) ? (kMaxLen - md5SuffixLen) : 0;
+	if (name.size() > maxBaseLen) {
+		name = name.substr(0, maxBaseLen);
+		truncated = true;
+	}
+	if (truncated || name.size() > kMaxLen || !macroKey.empty()) {
+		name += "_" + md5;
+	}
+	return name;
+}
+
+std::string GLTFShaderManager::buildMacroKey(const ShaderMacroList& macros) const
+{
+	ShaderMacroList sorted = macros;
+	sorted.erase(std::remove_if(sorted.begin(), sorted.end(), [](const ShaderMacro& m) { return m.name.empty(); }), sorted.end());
+	std::sort(sorted.begin(), sorted.end(), [](const ShaderMacro& a, const ShaderMacro& b) {
+		if (a.name != b.name) return a.name < b.name;
+		return a.value < b.value;
+	});
+	std::ostringstream ss;
+	for (const auto& m : sorted) {
+		ss << m.name << "=" << m.value << ";";
+	}
+	return ss.str();
 }
 
 std::string GLTFShaderManager::calcMD5Hex(const std::string& text) const
@@ -245,13 +322,13 @@ void GLTFShaderManager::collectDependenciesRecursive(const std::filesystem::path
 		std::string includeName = line.substr(q0 + 1, q1 - q0 - 1);
 		auto includePath = sourcePath.parent_path() / includeName;
 		if (!std::filesystem::exists(includePath)) {
-			includePath = std::filesystem::path(shaderDir_) / includeName;
+			includePath = shaderDir_ / includeName;
 		}
 		collectDependenciesRecursive(includePath, visited, newestTime);
 	}
 }
 
-bool GLTFShaderManager::compileToSpv(const std::filesystem::path& sourcePath, const std::filesystem::path& outSpvPath) const
+bool GLTFShaderManager::compileToSpv(const std::filesystem::path& sourcePath, const std::filesystem::path& outSpvPath, const ShaderMacroList& macros) const
 {
 	const std::string sourceText = readTextFile(sourcePath);
 	if (sourceText.empty()) return false;
@@ -271,10 +348,15 @@ bool GLTFShaderManager::compileToSpv(const std::filesystem::path& sourcePath, co
 		if (compiler) shaderc_compiler_release(compiler);
 		return false;
 	}
-	ShadercIncludeContext includeCtx{ std::filesystem::path(shaderDir_) };
+	ShadercIncludeContext includeCtx{ shaderDir_ };
 	shaderc_compile_options_set_include_callbacks(options, shadercIncludeResolve, shadercIncludeRelease, &includeCtx);
 	shaderc_compile_options_set_target_env(options, shaderc_target_env_vulkan, shaderc_env_version_vulkan_1_0);
 	shaderc_compile_options_set_optimization_level(options, shaderc_optimization_level_performance);
+	for (const auto& m : macros) {
+		if (m.name.empty()) continue;
+		const std::string val = std::to_string(m.value);
+		shaderc_compile_options_add_macro_definition(options, m.name.c_str(), m.name.size(), val.c_str(), val.size());
+	}
 
 	shaderc_compilation_result_t result = shaderc_compile_into_spv(
 		compiler,
@@ -317,7 +399,7 @@ VkShaderStageFlagBits GLTFShaderManager::parseStageFromName(const std::string& s
 	return static_cast<VkShaderStageFlagBits>(0);
 }
 
-std::string GLTFShaderManager::makeSourcePath(const std::string& shaderName) const
+std::filesystem::path GLTFShaderManager::makeSourcePath(const std::string& shaderName) const
 {
-	return shaderDir_ + shaderName;
+	return shaderDir_ / shaderName;
 }
