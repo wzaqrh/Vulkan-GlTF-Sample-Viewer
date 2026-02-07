@@ -1,6 +1,8 @@
 #include "VulkanGLTFSampleViewer.h"
 #include "IniFileHelper.h"
+#include <cctype>
 #include <filesystem>
+#include <sstream>
 #ifdef _WIN32
 #include <windows.h>
 #include <commdlg.h>
@@ -109,6 +111,63 @@ static std::map<int, std::string> vector2map(std::vector<std::string> strlist) {
 		mapping[index++] = name;
 	}
 	return mapping;
+}
+
+static bool ParseShaderMacros(const char* text, ShaderMacros& outMacros, std::string& outError)
+{
+	outMacros.clear();
+	outError.clear();
+	if (!text) return true;
+
+	std::istringstream iss(text);
+	std::string token;
+	while (iss >> token) {
+		const size_t eq = token.find('=');
+		if (eq == std::string::npos || eq != token.rfind('=')) {
+			outError = "Invalid token (expect NAME=VALUE): " + token;
+			return false;
+		}
+		const std::string name = token.substr(0, eq);
+		const std::string valueStr = token.substr(eq + 1);
+		if (name.empty()) {
+			outError = "Macro name is empty";
+			return false;
+		}
+		for (size_t i = 0; i < name.size(); ++i) {
+			const unsigned char c = static_cast<unsigned char>(name[i]);
+			if (i == 0) {
+				if (!(std::isalpha(c) || c == '_')) {
+					outError = "Macro name must start with a letter or underscore: " + name;
+					return false;
+				}
+			} else {
+				if (!(std::isalnum(c) || c == '_')) {
+					outError = "Macro name has invalid character: " + name;
+					return false;
+				}
+			}
+		}
+		if (valueStr.empty()) {
+			outError = "Macro value is empty: " + name;
+			return false;
+		}
+		size_t pos = 0;
+		if (valueStr[0] == '+' || valueStr[0] == '-') pos = 1;
+		if (pos >= valueStr.size()) {
+			outError = "Macro value is not a number: " + valueStr;
+			return false;
+		}
+		for (; pos < valueStr.size(); ++pos) {
+			const unsigned char c = static_cast<unsigned char>(valueStr[pos]);
+			if (!std::isdigit(c)) {
+				outError = "Macro value is not a number: " + valueStr;
+				return false;
+			}
+		}
+		const int value = std::atoi(valueStr.c_str());
+		outMacros.set(name, value);
+	}
+	return true;
 }
 static std::map<int, std::string> sDebugChannels =
 {
@@ -265,6 +324,20 @@ void VulkanGLTFSampleViewer::OnUpdateUIOverlay(vks::UIOverlay* overlay)
 			ImGui_Combo("Cameras", vector2map(userCamera_->getCameraNames()), cameraIndex);
 			ImGui::SliderFloat("Exposure", &userCamera_->Exposure, 0.001f, 64.0f, "%.2f", 2);
 			ImGui_Combo("Tone Map", sToneMappings, constantValue_.toneMap());
+			ImGui::InputText("Shader Macros", shaderMacroInput_.data(), shaderMacroInput_.size());
+			ImGui::SameLine();
+			if (ImGui::Button("Apply Macros")) {
+				ShaderMacros parsedMacros;
+				if (ParseShaderMacros(shaderMacroInput_.data(), parsedMacros, shaderMacroError_)) {
+					modelShaderMacros_ = parsedMacros;
+					skyboxShaderMacros_ = parsedMacros;
+					shaderMacroError_.clear();
+					preparePipelines();
+				}
+			}
+			if (!shaderMacroError_.empty()) {
+				ImGui::TextColored(ImVec4(1, 0.3f, 0.3f, 1), "%s", shaderMacroError_.c_str());
+			}
 
 			ImGui_Combo("Animations", vector2map(model_->getAnimationNames()), cameraIndex);
 			ImGui_ScrollView("Debug Channel", ImVec2(200, 200), sDebugChannels, constantValue_.debugChannel());

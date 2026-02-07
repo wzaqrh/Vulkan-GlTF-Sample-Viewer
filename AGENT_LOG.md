@@ -127,3 +127,30 @@ Provide a readable mapping between SPV files and compile parameters
 
 ### Notes
 - Full build not verified
+## 2026-02-06
+
+### Task
+Add UI entry to edit global shader macros
+
+### Changes
+- Added macro input field and Apply button
+- Parsed NAME=VALUE tokens and updated model/skybox macros
+
+### Rationale
+Provide a simple configuration entry point for shader macros before hot reload support
+
+### Notes
+- Full build not verified
+## 2026-02-06
+
+### Task
+Fix ImGui text input by routing Windows keyboard events
+
+### Changes
+- Added OnHandleMessage override to pass WM_CHAR/WM_KEY* to ImGui
+
+### Rationale
+ImGui InputText requires keyboard events; the base handler did not forward them
+
+### Notes
+- Full build not verified

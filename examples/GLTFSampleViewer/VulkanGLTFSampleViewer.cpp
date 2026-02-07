@@ -1,4 +1,7 @@
 #include "VulkanGLTFSampleViewer.h"
+#if defined(_WIN32)
+#include <windows.h>
+#endif
 
 VulkanGLTFSampleViewer::VulkanGLTFSampleViewer() 
 {
@@ -907,3 +910,27 @@ void VulkanGLTFSampleViewer::mouseMoved(double x, double y, int32_t mouseFlag, b
 	}
 #endif
 }
+
+#if defined(_WIN32)
+void VulkanGLTFSampleViewer::OnHandleMessage(HWND, UINT uMsg, WPARAM wParam, LPARAM)
+{
+	ImGuiIO& io = ImGui::GetIO();
+	if (!ui.visible) return;
+	if (!io.WantCaptureKeyboard) return;
+
+	if (uMsg == WM_CHAR) {
+		if (wParam > 0 && wParam < 0x10000) {
+			io.AddInputCharacter((unsigned short)wParam);
+		}
+		return;
+	}
+	if (wParam < 256 && (uMsg == WM_KEYDOWN || uMsg == WM_SYSKEYDOWN)) {
+		io.KeysDown[wParam] = true;
+		return;
+	}
+	if (wParam < 256 && (uMsg == WM_KEYUP || uMsg == WM_SYSKEYUP)) {
+		io.KeysDown[wParam] = false;
+		return;
+	}
+}
+#endif

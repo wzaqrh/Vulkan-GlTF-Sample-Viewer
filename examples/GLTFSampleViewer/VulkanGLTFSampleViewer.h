@@ -8,6 +8,7 @@
 #include "VulkanFrameBuffer.hpp"
 #include "GLTFPipelineManager.h"
 #include "GLTFShaderManager.h"
+#include <array>
 #include <memory>
 
 struct MultiSampleTarget 
@@ -55,6 +56,8 @@ public:
 	ShaderName modelShaderName_, skyboxShaderName_;
 	ShaderMacros modelShaderMacros_;
 	ShaderMacros skyboxShaderMacros_;
+	std::array<char, 512> shaderMacroInput_{};
+	std::string shaderMacroError_;
 
 	MultiSampleTarget multisampleTarget_;
 	VkExtent2D attachmentSize_{};
@@ -100,6 +103,9 @@ public:
 
 	void mouseMoved(double x, double y, int32_t mouseFlag, bool& handled) override;
 	void mouseWheeled(short wheelDelta, bool& handled) override;
+#if defined(_WIN32)
+	void OnHandleMessage(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam) override;
+#endif
 };
 
 
