@@ -1,5 +1,5 @@
 #include "VulkanGLTFSampleViewer.h"
-#include "IniFileHelper.h"
+#include "ImGuiIOHelper.h"
 #include <cctype>
 #include <filesystem>
 #include <sstream>
@@ -288,11 +288,10 @@ void VulkanGLTFSampleViewer::OnUpdateUIOverlay(vks::UIOverlay* overlay)
 		ImGui_Combo("Model", vector2map(sModelAssets), modelIndex);
 		overlay->checkBox("glTF-Binary", &isGlb);
 
-	#ifdef _WIN32
+#ifdef _WIN32
 		if (ImGui::Button("Open Model File...")) {
-			ImGuiIO& io = ImGui::GetIO();
-			const std::string iniPath = (io.IniFilename && io.IniFilename[0]) ? io.IniFilename : "imgui.ini";
-			std::string initPath = IniFileHelper::readValue(iniPath, "GLTFSampleViewer", "LastModelFile");
+			std::string initPath;
+			ImGuiIOHelper::readValueApp("GLTFSampleViewer", "LastModelFile", initPath);
 			if (initPath.empty()) initPath = modelFilleName_.empty() ? getModelAssetPath() : modelFilleName_;
 			std::string picked = OpenModelFileDialog(initPath);
 			if (!picked.empty()) {
@@ -300,7 +299,7 @@ void VulkanGLTFSampleViewer::OnUpdateUIOverlay(vks::UIOverlay* overlay)
 				isGlb = modelGlb_ = (vks::tools::getFileNameExtension(picked) == "glb");
 				modelIndex = modelIndexOld;
 				if (reloadModel()) {
-					IniFileHelper::writeValue(iniPath, "GLTFSampleViewer", "LastModelFile", picked);
+					ImGuiIOHelper::writeValueApp("GLTFSampleViewer", "LastModelFile", picked);
 				}
 			}
 		}
@@ -366,4 +365,41 @@ void VulkanGLTFSampleViewer::OnUpdateUIOverlay(vks::UIOverlay* overlay)
 			reloadModel();
 		}
 	}
+	if (overlay->header("Validation"))
+	{
+		const auto oldValidation = settings;
+		ImGui::TextWrapped("Restart required to apply validation settings.");
+		overlay->checkBox("Enable Validation Layer", &settings.validation);
+		overlay->checkBox("GPU Assisted", &settings.validationGpuAssisted);
+		overlay->checkBox("GPU Assisted Reserve Binding", &settings.validationGpuAssistedReserveBinding);
+		overlay->checkBox("Synchronization", &settings.validationSync);
+		overlay->checkBox("Best Practices", &settings.validationBestPractices);
+		overlay->checkBox("Debug Printf", &settings.validationDebugPrintf);
+		
+		if (oldValidation.validation != settings.validation ||
+			oldValidation.validationGpuAssisted != settings.validationGpuAssisted ||
+			oldValidation.validationGpuAssistedReserveBinding != settings.validationGpuAssistedReserveBinding ||
+			oldValidation.validationSync != settings.validationSync ||
+			oldValidation.validationBestPractices != settings.validationBestPractices ||
+			oldValidation.validationDebugPrintf != settings.validationDebugPrintf) {
+			const std::string section = "Validation";
+			ImGuiIOHelper::writeBoolApp(section, "Enable", settings.validation);
+			ImGuiIOHelper::writeBoolApp(section, "GpuAssisted", settings.validationGpuAssisted);
+			ImGuiIOHelper::writeBoolApp(section, "GpuAssistedReserveBinding", settings.validationGpuAssistedReserveBinding);
+			ImGuiIOHelper::writeBoolApp(section, "Sync", settings.validationSync);
+			ImGuiIOHelper::writeBoolApp(section, "BestPractices", settings.validationBestPractices);
+			ImGuiIOHelper::writeBoolApp(section, "DebugPrintf", settings.validationDebugPrintf);
+		}
+	}
+}
+
+void VulkanGLTFSampleViewer::loadSettingsFromIni()
+{
+	const std::string section = "Validation";
+	ImGuiIOHelper::readBoolApp(section, "Enable", settings.validation);
+	ImGuiIOHelper::readBoolApp(section, "GpuAssisted", settings.validationGpuAssisted);
+	ImGuiIOHelper::readBoolApp(section, "GpuAssistedReserveBinding", settings.validationGpuAssistedReserveBinding);
+	ImGuiIOHelper::readBoolApp(section, "Sync", settings.validationSync);
+	ImGuiIOHelper::readBoolApp(section, "BestPractices", settings.validationBestPractices);
+	ImGuiIOHelper::readBoolApp(section, "DebugPrintf", settings.validationDebugPrintf);
 }

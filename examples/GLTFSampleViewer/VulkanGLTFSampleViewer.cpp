@@ -31,6 +31,7 @@ VulkanGLTFSampleViewer::VulkanGLTFSampleViewer()
 
 	modelFilleName_ = "ToyCar";
 	enviromentName_ = "neutral";
+	loadSettingsFromIni();
 }
 void MultiSampleTarget::destroy(VkDevice device)
 {

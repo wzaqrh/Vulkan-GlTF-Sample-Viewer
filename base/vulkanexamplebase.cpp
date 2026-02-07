@@ -121,6 +121,20 @@ VkResult VulkanExampleBase::createInstance()
 		instanceExtensions.push_back(VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME);
 	}
 
+	const bool wantsValidationFeatures = settings.validation && (
+		settings.validationGpuAssisted ||
+		settings.validationGpuAssistedReserveBinding ||
+		settings.validationSync ||
+		settings.validationBestPractices ||
+		settings.validationDebugPrintf
+	);
+	if (wantsValidationFeatures && std::find(supportedInstanceExtensions.begin(), supportedInstanceExtensions.end(), VK_EXT_VALIDATION_FEATURES_EXTENSION_NAME) != supportedInstanceExtensions.end()) {
+		instanceExtensions.push_back(VK_EXT_VALIDATION_FEATURES_EXTENSION_NAME);
+	}
+	if (settings.validationDebugPrintf && std::find(supportedInstanceExtensions.begin(), supportedInstanceExtensions.end(), VK_KHR_SHADER_NON_SEMANTIC_INFO_EXTENSION_NAME) != supportedInstanceExtensions.end()) {
+		instanceExtensions.push_back(VK_KHR_SHADER_NON_SEMANTIC_INFO_EXTENSION_NAME);
+	}
+
 	if (instanceExtensions.size() > 0) {
 		instanceCreateInfo.enabledExtensionCount = (uint32_t)instanceExtensions.size();
 		instanceCreateInfo.ppEnabledExtensionNames = instanceExtensions.data();
@@ -129,13 +143,13 @@ VkResult VulkanExampleBase::createInstance()
 	// The VK_LAYER_KHRONOS_validation contains all current validation functionality.
 	// Note that on Android this layer requires at least NDK r20
 	const char* validationLayerName = "VK_LAYER_KHRONOS_validation";
+	bool validationLayerPresent = false;
 	if (settings.validation) {
 		// Check if this layer is available at instance level
 		uint32_t instanceLayerCount;
 		vkEnumerateInstanceLayerProperties(&instanceLayerCount, nullptr);
 		std::vector<VkLayerProperties> instanceLayerProperties(instanceLayerCount);
 		vkEnumerateInstanceLayerProperties(&instanceLayerCount, instanceLayerProperties.data());
-		bool validationLayerPresent = false;
 		for (VkLayerProperties& layer : instanceLayerProperties) {
 			if (strcmp(layer.layerName, validationLayerName) == 0) {
 				validationLayerPresent = true;
@@ -147,6 +161,34 @@ VkResult VulkanExampleBase::createInstance()
 			instanceCreateInfo.enabledLayerCount = 1;
 		} else {
 			std::cerr << "Validation layer VK_LAYER_KHRONOS_validation not present, validation is disabled";
+		}
+	}
+
+	VkValidationFeaturesEXT validationFeatures = {};
+	std::vector<VkValidationFeatureEnableEXT> enabledValidationFeatures;
+	if (validationLayerPresent && wantsValidationFeatures) {
+		if (settings.validationGpuAssisted) {
+			enabledValidationFeatures.push_back(VK_VALIDATION_FEATURE_ENABLE_GPU_ASSISTED_EXT);
+		}
+		if (settings.validationBestPractices) {
+			enabledValidationFeatures.push_back(VK_VALIDATION_FEATURE_ENABLE_BEST_PRACTICES_EXT);
+		}
+		if (settings.validationGpuAssistedReserveBinding) {
+			enabledValidationFeatures.push_back(VK_VALIDATION_FEATURE_ENABLE_GPU_ASSISTED_RESERVE_BINDING_SLOT_EXT);
+		}
+		if (settings.validationSync) {
+			enabledValidationFeatures.push_back(VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT);
+		}
+		if (settings.validationDebugPrintf) {
+			enabledValidationFeatures.push_back(VK_VALIDATION_FEATURE_ENABLE_DEBUG_PRINTF_EXT);
+		}
+		if (enabledValidationFeatures.size() > 0 &&
+			std::find(supportedInstanceExtensions.begin(), supportedInstanceExtensions.end(), VK_EXT_VALIDATION_FEATURES_EXTENSION_NAME) != supportedInstanceExtensions.end()) {
+			validationFeatures.sType = VK_STRUCTURE_TYPE_VALIDATION_FEATURES_EXT;
+			validationFeatures.enabledValidationFeatureCount = static_cast<uint32_t>(enabledValidationFeatures.size());
+			validationFeatures.pEnabledValidationFeatures = enabledValidationFeatures.data();
+			validationFeatures.pNext = instanceCreateInfo.pNext;
+			instanceCreateInfo.pNext = &validationFeatures;
 		}
 	}
 	VkResult result = vkCreateInstance(&instanceCreateInfo, nullptr, &instance);

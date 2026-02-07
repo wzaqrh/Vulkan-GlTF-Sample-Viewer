@@ -27,9 +27,9 @@ std::string IniFileHelper::readValue(const std::string& iniPath, const std::stri
 	return {};
 }
 
-void IniFileHelper::writeValue(const std::string& iniPath, const std::string& section, const std::string& key, const std::string& value)
+bool IniFileHelper::writeValue(const std::string& iniPath, const std::string& section, const std::string& key, const std::string& value)
 {
-	if (value.empty()) return;
+	if (value.empty()) return false;
 
 	std::ifstream in(iniPath);
 	std::vector<std::string> lines;
@@ -78,10 +78,11 @@ void IniFileHelper::writeValue(const std::string& iniPath, const std::string& se
 	}
 
 	std::ofstream out(iniPath, std::ios::trunc);
-	if (!out.is_open()) return;
+	if (!out.is_open()) return false;
 	for (size_t i = 0; i < lines.size(); ++i) {
 		out << lines[i];
 		if (i + 1 < lines.size()) out << "\n";
 	}
+	return true;
 }
 

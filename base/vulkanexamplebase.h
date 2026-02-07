@@ -177,6 +177,16 @@ public:
 	struct Settings {
 		/** @brief Activates validation layers (and message output) when set to true */
 		bool validation = false;
+		/** @brief Enable GPU assisted validation */
+		bool validationGpuAssisted = false;
+		/** @brief Enable GPU assisted reserve binding slot */
+		bool validationGpuAssistedReserveBinding = false;
+		/** @brief Enable synchronization validation */
+		bool validationSync = false;
+		/** @brief Enable best practices validation */
+		bool validationBestPractices = false;
+		/** @brief Enable debug printf in shaders */
+		bool validationDebugPrintf = false;
 		/** @brief Set to true if fullscreen mode has been requested via command line */
 		bool fullscreen = false;
 		/** @brief Set to true if v-sync will be forced for the swapchain */

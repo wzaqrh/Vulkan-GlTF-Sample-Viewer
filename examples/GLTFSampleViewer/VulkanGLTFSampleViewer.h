@@ -100,6 +100,7 @@ public:
 	bool reloadModel();
 	void windowResized() override;
 	void OnUpdateUIOverlay(vks::UIOverlay* overlay) override;
+	void loadSettingsFromIni();
 
 	void mouseMoved(double x, double y, int32_t mouseFlag, bool& handled) override;
 	void mouseWheeled(short wheelDelta, bool& handled) override;
