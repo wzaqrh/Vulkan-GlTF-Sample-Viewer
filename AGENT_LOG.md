@@ -114,3 +114,16 @@ Align pipeline caching with shader variant system while keeping ConstantValue on
 
 ### Notes
 - Full build not verified
+## 2026-02-06
+
+### Task
+Added shader variant manifest output
+
+### Changes
+- Append shader variant records to `cache/shaders/variants.txt` on load
+
+### Rationale
+Provide a readable mapping between SPV files and compile parameters
+
+### Notes
+- Full build not verified

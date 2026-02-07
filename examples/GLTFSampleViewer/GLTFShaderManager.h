@@ -26,6 +26,7 @@ private:
 	std::string buildCacheSpvPath(const std::string& shaderName, const ShaderMacros& macros) const;
 	std::string shortenCacheName(const std::string& shaderName, const ShaderMacros& macros) const;
 	std::string buildMacroKey(const ShaderMacros& macros) const;
+	void appendVariantRecord(const std::string& spvPath, const std::string& shaderName, const ShaderMacros& macros) const;
 	std::string calcMD5Hex(const std::string& text) const;
 	std::filesystem::file_time_type getNewestDependencyTime(const std::filesystem::path& sourcePath) const;
 	void collectDependenciesRecursive(const std::filesystem::path& sourcePath, std::unordered_map<std::string, bool>& visited, std::filesystem::file_time_type& newestTime) const;

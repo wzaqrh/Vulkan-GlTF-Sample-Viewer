@@ -198,6 +198,7 @@ ShaderVariant& GLTFShaderManager::loadOrReloadShader(const std::string& shaderNa
 		}
 		rec.setCacheSpvPath(selectedSpvPath.string());
 		rec.setSpvTime(selectedSpvTime);
+		appendVariantRecord(selectedSpvPath.string(), shaderName, macros);
 	}
 	rec.setSourceTime(sourceTime);
 	return rec;
@@ -264,6 +265,14 @@ std::string GLTFShaderManager::shortenCacheName(const std::string& shaderName, c
 std::string GLTFShaderManager::buildMacroKey(const ShaderMacros& macros) const
 {
 	return macros.buildKey();
+}
+
+void GLTFShaderManager::appendVariantRecord(const std::string& spvPath, const std::string& shaderName, const ShaderMacros& macros) const
+{
+	const std::filesystem::path recordPath = cacheDir_ / "variants.txt";
+	std::ofstream out(recordPath, std::ios::app);
+	if (!out.is_open()) return;
+	out << spvPath << " | " << shaderName << " | " << buildMacroKey(macros) << "\n";
 }
 
 std::string GLTFShaderManager::calcMD5Hex(const std::string& text) const
