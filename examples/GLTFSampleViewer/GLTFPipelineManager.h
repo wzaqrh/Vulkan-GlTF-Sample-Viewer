@@ -1,6 +1,7 @@
 #pragma once
 
 #include "GLTFShaderConstants.h"
+#include "GLTFShaderVariant.h"
 #include "gltfShaderStruct.h"
 #include <functional>
 #include <string>
@@ -34,7 +35,10 @@ struct GLTFPipelineConfig
 	std::string skyVertexShader;
 	std::string skyFragmentShader;
 
-	std::function<VkPipelineShaderStageCreateInfo(const std::string&)> loadShader;
+	ShaderMacros modelMacros;
+	ShaderMacros skyboxMacros;
+
+	std::function<VkPipelineShaderStageCreateInfo(const std::string&, const ShaderMacros&)> loadShader;
 };
 
 class GLTFPipelineManager
@@ -43,17 +47,17 @@ public:
 	~GLTFPipelineManager() { destroy(); }
 
 	bool configure(const GLTFPipelineConfig& config);
-	bool ensureModelPipeline(const ConstantValue& constants);
-	bool ensureSkyboxPipeline(const ConstantValue& constants);
+	bool ensureModelPipeline(const ConstantValue& constants, const ShaderMacros& macros);
+	bool ensureSkyboxPipeline(const ConstantValue& constants, const ShaderMacros& macros);
 
-	const GLTFPipelineSet* findModelPipeline(const ConstantValue& constants) const;
-	const GLTFPipelineSet* findSkyboxPipeline(const ConstantValue& constants) const;
+	const GLTFPipelineSet* findModelPipeline(const ConstantValue& constants, const ShaderMacros& macros) const;
+	const GLTFPipelineSet* findSkyboxPipeline(const ConstantValue& constants, const ShaderMacros& macros) const;
 
 	void destroy();
 
 private:
 	bool createPipelineLayout(VkPipelineLayout& layout);
-	bool createPipeline(const std::string& vertShader, const std::string& fragShader, const ConstantValue& constants, GLTFPipelineSet& outPipeline);
+	bool createPipeline(const std::string& vertShader, const std::string& fragShader, const ConstantValue& constants, const ShaderMacros& macros, GLTFPipelineSet& outPipeline);
 	void destroyPipelineSet(GLTFPipelineSet& pipelineSet) const;
 	void clearPipelineCaches();
 
@@ -62,6 +66,6 @@ private:
 	VkPipelineLayout modelPipelineLayout_ = VK_NULL_HANDLE;
 	VkPipelineLayout skyboxPipelineLayout_ = VK_NULL_HANDLE;
 
-	std::unordered_map<ConstantValue, GLTFPipelineSet, ConstantValue::Hash> modelPipelines_;
-	std::unordered_map<ConstantValue, GLTFPipelineSet, ConstantValue::Hash> skyboxPipelines_;
+	std::unordered_map<PipelineVariantKey, GLTFPipelineSet, PipelineVariantKey::Hash> modelPipelines_;
+	std::unordered_map<PipelineVariantKey, GLTFPipelineSet, PipelineVariantKey::Hash> skyboxPipelines_;
 };

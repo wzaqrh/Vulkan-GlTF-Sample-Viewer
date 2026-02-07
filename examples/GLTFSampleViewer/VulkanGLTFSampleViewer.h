@@ -53,6 +53,8 @@ public:
 		std::string pixel;
 	};
 	ShaderName modelShaderName_, skyboxShaderName_;
+	ShaderMacros modelShaderMacros_;
+	ShaderMacros skyboxShaderMacros_;
 
 	MultiSampleTarget multisampleTarget_;
 	VkExtent2D attachmentSize_{};

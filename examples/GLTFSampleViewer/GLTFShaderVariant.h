@@ -93,7 +93,8 @@ private:
 struct PipelineVariantKey
 {
 	ConstantValue constants;
-	ShaderVariantKey shaderVariant;
+	ShaderVariantKey vertexVariant;
+	ShaderVariantKey fragmentVariant;
 
 	std::string buildKey() const;
 

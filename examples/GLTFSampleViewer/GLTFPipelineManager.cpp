@@ -21,43 +21,58 @@ bool GLTFPipelineManager::configure(const GLTFPipelineConfig& config)
 	return true;
 }
 
-bool GLTFPipelineManager::ensureModelPipeline(const ConstantValue& constants)
+static PipelineVariantKey buildPipelineKey(const ConstantValue& constants, const std::string& vertShader, const std::string& fragShader, const ShaderMacros& macros)
 {
-	if (modelPipelines_.count(constants)) return true;
+	PipelineVariantKey key;
+	key.constants = constants;
+	key.vertexVariant.shaderName = vertShader;
+	key.vertexVariant.macros = macros;
+	key.fragmentVariant.shaderName = fragShader;
+	key.fragmentVariant.macros = macros;
+	return key;
+}
+
+bool GLTFPipelineManager::ensureModelPipeline(const ConstantValue& constants, const ShaderMacros& macros)
+{
+	const PipelineVariantKey key = buildPipelineKey(constants, config_.modelVertexShader, config_.modelFragmentShader, macros);
+	if (modelPipelines_.count(key)) return true;
 
 	GLTFPipelineSet pipeline;
 	pipeline.layout = modelPipelineLayout_;
-	if (!createPipeline(config_.modelVertexShader, config_.modelFragmentShader, constants, pipeline)) {
+	if (!createPipeline(config_.modelVertexShader, config_.modelFragmentShader, constants, macros, pipeline)) {
 		destroyPipelineSet(pipeline);
 		return false;
 	}
-	modelPipelines_[constants] = pipeline;
+	modelPipelines_[key] = pipeline;
 	return true;
 }
 
-bool GLTFPipelineManager::ensureSkyboxPipeline(const ConstantValue& constants)
+bool GLTFPipelineManager::ensureSkyboxPipeline(const ConstantValue& constants, const ShaderMacros& macros)
 {
-	if (skyboxPipelines_.count(constants)) return true;
+	const PipelineVariantKey key = buildPipelineKey(constants, config_.skyVertexShader, config_.skyFragmentShader, macros);
+	if (skyboxPipelines_.count(key)) return true;
 
 	GLTFPipelineSet pipeline;
 	pipeline.layout = skyboxPipelineLayout_;
-	if (!createPipeline(config_.skyVertexShader, config_.skyFragmentShader, constants, pipeline)) {
+	if (!createPipeline(config_.skyVertexShader, config_.skyFragmentShader, constants, macros, pipeline)) {
 		destroyPipelineSet(pipeline);
 		return false;
 	}
-	skyboxPipelines_[constants] = pipeline;
+	skyboxPipelines_[key] = pipeline;
 	return true;
 }
 
-const GLTFPipelineSet* GLTFPipelineManager::findModelPipeline(const ConstantValue& constants) const
+const GLTFPipelineSet* GLTFPipelineManager::findModelPipeline(const ConstantValue& constants, const ShaderMacros& macros) const
 {
-	auto it = modelPipelines_.find(constants);
+	const PipelineVariantKey key = buildPipelineKey(constants, config_.modelVertexShader, config_.modelFragmentShader, macros);
+	auto it = modelPipelines_.find(key);
 	return (it != modelPipelines_.end()) ? &it->second : nullptr;
 }
 
-const GLTFPipelineSet* GLTFPipelineManager::findSkyboxPipeline(const ConstantValue& constants) const
+const GLTFPipelineSet* GLTFPipelineManager::findSkyboxPipeline(const ConstantValue& constants, const ShaderMacros& macros) const
 {
-	auto it = skyboxPipelines_.find(constants);
+	const PipelineVariantKey key = buildPipelineKey(constants, config_.skyVertexShader, config_.skyFragmentShader, macros);
+	auto it = skyboxPipelines_.find(key);
 	return (it != skyboxPipelines_.end()) ? &it->second : nullptr;
 }
 
@@ -84,7 +99,7 @@ bool GLTFPipelineManager::createPipelineLayout(VkPipelineLayout& layout)
 	return true;
 }
 
-bool GLTFPipelineManager::createPipeline(const std::string& vertShader, const std::string& fragShader, const ConstantValue& constants, GLTFPipelineSet& outPipeline)
+bool GLTFPipelineManager::createPipeline(const std::string& vertShader, const std::string& fragShader, const ConstantValue& constants, const ShaderMacros& macros, GLTFPipelineSet& outPipeline)
 {
 	VkPipelineVertexInputStateCreateInfo vertexInputStateCI = vks::initializers::pipelineVertexInputStateCreateInfo();
 	const std::vector<VkVertexInputBindingDescription> vertexInputBindings = {
@@ -106,8 +121,8 @@ bool GLTFPipelineManager::createPipeline(const std::string& vertShader, const st
 	VkPipelineDynamicStateCreateInfo dynamicStateCI = vks::initializers::pipelineDynamicStateCreateInfo(dynamicStateEnables.data(), static_cast<uint32_t>(dynamicStateEnables.size()), 0);
 
 	std::array<VkPipelineShaderStageCreateInfo, 2> shaderStages = {
-		config_.loadShader(vertShader),
-		config_.loadShader(fragShader)
+		config_.loadShader(vertShader, macros),
+		config_.loadShader(fragShader, macros)
 	};
 
 	std::vector<VkSpecializationMapEntry> constantEntries;

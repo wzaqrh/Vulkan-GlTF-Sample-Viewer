@@ -99,3 +99,18 @@ Align with preferred assertion style for always-initialized component members
 
 ### Notes
 - Full build not verified
+## 2026-02-06
+
+### Task
+Updated pipeline management to key by shader variants and macros
+
+### Changes
+- Pipeline cache keys now include vertex/fragment shader variants and macros
+- GLTFPipelineManager load callbacks now accept ShaderMacros
+- VulkanGLTFSampleViewer stores model/skybox macros and passes them through
+
+### Rationale
+Align pipeline caching with shader variant system while keeping ConstantValue on the pipeline side
+
+### Notes
+- Full build not verified

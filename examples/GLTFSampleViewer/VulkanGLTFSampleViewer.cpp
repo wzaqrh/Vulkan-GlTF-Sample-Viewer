@@ -625,21 +625,23 @@ void VulkanGLTFSampleViewer::preparePipelines()
 	cfg.modelFragmentShader = modelShaderName_.pixel;
 	cfg.skyVertexShader = skyboxShaderName_.vertex;
 	cfg.skyFragmentShader = skyboxShaderName_.pixel;
+	cfg.modelMacros = modelShaderMacros_;
+	cfg.skyboxMacros = skyboxShaderMacros_;
 	assert(shaderMgr_);
 	shaderMgr_->configure(device, cfg.shaderDir);
-	cfg.loadShader = [this](const std::string& shaderName) {
-		return shaderMgr_->loadShaderStage(shaderName);
+	cfg.loadShader = [this](const std::string& shaderName, const ShaderMacros& macros) {
+		return shaderMgr_->loadShaderStage(shaderName, macros);
 	};
 
 	assert(pipelineMgr_);
 	SAFE_ASSERT(pipelineMgr_->configure(cfg));
 
-	SAFE_ASSERT(pipelineMgr_->ensureModelPipeline(constantValue_));
+	SAFE_ASSERT(pipelineMgr_->ensureModelPipeline(constantValue_, cfg.modelMacros));
 	const auto linearConstant = constantValue_.withToneMap(TONEMAP_LINEAR);
-	SAFE_ASSERT(pipelineMgr_->ensureModelPipeline(linearConstant));
+	SAFE_ASSERT(pipelineMgr_->ensureModelPipeline(linearConstant, cfg.modelMacros));
 
-	SAFE_ASSERT(pipelineMgr_->ensureSkyboxPipeline(constantValue_));
-	SAFE_ASSERT(pipelineMgr_->ensureSkyboxPipeline(linearConstant));
+	SAFE_ASSERT(pipelineMgr_->ensureSkyboxPipeline(constantValue_, cfg.skyboxMacros));
+	SAFE_ASSERT(pipelineMgr_->ensureSkyboxPipeline(linearConstant, cfg.skyboxMacros));
 }
 
 void VulkanGLTFSampleViewer::drawScene(int currentBuffer)
@@ -689,11 +691,11 @@ void VulkanGLTFSampleViewer::drawScene(int currentBuffer)
 			vkCmdBindIndexBuffer(drawCmdBuffers[currentBuffer], mdl.indices.buffer, 0, VK_INDEX_TYPE_UINT32);
 		};
 
-		const auto* mdl_pipe = pipelineMgr_->findModelPipeline(constantValue_);
+		const auto* mdl_pipe = pipelineMgr_->findModelPipeline(constantValue_, modelShaderMacros_);
 		const auto linearConstant = constantValue_.withToneMap(TONEMAP_LINEAR);
-		const auto* mdl_linear_pipe = pipelineMgr_->findModelPipeline(linearConstant);
-		const auto* sky_pipe = pipelineMgr_->findSkyboxPipeline(constantValue_);
-		const auto* sky_linear_pipe = pipelineMgr_->findSkyboxPipeline(linearConstant);
+		const auto* mdl_linear_pipe = pipelineMgr_->findModelPipeline(linearConstant, modelShaderMacros_);
+		const auto* sky_pipe = pipelineMgr_->findSkyboxPipeline(constantValue_, skyboxShaderMacros_);
+		const auto* sky_linear_pipe = pipelineMgr_->findSkyboxPipeline(linearConstant, skyboxShaderMacros_);
 		SAFE_ASSERT(mdl_pipe && mdl_linear_pipe && sky_pipe && sky_linear_pipe);
 
 		auto func_bindPipeline = [&](const GLTFPipelineSet& mpipe) {
