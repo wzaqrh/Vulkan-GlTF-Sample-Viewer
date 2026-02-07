@@ -223,3 +223,71 @@ Keep app settings separate from ImGui layout ini for clearer persistence
 
 ### Notes
 - Full build not verified
+## 2026-02-06
+
+### Task
+将 GLTFSampleViewer 的 RenderGraph 源文件加入构建
+
+### Changes
+- 在 examples/CMakeLists.txt 中为 GLTFSampleViewer 递归收集 RenderGraph 与 RunnablePasses 源文件
+- 为 RenderGraph 源文件设置单独的 source_group 方便 VS 浏览
+
+### Rationale
+RenderGraph 分布在子目录下，默认的非递归收集会漏编译，需要显式加入以便引入渲染图基础设施。
+
+### Notes
+- 无
+## 2026-02-06
+
+### Task
+调整 RenderGraph 的 VS 分组层级
+
+### Changes
+- 使用 source_group(TREE ...) 让 RunnablePasses 作为 RenderGraph 的子分组显示
+
+### Rationale
+保持工程视图与目录结构一致，便于定位具体 pass。
+
+### Notes
+- 无
+## 2026-02-06
+
+### Task
+细分 RenderGraph 的 VS 分组为 RunnablePasses 子分组
+
+### Changes
+- RenderGraph 与 RunnablePasses 分别单独收集并设置 source_group
+- RunnablePasses 显示为 RenderGraph\RunnablePasses
+
+### Rationale
+按你的要求显式将 RunnablePasses 目录归入 RenderGraph 子分组，避免 TREE 分组不明确的问题。
+
+### Notes
+- 无
+## 2026-02-06
+
+### Task
+为 GLTFSampleViewer 添加全局包含路径
+
+### Changes
+- 在 CMakeLists.txt 中加入 examples/GLTFSampleViewer 的 include_directories
+
+### Rationale
+便于在工程内直接包含 GLTFSampleViewer 相关头文件，减少相对路径负担。
+
+### Notes
+- 无
+## 2026-02-06
+
+### Task
+补充 RenderGraph 文档并调整编译选项
+
+### Changes
+- 新增 examples/GLTFSampleViewer/RenderGraph/RenderGraph.md 架构说明
+- examples/CMakeLists.txt 中设置示例为 C++20，GLTFSampleViewer 启用 CRG_BUILD_STATIC
+
+### Rationale
+文档沉淀 RenderGraph 结构，便于后续接入；RenderGraph 以静态方式编译并使用更高标准以满足依赖。
+
+### Notes
+- 无

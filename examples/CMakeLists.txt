@@ -8,6 +8,26 @@ function(buildExample EXAMPLE_NAME)
 	# Main
 	file(GLOB SRCINC *.h ${EXAMPLE_FOLDER}/*.h)
 	file(GLOB SOURCE *.cpp ${BASE_HEADERS} ${EXAMPLE_FOLDER}/*.cpp ${SRCINC})
+	if(${EXAMPLE_NAME} STREQUAL "GLTFSampleViewer")
+		file(GLOB_RECURSE RENDERGRAPH_SRC
+			${EXAMPLE_FOLDER}/RenderGraph/*.cpp
+			${EXAMPLE_FOLDER}/RenderGraph/*.h
+			${EXAMPLE_FOLDER}/RenderGraph/*.hpp
+			${EXAMPLE_FOLDER}/RenderGraph/*.inl
+			${EXAMPLE_FOLDER}/RenderGraph/*.natvis
+		)
+		file(GLOB_RECURSE RENDERGRAPH_RUNNABLE_SRC
+			${EXAMPLE_FOLDER}/RenderGraph/RunnablePasses/*.cpp
+			${EXAMPLE_FOLDER}/RenderGraph/RunnablePasses/*.h
+			${EXAMPLE_FOLDER}/RenderGraph/RunnablePasses/*.hpp
+			${EXAMPLE_FOLDER}/RenderGraph/RunnablePasses/*.inl
+			${EXAMPLE_FOLDER}/RenderGraph/RunnablePasses/*.natvis
+		)
+		list(REMOVE_ITEM RENDERGRAPH_SRC ${RENDERGRAPH_RUNNABLE_SRC})
+		SET(SOURCE ${SOURCE} ${RENDERGRAPH_SRC} ${RENDERGRAPH_RUNNABLE_SRC})
+		source_group("RenderGraph" FILES ${RENDERGRAPH_SRC})
+		source_group("RenderGraph/RunnablePasses" FILES ${RENDERGRAPH_RUNNABLE_SRC})
+	endif()
 	SET(MAIN_CPP ${EXAMPLE_FOLDER}/${EXAMPLE_NAME}.cpp)
 	if(EXISTS ${EXAMPLE_FOLDER}/main.cpp)
 		SET(MAIN_CPP ${EXAMPLE_FOLDER}/main.cpp)
@@ -38,7 +58,9 @@ function(buildExample EXAMPLE_NAME)
 	if(WIN32)
 		add_executable(${EXAMPLE_NAME} WIN32 ${MAIN_CPP} ${SOURCE} ${MAIN_HEADER} ${SHADERS_GLSL} ${SHADERS_HLSL} ${README_FILES})
 		target_link_libraries(${EXAMPLE_NAME} base ${Vulkan_LIBRARY} ${WINLIBS})
+		set_target_properties(${EXAMPLE_NAME} PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
 		if(${EXAMPLE_NAME} STREQUAL "GLTFSampleViewer")
+			target_compile_definitions(${EXAMPLE_NAME} PRIVATE CRG_BUILD_STATIC)
 			set(SHADERC_LIB_DIR "${CMAKE_SOURCE_DIR}/external/shaderc/lib")
 			if(EXISTS "${CMAKE_SOURCE_DIR}/external/shaderc/include/shaderc/shaderc.h")
 				target_include_directories(${EXAMPLE_NAME} PRIVATE "${CMAKE_SOURCE_DIR}/external/shaderc/include")
@@ -60,6 +82,7 @@ function(buildExample EXAMPLE_NAME)
 	else(WIN32)
 		add_executable(${EXAMPLE_NAME} ${MAIN_CPP} ${SOURCE} ${MAIN_HEADER} ${SHADERS_GLSL} ${SHADERS_HLSL} ${README_FILES})
 		target_link_libraries(${EXAMPLE_NAME} base )
+		set_target_properties(${EXAMPLE_NAME} PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
 	endif(WIN32)
 
 	file(MAKE_DIRECTORY ${CMAKE_SOURCE_DIR}/bin)
