@@ -1,5 +1,6 @@
 #include "GLTFShaderManager.h"
 
+#include "VulkanDebug.h"
 #include "md5.h"
 #include <cassert>
 #include <cctype>
@@ -196,6 +197,7 @@ ShaderVariant& GLTFShaderManager::loadOrReloadShader(const std::string& shaderNa
 			std::cout << "load shader module failed: " << selectedSpvPath.string() << std::endl;
 			return rec;
 		}
+		vks::debugutils::setDebugName(device_, reinterpret_cast<uint64_t>(module), VK_OBJECT_TYPE_SHADER_MODULE, buildModuleDebugName(shaderName, macros));
 		rec.setCacheSpvPath(selectedSpvPath.string());
 		rec.setSpvTime(selectedSpvTime);
 		appendVariantRecord(selectedSpvPath.string(), shaderName, macros);
@@ -260,6 +262,11 @@ std::string GLTFShaderManager::shortenCacheName(const std::string& shaderName, c
 		name += "_" + md5;
 	}
 	return name;
+}
+
+std::string GLTFShaderManager::buildModuleDebugName(const std::string& shaderName, const ShaderMacros& macros) const
+{
+	return "ShaderModule." + shortenCacheName(shaderName, macros);
 }
 
 std::string GLTFShaderManager::buildMacroKey(const ShaderMacros& macros) const

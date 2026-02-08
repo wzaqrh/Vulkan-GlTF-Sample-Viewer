@@ -619,12 +619,18 @@ void VulkanGLTFSampleViewer::applyDebugLabelsToSceneResources()
 {
 	if (!debugLabel_) return;
 	debugLabel_->setDevice(device);
+	if (userCamera_) debugLabel_->setBuffer(userCamera_->uniformBuffer.buffer, "Camera.UBO");
+	if (lightMgr_) debugLabel_->setBuffer(lightMgr_->uniformBuffer.buffer, "Light.UBO");
+	if (enviroment_) debugLabel_->setBuffer(enviroment_->uniformBuffer.buffer, "Environment.UBO");
 
 	if (skyBox_) {
 		debugLabel_->setBuffer(skyBox_->vertices.buffer, "Sky.VertexBuffer");
 		debugLabel_->setBuffer(skyBox_->indices.buffer, "Sky.IndexBuffer");
 		for (size_t i = 0; i < skyBox_->images_.size(); ++i) {
 			debugLabel_->setTexture(skyBox_->images_[i], "Sky.Texture." + std::to_string(i));
+		}
+		for (size_t i = 0; i < skyBox_->materials_.size(); ++i) {
+			debugLabel_->setBuffer(skyBox_->materials_[i].uniformBuffer.buffer, "Sky.Material." + std::to_string(i) + ".UBO");
 		}
 	}
 
@@ -637,6 +643,9 @@ void VulkanGLTFSampleViewer::applyDebugLabelsToSceneResources()
 		debugLabel_->setBuffer(inst.model->indices.buffer, baseName + ".IndexBuffer");
 		for (size_t texIdx = 0; texIdx < inst.model->images_.size(); ++texIdx) {
 			debugLabel_->setTexture(inst.model->images_[texIdx], baseName + ".Texture." + std::to_string(texIdx));
+		}
+		for (size_t mtlIdx = 0; mtlIdx < inst.model->materials_.size(); ++mtlIdx) {
+			debugLabel_->setBuffer(inst.model->materials_[mtlIdx].uniformBuffer.buffer, baseName + ".Material." + std::to_string(mtlIdx) + ".UBO");
 		}
 	}
 }

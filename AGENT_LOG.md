@@ -454,3 +454,18 @@ Shadow debugging requires rendering more than one model (e.g., main model + floo
 
 ### Notes
 - Verified with `cmake -S . -B build` and `cmake --build build --target GLTFSampleViewer --config Debug`
+## 2026-02-09
+
+### Task
+Add debug names for uniform buffers and shader modules
+
+### Changes
+- Named camera/light/environment uniform buffers in `applyDebugLabelsToSceneResources()`
+- Named material uniform buffers for skybox and all scene models
+- Named shader modules in `GLTFShaderManager` right after module creation
+
+### Rationale
+Improves RenderDoc and validation readability by making UBO and shader-module ownership visible in captures.
+
+### Notes
+- Verified with `cmake --build build --target GLTFSampleViewer --config Debug`

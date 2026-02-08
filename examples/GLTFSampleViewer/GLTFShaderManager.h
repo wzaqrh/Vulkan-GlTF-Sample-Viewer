@@ -25,6 +25,7 @@ private:
 	Shader& getOrCreateShader(const std::string& shaderName);
 	std::string buildCacheSpvPath(const std::string& shaderName, const ShaderMacros& macros) const;
 	std::string shortenCacheName(const std::string& shaderName, const ShaderMacros& macros) const;
+	std::string buildModuleDebugName(const std::string& shaderName, const ShaderMacros& macros) const;
 	std::string buildMacroKey(const ShaderMacros& macros) const;
 	void appendVariantRecord(const std::string& spvPath, const std::string& shaderName, const ShaderMacros& macros) const;
 	std::string calcMD5Hex(const std::string& text) const;
