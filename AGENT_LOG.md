@@ -487,6 +487,20 @@ glTF 允许 primitive 不绑定材质（`material = -1`），也可能出现索�
 ## 2026-02-09
 
 ### Task
+将地板对齐逻辑改为“严格贴合主加载模型 AABB 底部”
+
+### Changes
+- `initScene()` 与 `reloadModel()` 中地板对齐目标从“所有非地板模型合并 AABB”改为“`sceneModels_[1]` 主模型 AABB”
+- 将 `floorYOffset_` 默认值从 `-0.005f` 调整为 `0.0f`，保证默认情况下地板上表面正好位于模型底部
+
+### Rationale
+“加载模型下方”语义应绑定主模型本体，避免额外模型影响地板高度与范围；默认零偏移可减少调试干扰，确保几何关系可预期。
+
+### Notes
+- 已执行 `cmake --build build --target GLTFSampleViewer --config Debug`，编译通过
+## 2026-02-09
+
+### Task
 Pre-add plane floor model and support XZ scaling for large test objects
 
 ### Changes

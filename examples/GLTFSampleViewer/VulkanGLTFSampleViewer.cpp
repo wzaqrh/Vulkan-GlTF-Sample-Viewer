@@ -511,11 +511,8 @@ bool VulkanGLTFSampleViewer::initScene()
 
 	if (sceneModels_.size() <= 1) return false;
 
-	BoundingBox sceneObjectBBox;
-	for (size_t i = 1; i < sceneModels_.size(); ++i) {
-		sceneObjectBBox.merge(sceneModels_[i].model->getWorldBBox().transform(sceneModels_[i].rootTransform));
-	}
-	sceneModels_[0].rootTransform = sceneModels_[0].model->makeGroundTransformForTargetBBox(sceneObjectBBox, floorScaleXZ_, floorYOffset_);
+	const BoundingBox mainModelBBox = sceneModels_[1].model->getWorldBBox().transform(sceneModels_[1].rootTransform);
+	sceneModels_[0].rootTransform = sceneModels_[0].model->makeGroundTransformForTargetBBox(mainModelBBox, floorScaleXZ_, floorYOffset_);
 	model_ = sceneModels_[1].model;
 
 	constantValue_.useSkeleton() = 0;
@@ -741,11 +738,8 @@ bool VulkanGLTFSampleViewer::reloadModel()
 
 	if (sceneModels_.size() <= 1) return false;
 
-	BoundingBox sceneObjectBBox;
-	for (size_t i = 1; i < sceneModels_.size(); ++i) {
-		sceneObjectBBox.merge(sceneModels_[i].model->getWorldBBox().transform(sceneModels_[i].rootTransform));
-	}
-	sceneModels_[0].rootTransform = sceneModels_[0].model->makeGroundTransformForTargetBBox(sceneObjectBBox, floorScaleXZ_, floorYOffset_);
+	const BoundingBox mainModelBBox = sceneModels_[1].model->getWorldBBox().transform(sceneModels_[1].rootTransform);
+	sceneModels_[0].rootTransform = sceneModels_[0].model->makeGroundTransformForTargetBBox(mainModelBBox, floorScaleXZ_, floorYOffset_);
 	model_ = sceneModels_[1].model;
 
 	constantValue_.useSkeleton() = 0;
