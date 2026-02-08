@@ -1,6 +1,16 @@
 #include "VulkanGLTFSampleViewer.h"
+#include "RenderGraph/FrameGraph.hpp"
+#include "RenderGraph/FrameGraphFunctions.hpp"
+#include "RenderGraph/GraphContext.hpp"
+#include "RenderGraph/ResourceHandler.hpp"
+#include "RenderGraph/RunnableGraph.hpp"
+#include "RenderGraph/RunnablePass.hpp"
 #if defined(_WIN32)
 #include <windows.h>
+#endif
+
+#ifndef GLTF_USE_RENDERGRAPH
+#define GLTF_USE_RENDERGRAPH 0
 #endif
 
 VulkanGLTFSampleViewer::VulkanGLTFSampleViewer() 
@@ -45,6 +55,7 @@ void MultiSampleTarget::destroy(VkDevice device)
 }
 VulkanGLTFSampleViewer::~VulkanGLTFSampleViewer()
 {
+	destroyRenderGraph();
 	if (pipelineMgr_) pipelineMgr_->destroy();
 	if (shaderMgr_) shaderMgr_->destroy();
 	
@@ -837,12 +848,15 @@ void VulkanGLTFSampleViewer::myRrenderFrame()
 	VulkanExampleBase::prepareFrame();
 
 	updateScene();
+#if GLTF_USE_RENDERGRAPH
+	renderWithRenderGraph();
+#else
 	drawScene(currentBuffer);
-
 	submitInfo.commandBufferCount = 1;
 	submitInfo.pCommandBuffers = &drawCmdBuffers[currentBuffer];
 	VK_CHECK_RESULT(vkQueueSubmit(queue, 1, &submitInfo, VK_NULL_HANDLE));
 	VulkanExampleBase::submitFrame();
+#endif
 }
 
 void VulkanGLTFSampleViewer::render()
@@ -850,6 +864,116 @@ void VulkanGLTFSampleViewer::render()
 	if (!prepared)
 		return;
 	myRrenderFrame();
+}
+#pragma endregion
+
+#pragma region renderGraph
+void VulkanGLTFSampleViewer::initRenderGraph()
+{
+	if (rgGraph_) return;
+	rgResources_ = std::make_unique<crg::ResourceHandler>();
+	rgContext_ = std::make_unique<crg::GraphContext>(
+		device,
+		pipelineCache,
+		nullptr,
+		deviceMemoryProperties,
+		deviceProperties,
+		false,
+		vkGetDeviceProcAddr
+	);
+	rgGraph_ = std::make_unique<crg::FrameGraph>(*rgResources_, "GLTFSampleViewer");
+
+	auto& pass = rgGraph_->createPass("ClearSwapchain", [this](crg::FramePass const& pass, crg::GraphContext& context, crg::RunnableGraph& graph)
+	{
+		auto pipeCallbacks = []()->crg::PipelineState { 
+			return crg::PipelineState{ crg::AccessFlags::eTransferWrite, crg::PipelineStageFlags::eTransfer }; 
+		};
+
+		crg::RunnablePass::Callbacks callbacks{
+			[](uint32_t) {},
+			crg::RunnablePass::GetPipelineStateCallback(pipeCallbacks),
+			[this](crg::RecordContext& rec, VkCommandBuffer cmd, uint32_t)
+			{
+				recordRenderGraphClear(rec, cmd);
+			}
+		};
+		return std::make_unique<crg::RunnablePass>(pass, context, graph, callbacks);
+	});
+	(void)pass;
+
+	rgRunnable_ = rgGraph_->compile(*rgContext_);
+	if (rgRunnable_) rgRunnable_->record();
+}
+
+void VulkanGLTFSampleViewer::destroyRenderGraph()
+{
+	if (rgRunnable_) rgRunnable_.reset();
+	if (rgGraph_) rgGraph_.reset();
+	if (rgContext_) rgContext_.reset();
+	if (rgResources_) rgResources_.reset();
+}
+
+void VulkanGLTFSampleViewer::renderWithRenderGraph()
+{
+	if (!rgGraph_) initRenderGraph();
+	if (!rgRunnable_) return;
+
+	crg::SemaphoreWait wait{ semaphores.presentComplete, crg::PipelineStageFlags::eColorAttachmentOutput };
+	auto waits = rgRunnable_->run(wait, queue);
+	VkSemaphore presentWait = waits.empty() ? VK_NULL_HANDLE : waits[0].semaphore;
+	if (presentWait == VK_NULL_HANDLE) return;
+
+	VkResult result = swapChain.queuePresent(queue, currentBuffer, presentWait);
+	if ((result == VK_ERROR_OUT_OF_DATE_KHR) || (result == VK_SUBOPTIMAL_KHR)) {
+		windowResize();
+		if (result == VK_ERROR_OUT_OF_DATE_KHR) return;
+	}
+	else {
+		VK_CHECK_RESULT(result);
+	}
+	VK_CHECK_RESULT(vkQueueWaitIdle(queue));
+}
+
+void VulkanGLTFSampleViewer::recordRenderGraphClear(crg::RecordContext& context, VkCommandBuffer cmd)
+{
+	VkImage image = swapChain.images[currentBuffer];
+	VkImageSubresourceRange range{};
+	range.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+	range.baseMipLevel = 0;
+	range.levelCount = 1;
+	range.baseArrayLayer = 0;
+	range.layerCount = 1;
+
+	VkImageMemoryBarrier barrier{};
+	barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+	barrier.oldLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+	barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+	barrier.srcAccessMask = 0;
+	barrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+	barrier.image = image;
+	barrier.subresourceRange = range;
+	context->vkCmdPipelineBarrier(cmd,
+		VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+		VK_PIPELINE_STAGE_TRANSFER_BIT,
+		0,
+		0, nullptr,
+		0, nullptr,
+		1, &barrier);
+
+	VkClearColorValue clearColor = { { 0.886f, 0.886f, 0.886f, 1.0f } };
+	context->vkCmdClearColorImage(cmd, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &clearColor, 1, &range);
+
+	barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+	barrier.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+	barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+	barrier.dstAccessMask = 0;
+	context->vkCmdPipelineBarrier(cmd,
+		VK_PIPELINE_STAGE_TRANSFER_BIT,
+		VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+		0,
+		0, nullptr,
+		0, nullptr,
+		1, &barrier);
 }
 #pragma endregion
 

@@ -291,3 +291,17 @@ RenderGraph 分布在子目录下，默认的非递归收集会漏编译，需要显式加入以便引入渲染图
 
 ### Notes
 - 无
+## 2026-02-06
+
+### Task
+接入 GLTFSampleViewer 最小 RenderGraph 渲染路径并修复链接错误
+
+### Changes
+- 在 VulkanGLTFSampleViewer 中加入 RenderGraph 生命周期与最小清屏 pass 执行路径
+- 修正 `crg::GraphContext` 前向声明为 `struct`，解决 `FrameGraph::createPass` 的 LNK2019
+
+### Rationale
+先用最小路径验证 RenderGraph 提交链路，再通过类型声明一致性消除 MSVC 符号修饰不匹配导致的链接失败。
+
+### Notes
+- 已执行 `cmake --build build --target GLTFSampleViewer --config Debug`，构建通过

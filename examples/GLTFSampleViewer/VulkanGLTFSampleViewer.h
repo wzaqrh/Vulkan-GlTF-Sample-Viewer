@@ -11,6 +11,15 @@
 #include <array>
 #include <memory>
 
+namespace crg
+{
+	class FrameGraph;
+	struct GraphContext;
+	class ResourceHandler;
+	class RunnableGraph;
+	class RecordContext;
+}
+
 struct MultiSampleTarget 
 {
 	struct {
@@ -36,6 +45,10 @@ public:
 	ConstantValue constantValue_;
 	std::unique_ptr<GLTFPipelineManager> pipelineMgr_;
 	std::unique_ptr<GLTFShaderManager> shaderMgr_;
+	std::unique_ptr<crg::GraphContext> rgContext_;
+	std::unique_ptr<crg::ResourceHandler> rgResources_;
+	std::unique_ptr<crg::FrameGraph> rgGraph_;
+	std::unique_ptr<crg::RunnableGraph> rgRunnable_;
 
 	MaterialFactoryPtr mtlFac_;
 	CameraFactoryPtr cameraFac_;
@@ -94,6 +107,10 @@ public:
 	void drawScene(int currentBuffer);
 	void myRrenderFrame();
 	void render() override;
+	void initRenderGraph();
+	void destroyRenderGraph();
+	void renderWithRenderGraph();
+	void recordRenderGraphClear(crg::RecordContext& context, VkCommandBuffer cmd);
 #pragma endregion
 
 	bool reloadEnviroment();
