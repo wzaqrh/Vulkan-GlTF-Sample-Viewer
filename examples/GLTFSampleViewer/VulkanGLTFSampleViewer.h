@@ -54,6 +54,19 @@ struct SceneDrawBatch
 	DrawableQueueGroup drawables;
 };
 
+struct ShadowPassResources
+{
+	uint32_t mapSize = 1024;
+	CameraUniforms cameraParams{};
+	std::shared_ptr<vks::Framebuffer> framebuffer;
+	vks::Buffer cameraUniformBuffer;
+	VkDescriptorSet cameraDescriptorSet = VK_NULL_HANDLE;
+	VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
+	VkPipeline pipeline = VK_NULL_HANDLE;
+
+	void destroy(VkDevice device);
+};
+
 class VulkanGLTFSampleViewer : public VulkanExampleBase
 {
 public:
@@ -99,6 +112,7 @@ public:
 	VkExtent2D attachmentSize_{};
 	bool useSampleShading_ = false;
 	VkSampleCountFlagBits sampleCount_ = VK_SAMPLE_COUNT_1_BIT;
+	ShadowPassResources shadowPass_;
 
 	std::shared_ptr<vks::Framebuffer> opaqueFramebuffer_;
 	bool hasTransmission_ = false;
@@ -122,6 +136,8 @@ public:
 	void applyDebugLabelsToSceneResources();
 	BoundingBox getSceneBoundingBox() const;
 	void buildSceneDrawBatches(std::vector<SceneDrawBatch>& sceneBatches) const;
+	bool createShadowPassResources();
+	void updateShadowCamera();
 	bool initScene();
 	void preparePipelines();
 
@@ -130,6 +146,7 @@ public:
 
 #pragma region render
 	void updateScene();
+	void recordShadowCasterPass(VkCommandBuffer cmd, std::vector<SceneDrawBatch>& sceneBatches);
 	void recordScenePasses(VkCommandBuffer cmd, int currentBuffer);
 	void drawScene(int currentBuffer);
 	void myRrenderFrame();

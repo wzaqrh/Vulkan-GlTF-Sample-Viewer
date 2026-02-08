@@ -1,0 +1,44 @@
+#version 450
+
+layout(constant_id = 4) const int USE_SKELETON = 0;
+
+layout(location = 0) in vec4 inPos;
+layout(location = 6) in uvec4 inJointIndices;
+layout(location = 7) in vec4 inJointWeights;
+
+layout(push_constant) uniform PushConsts {
+	mat4 u_ModelMatrix;
+} pushConstants;
+
+#define CAMERA_SET 1
+#define CAMERA_BINDING 0
+layout(std140, set = CAMERA_SET, binding = CAMERA_BINDING) uniform CameraUniforms
+{
+	mat4 u_ViewMatrix;
+	mat4 u_ProjectionMatrix;
+	vec3 u_Camera;
+	float u_Exposure;
+};
+
+#define MODEL_SET 4
+#define SKELETON_BINDING 0
+layout(std140, set = MODEL_SET, binding = SKELETON_BINDING) readonly buffer JointMatrices
+{
+	mat4 jointMatrices[];
+};
+
+void main()
+{
+	mat4 modelMatrix = pushConstants.u_ModelMatrix;
+	if (USE_SKELETON != 0)
+	{
+		mat4 skinMat =
+			inJointWeights.x * jointMatrices[int(inJointIndices.x)] +
+			inJointWeights.y * jointMatrices[int(inJointIndices.y)] +
+			inJointWeights.z * jointMatrices[int(inJointIndices.z)] +
+			inJointWeights.w * jointMatrices[int(inJointIndices.w)];
+		modelMatrix = modelMatrix * skinMat;
+	}
+	vec4 worldPos = modelMatrix * inPos;
+	gl_Position = u_ProjectionMatrix * u_ViewMatrix * worldPos;
+}

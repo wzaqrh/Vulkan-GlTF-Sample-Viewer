@@ -62,6 +62,7 @@ def main() -> int:
     shaders = [
         (script_dir / "gltf.vert", []),
         (script_dir / "gltf2.frag", []),
+        (script_dir / "shadow_caster.vert", []),
         (script_dir / "sky.vert", []),
         (script_dir / "sky.frag", []),
     ]

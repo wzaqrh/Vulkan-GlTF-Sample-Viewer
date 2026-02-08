@@ -6,6 +6,7 @@
 #include "RenderGraph/RunnableGraph.hpp"
 #include "RenderGraph/RunnablePass.hpp"
 #include <filesystem>
+#include <limits>
 #if defined(_WIN32)
 #include <windows.h>
 #endif
@@ -51,11 +52,24 @@ void MultiSampleTarget::destroy(VkDevice device)
 	vkSafeDestroyImageView(device, this->depth.view, nullptr);
 	vkSafeFreeMemory(device, this->depth.memory, nullptr);
 }
+void ShadowPassResources::destroy(VkDevice device)
+{
+	cameraUniformBuffer.destroy();
+	if (framebuffer) framebuffer->destroy();
+	vkSafeDestroyPipeline(device, pipeline);
+	vkSafeDestroyPipelineLayout(device, pipelineLayout);
+	pipeline = VK_NULL_HANDLE;
+	pipelineLayout = VK_NULL_HANDLE;
+	cameraDescriptorSet = VK_NULL_HANDLE;
+	framebuffer.reset();
+	cameraParams = {};
+}
 VulkanGLTFSampleViewer::~VulkanGLTFSampleViewer()
 {
 	destroyRenderGraph();
 	if (pipelineMgr_) pipelineMgr_->destroy();
 	if (shaderMgr_) shaderMgr_->destroy();
+	shadowPass_.destroy(device);
 	
 	multisampleTarget_.destroy(this->device);
 	if (opaqueFramebuffer_) opaqueFramebuffer_->destroy();
@@ -685,8 +699,202 @@ void VulkanGLTFSampleViewer::buildSceneDrawBatches(std::vector<SceneDrawBatch>& 
 		SceneDrawBatch batch;
 		batch.model = inst.model.get();
 		inst.model->getDrawableQueueGroup(batch.drawables, *userCamera_, inst.rootTransform);
-		sceneBatches.push_back(batch);
+			sceneBatches.push_back(batch);
+		}
+}
+
+bool VulkanGLTFSampleViewer::createShadowPassResources()
+{
+	shadowPass_.destroy(device);
+	if (!model_ || !cameraFac_ || !mtlFac_ || !enviroment_ || !lightMgr_) return false;
+
+	shadowPass_.framebuffer = std::make_shared<vks::Framebuffer>(vulkanDevice);
+	shadowPass_.framebuffer->width = shadowPass_.mapSize;
+	shadowPass_.framebuffer->height = shadowPass_.mapSize;
+	shadowPass_.framebuffer->addAttachment(vks::makeAttachmentCreateInfo(
+		shadowPass_.mapSize, shadowPass_.mapSize,
+		depthFormat,
+		VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+		VK_SAMPLE_COUNT_1_BIT,
+		VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_STORE_OP_STORE,
+		VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL
+	));
+	std::vector<VkSubpassDependency> dependencies(2);
+	{
+		auto& dep0 = dependencies[0];
+		dep0.srcSubpass = VK_SUBPASS_EXTERNAL;
+		dep0.dstSubpass = 0;
+		dep0.srcStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+		dep0.dstStageMask = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+		dep0.srcAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+		dep0.dstAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+		dep0.dependencyFlags = VK_DEPENDENCY_BY_REGION_BIT;
+
+		auto& dep1 = dependencies[1];
+		dep1.srcSubpass = 0;
+		dep1.dstSubpass = VK_SUBPASS_EXTERNAL;
+		dep1.srcStageMask = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+		dep1.dstStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+		dep1.srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+		dep1.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+		dep1.dependencyFlags = VK_DEPENDENCY_BY_REGION_BIT;
 	}
+	VK_CHECK_RESULT(shadowPass_.framebuffer->createRenderPass(dependencies));
+	VK_CHECK_RESULT(shadowPass_.framebuffer->createSampler(VK_FILTER_LINEAR, VK_FILTER_LINEAR, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER));
+
+	VkDescriptorSetAllocateInfo allocInfo = vks::initializers::descriptorSetAllocateInfo(descriptorPool, &cameraFac_->descriptorSetLayout, 1);
+	VK_CHECK_RESULT(vkAllocateDescriptorSets(device, &allocInfo, &shadowPass_.cameraDescriptorSet));
+	VK_CHECK_RESULT(vulkanDevice->createBuffer(
+		VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
+		VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+		&shadowPass_.cameraUniformBuffer,
+		sizeof(CameraUniforms)));
+	std::vector<VkWriteDescriptorSet> writeDescriptorSet;
+	writeDescriptorSet.push_back(vks::initializers::writeDescriptorSet(
+		shadowPass_.cameraDescriptorSet,
+		VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+		CAMERA_BINDING,
+		&shadowPass_.cameraUniformBuffer.descriptor));
+	vkUpdateDescriptorSets(device, static_cast<uint32_t>(writeDescriptorSet.size()), writeDescriptorSet.data(), 0, nullptr);
+
+	std::array<VkDescriptorSetLayout, SET_COUNT> descriptorSetLayouts = {
+		enviroment_->descriptorSetLayout,
+		cameraFac_->descriptorSetLayout,
+		lightMgr_->descriptorSetLayout,
+		mtlFac_->getDescriptorSetLayout(),
+		model_->skeletonDSLayout
+	};
+	VkPipelineLayoutCreateInfo pipelineLayoutCI = vks::initializers::pipelineLayoutCreateInfo(descriptorSetLayouts.data(), descriptorSetLayouts.size());
+	std::vector<VkPushConstantRange> pushConstantRanges = {
+		vks::initializers::pushConstantRange(VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, sizeof(PushConsts), 0),
+	};
+	pipelineLayoutCI.pushConstantRangeCount = static_cast<uint32_t>(pushConstantRanges.size());
+	pipelineLayoutCI.pPushConstantRanges = pushConstantRanges.data();
+	VK_CHECK_RESULT(vkCreatePipelineLayout(device, &pipelineLayoutCI, nullptr, &shadowPass_.pipelineLayout));
+
+	VkPipelineVertexInputStateCreateInfo vertexInputStateCI = vks::initializers::pipelineVertexInputStateCreateInfo();
+	const std::vector<VkVertexInputBindingDescription> vertexInputBindings = {
+		vks::initializers::vertexInputBindingDescription(0, sizeof(AnimatedModel::Vertex), VK_VERTEX_INPUT_RATE_VERTEX),
+	};
+	auto vertexAttributes = model_->getVertexAttributesDesc();
+	vertexInputStateCI.vertexBindingDescriptionCount = static_cast<uint32_t>(vertexInputBindings.size());
+	vertexInputStateCI.pVertexBindingDescriptions = vertexInputBindings.data();
+	vertexInputStateCI.vertexAttributeDescriptionCount = static_cast<uint32_t>(vertexAttributes.size());
+	vertexInputStateCI.pVertexAttributeDescriptions = vertexAttributes.data();
+
+	VkPipelineInputAssemblyStateCreateInfo inputAssemblyStateCI = vks::initializers::pipelineInputAssemblyStateCreateInfo(VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, 0, VK_FALSE);
+	VkPipelineRasterizationStateCreateInfo rasterizationStateCI = vks::initializers::pipelineRasterizationStateCreateInfo(
+		VK_POLYGON_MODE_FILL, VK_CULL_MODE_BACK_BIT, VK_FRONT_FACE_COUNTER_CLOCKWISE, 0);
+	VkPipelineDepthStencilStateCreateInfo depthStencilStateCI = vks::initializers::pipelineDepthStencilStateCreateInfo(
+		VK_TRUE, VK_TRUE, VK_COMPARE_OP_LESS_OR_EQUAL);
+	VkPipelineViewportStateCreateInfo viewportStateCI = vks::initializers::pipelineViewportStateCreateInfo(1, 1, 0);
+	VkPipelineMultisampleStateCreateInfo multisampleStateCI = vks::initializers::pipelineMultisampleStateCreateInfo(VK_SAMPLE_COUNT_1_BIT, 0);
+	const std::vector<VkDynamicState> dynamicStateEnables = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR };
+	VkPipelineDynamicStateCreateInfo dynamicStateCI = vks::initializers::pipelineDynamicStateCreateInfo(
+		dynamicStateEnables.data(), static_cast<uint32_t>(dynamicStateEnables.size()), 0);
+	VkPipelineColorBlendStateCreateInfo colorBlendStateCI = vks::initializers::pipelineColorBlendStateCreateInfo(0, nullptr);
+
+	VkPipelineShaderStageCreateInfo shaderStage = shaderMgr_->loadShaderStage("shadow_caster.vert", modelShaderMacros_);
+	std::vector<VkSpecializationMapEntry> constantEntries;
+	constantEntries.reserve(ConstantValue::kCount);
+	for (size_t constantId = 0; constantId < ConstantValue::kCount; ++constantId) {
+		constantEntries.push_back(vks::initializers::specializationMapEntry(
+			static_cast<uint32_t>(constantId),
+			static_cast<uint32_t>(sizeof(int) * constantId),
+			sizeof(int)));
+	}
+	VkSpecializationInfo specInfo = vks::initializers::specializationInfo(constantEntries, constantValue_.byteSize(), constantValue_.data());
+	shaderStage.pSpecializationInfo = &specInfo;
+
+	VkGraphicsPipelineCreateInfo pipelineCI = vks::initializers::pipelineCreateInfo(shadowPass_.pipelineLayout, shadowPass_.framebuffer->renderPass, 0);
+	pipelineCI.pVertexInputState = &vertexInputStateCI;
+	pipelineCI.pInputAssemblyState = &inputAssemblyStateCI;
+	pipelineCI.pRasterizationState = &rasterizationStateCI;
+	pipelineCI.pColorBlendState = &colorBlendStateCI;
+	pipelineCI.pMultisampleState = &multisampleStateCI;
+	pipelineCI.pViewportState = &viewportStateCI;
+	pipelineCI.pDepthStencilState = &depthStencilStateCI;
+	pipelineCI.pDynamicState = &dynamicStateCI;
+	pipelineCI.stageCount = 1;
+	pipelineCI.pStages = &shaderStage;
+	VK_CHECK_RESULT(vkCreateGraphicsPipelines(device, pipelineCache, 1, &pipelineCI, nullptr, &shadowPass_.pipeline));
+	if (debugLabel_) {
+		debugLabel_->setRenderPass(shadowPass_.framebuffer->renderPass, "ShadowPass.RenderPass");
+		debugLabel_->setFramebuffer(shadowPass_.framebuffer->framebuffer, "ShadowPass.Framebuffer");
+		debugLabel_->setImage(shadowPass_.framebuffer->attachments[0].image, "ShadowPass.Depth.Image");
+		debugLabel_->setImageView(shadowPass_.framebuffer->attachments[0].view, "ShadowPass.Depth.View");
+		debugLabel_->setBuffer(shadowPass_.cameraUniformBuffer.buffer, "ShadowPass.Camera.UBO");
+		debugLabel_->setPipelineLayout(shadowPass_.pipelineLayout, "ShadowPass.PipelineLayout");
+		debugLabel_->setPipeline(shadowPass_.pipeline, "ShadowPass.Pipeline");
+	}
+
+	updateShadowCamera();
+	return true;
+}
+
+void VulkanGLTFSampleViewer::updateShadowCamera()
+{
+	if (!model_ || !lightMgr_ || !shadowPass_.cameraUniformBuffer.buffer || sceneModels_.empty()) return;
+
+	glm::vec3 lightDir = glm::normalize(glm::vec3(-0.6f, -1.0f, -0.2f));
+	for (int i = 0; i < lightMgr_->params.u_LightCount; ++i) {
+		const auto& light = lightMgr_->params.u_Lights[i];
+		if (light.type == LightType_Directional) {
+			lightDir = glm::normalize(light.direction);
+			break;
+		}
+	}
+	if (glm::length(lightDir) < 1e-5f) lightDir = glm::normalize(glm::vec3(-0.6f, -1.0f, -0.2f));
+
+	const BoundingBox bbox = getSceneBoundingBox();
+	const glm::vec3 center = (bbox.min + bbox.max) * 0.5f;
+	const glm::vec3 extent = glm::max(bbox.max - bbox.min, glm::vec3(0.001f));
+	const float radius = std::max(glm::length(extent) * 0.5f, 1.0f);
+	const glm::vec3 eye = center - lightDir * (radius * 2.5f);
+	const glm::vec3 up = (std::abs(glm::dot(lightDir, glm::vec3(0.0f, 1.0f, 0.0f))) > 0.99f)
+		? glm::vec3(1.0f, 0.0f, 0.0f)
+		: glm::vec3(0.0f, 1.0f, 0.0f);
+	const glm::mat4 lightView = glm::lookAt(eye, center, up);
+
+	std::array<glm::vec3, 8> corners = {
+		glm::vec3{bbox.min.x, bbox.min.y, bbox.min.z},
+		glm::vec3{bbox.max.x, bbox.min.y, bbox.min.z},
+		glm::vec3{bbox.min.x, bbox.max.y, bbox.min.z},
+		glm::vec3{bbox.max.x, bbox.max.y, bbox.min.z},
+		glm::vec3{bbox.min.x, bbox.min.y, bbox.max.z},
+		glm::vec3{bbox.max.x, bbox.min.y, bbox.max.z},
+		glm::vec3{bbox.min.x, bbox.max.y, bbox.max.z},
+		glm::vec3{bbox.max.x, bbox.max.y, bbox.max.z},
+	};
+	glm::vec3 lsMin(std::numeric_limits<float>::max());
+	glm::vec3 lsMax(-std::numeric_limits<float>::max());
+	for (const auto& corner : corners) {
+		glm::vec3 p = glm::vec3(lightView * glm::vec4(corner, 1.0f));
+		lsMin = glm::min(lsMin, p);
+		lsMax = glm::max(lsMax, p);
+	}
+	const float xyPadding = radius * 0.15f;
+	const float zPadding = radius * 2.0f;
+	lsMin.x -= xyPadding;
+	lsMin.y -= xyPadding;
+	lsMin.z -= zPadding;
+	lsMax.x += xyPadding;
+	lsMax.y += xyPadding;
+	lsMax.z += zPadding;
+
+	float nearPlane = std::max(0.1f, -lsMax.z);
+	float farPlane = std::max(nearPlane + 1.0f, -lsMin.z);
+	glm::mat4 lightProj = glm::ortho(lsMin.x, lsMax.x, lsMin.y, lsMax.y, nearPlane, farPlane);
+	lightProj[1][1] *= -1.0f;
+
+	shadowPass_.cameraParams.u_ViewMatrix = lightView;
+	shadowPass_.cameraParams.u_ProjectionMatrix = lightProj;
+	shadowPass_.cameraParams.u_Camera = eye;
+	shadowPass_.cameraParams.u_Exposure = 1.0f;
+
+	VK_CHECK_RESULT(shadowPass_.cameraUniformBuffer.map());
+	memcpy(shadowPass_.cameraUniformBuffer.mapped, &shadowPass_.cameraParams, sizeof(shadowPass_.cameraParams));
+	shadowPass_.cameraUniformBuffer.unmap();
 }
 
 bool VulkanGLTFSampleViewer::reloadEnviroment()
@@ -852,6 +1060,55 @@ void VulkanGLTFSampleViewer::preparePipelines()
 			debugLabel_->setPipeline(skyLinearPipe->wireframe, "Sky.Pipeline.Linear.Wireframe");
 		}
 	}
+	SAFE_ASSERT(createShadowPassResources());
+}
+
+void VulkanGLTFSampleViewer::recordShadowCasterPass(VkCommandBuffer cmd, std::vector<SceneDrawBatch>& sceneBatches)
+{
+	if (!shadowPass_.pipeline || !shadowPass_.pipelineLayout || !shadowPass_.framebuffer) return;
+
+	updateShadowCamera();
+
+	VkClearValue clearValue{};
+	clearValue.depthStencil = { 1.0f, 0 };
+
+	VkRenderPassBeginInfo renderPassBeginInfo = vks::initializers::renderPassBeginInfo();
+	renderPassBeginInfo.renderPass = shadowPass_.framebuffer->renderPass;
+	renderPassBeginInfo.renderArea.offset = { 0, 0 };
+	renderPassBeginInfo.renderArea.extent = { shadowPass_.mapSize, shadowPass_.mapSize };
+	renderPassBeginInfo.clearValueCount = 1;
+	renderPassBeginInfo.pClearValues = &clearValue;
+	renderPassBeginInfo.framebuffer = shadowPass_.framebuffer->framebuffer;
+
+	vkCmdBeginRenderPass(cmd, &renderPassBeginInfo, VK_SUBPASS_CONTENTS_INLINE);
+	{
+		const VkViewport viewport = vks::initializers::viewport(
+			static_cast<float>(shadowPass_.mapSize),
+			static_cast<float>(shadowPass_.mapSize),
+			0.0f, 1.0f);
+		vkCmdSetViewport(cmd, 0, 1, &viewport);
+
+		const VkRect2D scissor = vks::initializers::rect2D(shadowPass_.mapSize, shadowPass_.mapSize, 0, 0);
+		vkCmdSetScissor(cmd, 0, 1, &scissor);
+
+		vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, shadowPass_.pipeline);
+		vkCmdBindDescriptorSets(
+			cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+			shadowPass_.pipelineLayout,
+			CAMERA_SET, 1, &shadowPass_.cameraDescriptorSet,
+			0, nullptr);
+
+		for (auto& batch : sceneBatches) {
+			if (!batch.model) continue;
+			VkDeviceSize offsets[1] = { 0 };
+			vkCmdBindVertexBuffers(cmd, 0, 1, &batch.model->vertices.buffer, offsets);
+			vkCmdBindIndexBuffer(cmd, batch.model->indices.buffer, 0, VK_INDEX_TYPE_UINT32);
+			for (auto& drawable : batch.drawables.opaqueQueue_) drawable.draw(cmd, shadowPass_.pipelineLayout);
+			for (auto& drawable : batch.drawables.transmissionQueue_) drawable.draw(cmd, shadowPass_.pipelineLayout);
+			for (auto& drawable : batch.drawables.transparentQueue_) drawable.draw(cmd, shadowPass_.pipelineLayout);
+		}
+	}
+	vkCmdEndRenderPass(cmd);
 }
 
 void VulkanGLTFSampleViewer::recordScenePasses(VkCommandBuffer cmd, int currentBuffer)
@@ -880,6 +1137,7 @@ void VulkanGLTFSampleViewer::recordScenePasses(VkCommandBuffer cmd, int currentB
 	}
 	DrawableQueueGroup skyDQG;
 	skyBox_->getDrawableQueueGroup(skyDQG, *userCamera_);
+	recordShadowCasterPass(cmd, sceneBatches);
 
 	const VkViewport viewport = vks::initializers::viewport((float)width, (float)height, 0.0f, 1.0f);
 	vkCmdSetViewport(cmd, 0, 1, &viewport);
