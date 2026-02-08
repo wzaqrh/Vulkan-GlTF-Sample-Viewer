@@ -472,6 +472,21 @@ Improves RenderDoc and validation readability by making UBO and shader-module ow
 ## 2026-02-09
 
 ### Task
+修复 `AnimatedModel` 在空材质或材质索引越界时的崩溃，并抽取可预设的材质属性结构
+
+### Changes
+- 在 `Material` 中新增 `MaterialProperties`，统一承载 `params/textureIndexs/doubleSided`，并提供 `createPreset("matte/metal/fabric/velvet")`
+- 在 `AnimatedModel::loadMaterials` 中为空材质模型自动创建默认材质，在 `loadNode/getDrawableQueueGroupByNode` 中将非法 `materialIndex` 归一化到默认材质
+- 新增 `MaterialFactory::createDefaultMaterial(...)`，用于无 glTF 材质场景下的硬件资源创建与上传
+
+### Rationale
+glTF 允许 primitive 不绑定材质（`material = -1`），也可能出现索引越界数据。先保证运行稳定，再把材质参数收敛到结构体，便于后续做数据驱动和材质预设扩展。
+
+### Notes
+- 已执行 `cmake --build build --target GLTFSampleViewer --config Debug`，编译通过
+## 2026-02-09
+
+### Task
 Pre-add plane floor model and support XZ scaling for large test objects
 
 ### Changes

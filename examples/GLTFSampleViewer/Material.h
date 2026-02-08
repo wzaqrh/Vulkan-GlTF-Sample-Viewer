@@ -4,15 +4,24 @@
 
 using MaterialFlag = unsigned;
 
+struct MaterialProperties
+{
+	PbrMaterialUniforms params{};
+	std::array<int, MATERIAL_TEXTURE_COUNT> textureIndexs{};
+	bool doubleSided = false;
+
+	void reset();
+	static MaterialProperties createDefault();
+	static MaterialProperties createPreset(const std::string& presetName);
+};
+
 class Material 
 {
 public:
 	MaterialFlag mtl_flags = 0;
 	std::string name;
 
-	PbrMaterialUniforms params{};
-	std::array<int, MATERIAL_TEXTURE_COUNT> textureIndexs;
-	bool doubleSided = false;
+	MaterialProperties properties;
 
 	VkDescriptorSet descriptorSet;
 	vks::Buffer uniformBuffer;
@@ -21,6 +30,7 @@ public:
 	Material();
 	void reset();
 	void load(tinygltf::Material& gltfMtl);
+	void setProperties(const MaterialProperties& properties);
 	
 	void createHardware(vks::VulkanDevice* vulkanDevice, VkDescriptorPool descriptorPool, VkDescriptorSetLayout dsLayout);
 	void dispose();
@@ -30,13 +40,14 @@ public:
 
 	bool hasTexture(int binding) const;
 private:
+	void rebuildFlags();
 	void parseTextureTransform(int bindingIdx, const tinygltf::Value& extension);
 	template<class TextureInfo> void parseTextureInfo(int bindingIdx, TextureInfo& texInfo)
 	{
 		bindingIdx -= MATERIAL_TEXTURE_FIRST_BINDING;
 
-		textureIndexs[bindingIdx] = texInfo.index;
-		params.getSamplerUVSet(bindingIdx) = (texInfo.index >= 0) ? texInfo.texCoord : -1;
+		properties.textureIndexs[bindingIdx] = texInfo.index;
+		properties.params.getSamplerUVSet(bindingIdx) = (texInfo.index >= 0) ? texInfo.texCoord : -1;
 		parseTextureTransform(bindingIdx, texInfo.extensions["KHR_texture_transform"]);
 	}
 	void parseTextureInfo(int bindingIdx, tinygltf::ExtensionMap& extensions, const std::string& extensionKey, const std::string& textureKey, bool checkEnable = false, float* pScaleFactor = nullptr)
@@ -45,14 +56,14 @@ private:
 		auto& extension = extensions[extensionKey];
 
 		bindingIdx -= MATERIAL_TEXTURE_FIRST_BINDING;
-		if (checkEnable) params.getSamplerUVSet(bindingIdx) = std::max(params.getSamplerUVSet(bindingIdx), -1);
+		if (checkEnable) properties.params.getSamplerUVSet(bindingIdx) = std::max(properties.params.getSamplerUVSet(bindingIdx), -1);
 
 		if (!extension.Has(textureKey)) return;
 		const auto& texInfo = extension.Get(textureKey);
 
-		ExtensionReader::getValue(textureIndexs[bindingIdx], texInfo, "index");
-		if (!ExtensionReader::getValue(params.getSamplerUVSet(bindingIdx), texInfo, "texCoord")) {
-			params.getSamplerUVSet(bindingIdx) = 0;
+		ExtensionReader::getValue(properties.textureIndexs[bindingIdx], texInfo, "index");
+		if (!ExtensionReader::getValue(properties.params.getSamplerUVSet(bindingIdx), texInfo, "texCoord")) {
+			properties.params.getSamplerUVSet(bindingIdx) = 0;
 		}
 		if (pScaleFactor) {
 			*pScaleFactor = 1;
@@ -77,6 +88,7 @@ public:
 	~MaterialFactory() { destroy(); }
 	void destroy();
 	Material createMaterial(tinygltf::Material& gltfMtl);
+	Material createDefaultMaterial(const std::string& presetName = "matte");
 
 	VkDescriptorSetLayout getDescriptorSetLayout() const { return descriptorSetLayout_; }
 };

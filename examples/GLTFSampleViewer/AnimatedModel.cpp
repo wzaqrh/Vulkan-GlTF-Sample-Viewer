@@ -140,6 +140,7 @@ void AnimatedModel::loadMaterials(tinygltf::Model& input, MaterialFactory& mtlFa
 		tinygltf::Material glTFMaterial = input.materials[i];
 		materials_.push_back(mtlFac.createMaterial(glTFMaterial));
 	}
+	if (materials_.empty()) materials_.push_back(mtlFac.createDefaultMaterial("matte"));
 }
 
 static void generateNormals(std::vector<AnimatedModel::Vertex>& vertex, uint32_t vertexStart, uint32_t vertexEnd,
@@ -377,6 +378,9 @@ void AnimatedModel::loadNode(const tinygltf::Node& inputNode, int nodeIndex, con
 			primitive.firstIndex = firstIndex;
 			primitive.indexCount = indexCount;
 			primitive.materialIndex = glTFPrimitive.material;
+			if (primitive.materialIndex < 0 || primitive.materialIndex >= int32_t(materials_.size())) {
+				primitive.materialIndex = 0;
+			}
 			node->mesh.primitives.push_back(primitive);
 
 			if (!normalsBuffer) generateNormals(vertexBuffer, vertexStart, vertexBuffer.size(), indexBuffer, firstIndex, indexBuffer.size());
@@ -533,12 +537,15 @@ void Drawable::draw(VkCommandBuffer commandBuffer, VkPipelineLayout pipelineLayo
 
 void AnimatedModel::getDrawableQueueGroupByNode(DrawableQueueGroup& drwQueGrp, Camera1& camera, AnimatedModelNode* node, const glm::mat4& rootTransform)
 {
+	if (materials_.empty()) return;
+
 	if (node->mesh.primitives.size() > 0) {
 		glm::mat4 modelMatrix = rootTransform * node->getWorldMatrix();
 
 		for (Primitive& primitive : node->mesh.primitives) {
 			if (primitive.indexCount > 0) {
-				const Material& mtl = materials_[primitive.materialIndex];
+				const int safeMaterialIndex = (primitive.materialIndex >= 0 && primitive.materialIndex < int(materials_.size())) ? primitive.materialIndex : 0;
+				const Material& mtl = materials_[safeMaterialIndex];
 				
 				Drawable drawable;
 				drawable.firstIndex_ = primitive.firstIndex;
@@ -552,12 +559,12 @@ void AnimatedModel::getDrawableQueueGroupByNode(DrawableQueueGroup& drwQueGrp, C
 				glm::vec4 pos = mvp * glm::vec4(primitive.bbox.center(), 1.0f);
 				drawable.depth_ = pos[2];
 
-				if (mtl.params.isFeatureEnabled(MTL_TEX_TRANSMISSION_BINDING)) {
+				if (mtl.properties.params.isFeatureEnabled(MTL_TEX_TRANSMISSION_BINDING)) {
 					drawable.type_ = kDrawble_Transmission;
 					drwQueGrp.transmissionQueue_.push_back(drawable);
 				}
 				else {
-					if (mtl.params.u_AlphaMode == ALPHAMODE_OPAQUE) {
+					if (mtl.properties.params.u_AlphaMode == ALPHAMODE_OPAQUE) {
 						drawable.type_ = kDrawble_Opaque;
 						drwQueGrp.opaqueQueue_.push_back(drawable);
 					}
