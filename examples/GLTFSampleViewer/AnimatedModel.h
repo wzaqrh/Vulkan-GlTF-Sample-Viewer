@@ -162,6 +162,7 @@ public:
 #endif
 	void getDrawableQueueGroupByNode(DrawableQueueGroup& drwQueGrp, Camera1& camera, AnimatedModelNode* node, const glm::mat4& rootTransform = glm::mat4(1.0f));
 	void getDrawableQueueGroup(DrawableQueueGroup& drwQueGrp, Camera1& camera, const glm::mat4& rootTransform = glm::mat4(1.0f));
+	glm::mat4 makeGroundTransformForTargetBBox(const BoundingBox& targetBBox, const glm::vec2& scaleXZ = glm::vec2(1.0f), float yOffset = 0.0f) const;
 
 	std::vector<VkVertexInputAttributeDescription> getVertexAttributesDesc() const;
 	BoundingBox getWorldBBox() const;

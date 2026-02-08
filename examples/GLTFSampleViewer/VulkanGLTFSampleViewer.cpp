@@ -472,13 +472,21 @@ bool VulkanGLTFSampleViewer::initScene()
 	skyBox_ = std::make_shared<AnimatedModel>(vulkanDevice, descriptorPool, queue);
 	sceneModels_.clear();
 
-	tinygltf::Model mainGltf, gltfCamera, gltfSkybox;
+	tinygltf::Model floorGltf, mainGltf, gltfCamera, gltfSkybox;
 	if (!LoadGltfModelFromFile(gltfSkybox, getAssetPath() + "models/cube.gltf")) return false;
+	if (!LoadGltfModelFromFile(floorGltf, getAssetPath() + "models/plane.gltf")) return false;
 	if (!LoadModelByNameOrPath(mainGltf, modelFilleName_, modelGlb_, getModelAssetPath())) return false;
 	gltfCamera = mainGltf;
 
 	skyBox_->load(gltfSkybox, *mtlFac_, true);
 	lightMgr_->load(mainGltf);
+
+	SceneModelInstance floorInst;
+	floorInst.model = std::make_shared<AnimatedModel>(vulkanDevice, descriptorPool, queue);
+	floorInst.rootTransform = glm::mat4(1.0f);
+	floorInst.debugName = "plane";
+	floorInst.model->load(floorGltf, *mtlFac_);
+	sceneModels_.push_back(floorInst);
 
 	SceneModelInstance mainInst;
 	mainInst.model = std::make_shared<AnimatedModel>(vulkanDevice, descriptorPool, queue);
@@ -501,8 +509,14 @@ bool VulkanGLTFSampleViewer::initScene()
 		sceneModels_.push_back(extraInst);
 	}
 
-	if (sceneModels_.empty()) return false;
-	model_ = sceneModels_[0].model;
+	if (sceneModels_.size() <= 1) return false;
+
+	BoundingBox sceneObjectBBox;
+	for (size_t i = 1; i < sceneModels_.size(); ++i) {
+		sceneObjectBBox.merge(sceneModels_[i].model->getWorldBBox().transform(sceneModels_[i].rootTransform));
+	}
+	sceneModels_[0].rootTransform = sceneModels_[0].model->makeGroundTransformForTargetBBox(sceneObjectBBox, floorScaleXZ_, floorYOffset_);
+	model_ = sceneModels_[1].model;
 
 	constantValue_.useSkeleton() = 0;
 	for (const auto& sceneModel : sceneModels_) {
@@ -685,7 +699,8 @@ bool VulkanGLTFSampleViewer::reloadEnviroment()
 }
 bool VulkanGLTFSampleViewer::reloadModel()
 {
-	tinygltf::Model mainGltf, gltfCamera;
+	tinygltf::Model floorGltf, mainGltf, gltfCamera;
+	if (!LoadGltfModelFromFile(floorGltf, getAssetPath() + "models/plane.gltf")) return false;
 	if (!LoadModelByNameOrPath(mainGltf, modelFilleName_, modelGlb_, getModelAssetPath())) return false;
 	gltfCamera = mainGltf;
 
@@ -695,6 +710,13 @@ bool VulkanGLTFSampleViewer::reloadModel()
 		if (inst.model) inst.model->destroy();
 	}
 	sceneModels_.clear();
+
+	SceneModelInstance floorInst;
+	floorInst.model = std::make_shared<AnimatedModel>(vulkanDevice, descriptorPool, queue);
+	floorInst.rootTransform = glm::mat4(1.0f);
+	floorInst.debugName = "plane";
+	floorInst.model->load(floorGltf, *mtlFac_);
+	sceneModels_.push_back(floorInst);
 
 	SceneModelInstance mainInst;
 	mainInst.model = std::make_shared<AnimatedModel>(vulkanDevice, descriptorPool, queue);
@@ -717,8 +739,14 @@ bool VulkanGLTFSampleViewer::reloadModel()
 		sceneModels_.push_back(extraInst);
 	}
 
-	if (sceneModels_.empty()) return false;
-	model_ = sceneModels_[0].model;
+	if (sceneModels_.size() <= 1) return false;
+
+	BoundingBox sceneObjectBBox;
+	for (size_t i = 1; i < sceneModels_.size(); ++i) {
+		sceneObjectBBox.merge(sceneModels_[i].model->getWorldBBox().transform(sceneModels_[i].rootTransform));
+	}
+	sceneModels_[0].rootTransform = sceneModels_[0].model->makeGroundTransformForTargetBBox(sceneObjectBBox, floorScaleXZ_, floorYOffset_);
+	model_ = sceneModels_[1].model;
 
 	constantValue_.useSkeleton() = 0;
 	for (const auto& sceneModel : sceneModels_) {

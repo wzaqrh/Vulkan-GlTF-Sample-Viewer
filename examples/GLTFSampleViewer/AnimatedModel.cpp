@@ -1,5 +1,6 @@
 #include "AnimatedModel.h"
 #include "Camera.h"
+#include <glm/gtc/matrix_transform.hpp>
 
 AnimatedModel::AnimatedModel(vks::VulkanDevice* vulkanDevice, VkDescriptorPool descriptorPool, VkQueue queue)
 {
@@ -603,6 +604,30 @@ BoundingBox AnimatedModel::getWorldBBox() const
 		worldBBox.merge(node->getWorldBBox());
 	}
 	return worldBBox;
+}
+
+glm::mat4 AnimatedModel::makeGroundTransformForTargetBBox(const BoundingBox& targetBBox, const glm::vec2& scaleXZ, float yOffset) const
+{
+	const BoundingBox localBBox = getWorldBBox();
+	if (!localBBox || !targetBBox) return glm::mat4(1.0f);
+
+	constexpr float kEpsilon = 1e-5f;
+	const glm::vec3 localSize = localBBox.size();
+	const glm::vec3 targetSize = targetBBox.size();
+	const float fitScaleX = targetSize.x / std::max(localSize.x, kEpsilon);
+	const float fitScaleZ = targetSize.z / std::max(localSize.z, kEpsilon);
+	const float fitScale = std::max(fitScaleX, fitScaleZ);
+
+	glm::vec3 scale(std::max(scaleXZ.x, kEpsilon) * fitScale, 1.0f, std::max(scaleXZ.y, kEpsilon) * fitScale);
+	const glm::vec3 localCenter = localBBox.center();
+	const glm::vec3 targetCenter = targetBBox.center();
+	const float floorTopY = localBBox.max.y * scale.y;
+	const glm::vec3 translation(
+		targetCenter.x - localCenter.x * scale.x,
+		targetBBox.min.y - floorTopY + yOffset,
+		targetCenter.z - localCenter.z * scale.z
+	);
+	return glm::translate(glm::mat4(1.0f), translation) * glm::scale(glm::mat4(1.0f), scale);
 }
 
 std::vector<VkVertexInputAttributeDescription> AnimatedModel::getVertexAttributesDesc() const

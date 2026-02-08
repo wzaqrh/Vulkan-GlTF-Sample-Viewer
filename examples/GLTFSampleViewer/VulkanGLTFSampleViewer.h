@@ -82,6 +82,8 @@ public:
 	bool cameraFixed_ = false;
 	std::string modelFilleName_, enviromentName_;
 	bool modelGlb_ = false;
+	glm::vec2 floorScaleXZ_ = glm::vec2(1.0f, 1.0f);
+	float floorYOffset_ = -0.005f;
 
 	struct ShaderName {
 		std::string vertex;
