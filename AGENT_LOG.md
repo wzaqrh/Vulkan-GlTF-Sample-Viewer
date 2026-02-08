@@ -361,3 +361,18 @@ RenderGraph 分布在子目录下，默认的非递归收集会漏编译，需要显式加入以便引入渲染图
 ### Notes
 - Debug 构建受本机正在占用的 `build/bin/Debug/GLTFSampleViewer.exe` 影响（LNK1104）
 - Release 构建已通过：`cmake --build build --target GLTFSampleViewer --config Release`
+## 2026-02-09
+
+### Task
+Fix `vkAcquireNextImageKHR` semaphore reuse validation issue in the GLTF_USE_RENDERGRAPH path and document RG present sync semantics
+
+### Changes
+- Added `rgRunnable_->getFence().wait(UINT64_MAX)` before `prepareFrame()` in the RG path of `myRrenderFrame()`
+- Moved RG initialization before `prepareFrame()` to avoid early-return after acquire when `rgRunnable_` is unavailable
+- Added a note in `renderWithRenderGraph()` that `semaphores.renderComplete` is idle in RG mode and present waits on `rgComplete`
+
+### Rationale
+`presentComplete` is a binary semaphore; before reuse on the next acquire, the previous submitted wait operation must be completed. Waiting RG internal fence before `prepareFrame()` guarantees that condition and removes the pending-operation validation error.
+
+### Notes
+- Ran `cmake --build build --target GLTFSampleViewer --config Debug` successfully

@@ -845,16 +845,23 @@ void VulkanGLTFSampleViewer::updateScene()
 }
 void VulkanGLTFSampleViewer::myRrenderFrame()
 {
+#if GLTF_USE_RENDERGRAPH
+	if (!rgGraph_) initRenderGraph();
+	if (!rgRunnable_) return;
+	VK_CHECK_RESULT(rgRunnable_->getFence().wait(UINT64_MAX));
+#endif
 	VulkanExampleBase::prepareFrame();
 
 	updateScene();
 #if GLTF_USE_RENDERGRAPH
 	renderWithRenderGraph();
 #else
+	VK_CHECK_RESULT(vkWaitForFences(device, 1, &waitFences[currentBuffer], VK_TRUE, UINT64_MAX));
+	VK_CHECK_RESULT(vkResetFences(device, 1, &waitFences[currentBuffer]));
 	drawScene(currentBuffer);
 	submitInfo.commandBufferCount = 1;
 	submitInfo.pCommandBuffers = &drawCmdBuffers[currentBuffer];
-	VK_CHECK_RESULT(vkQueueSubmit(queue, 1, &submitInfo, VK_NULL_HANDLE));
+	VK_CHECK_RESULT(vkQueueSubmit(queue, 1, &submitInfo, waitFences[currentBuffer]));
 	VulkanExampleBase::submitFrame();
 #endif
 }
@@ -928,15 +935,15 @@ void VulkanGLTFSampleViewer::destroyRenderGraph()
 
 void VulkanGLTFSampleViewer::renderWithRenderGraph()
 {
-	if (!rgGraph_) initRenderGraph();
-	if (!rgRunnable_) return;
+	assert(rgRunnable_);
 
 	crg::SemaphoreWait wait{ semaphores.presentComplete, crg::PipelineStageFlags::eTransfer };
 	auto waits = rgRunnable_->run(wait, queue);
-	VkSemaphore presentWait = waits.empty() ? VK_NULL_HANDLE : waits[0].semaphore;
-	if (presentWait == VK_NULL_HANDLE) return;
+	VkSemaphore rgComplete = waits.empty() ? VK_NULL_HANDLE : waits[0].semaphore;
+	if (rgComplete == VK_NULL_HANDLE) return;
 
-	VkResult result = swapChain.queuePresent(queue, currentBuffer, presentWait);
+	// RG 路径中 semaphores.renderComplete 目前闲置，present 直接等待 RG 输出信号量 rgComplete。
+	VkResult result = swapChain.queuePresent(queue, currentBuffer, rgComplete);
 	if ((result == VK_ERROR_OUT_OF_DATE_KHR) || (result == VK_SUBOPTIMAL_KHR)) {
 		windowResize();
 		if (result == VK_ERROR_OUT_OF_DATE_KHR) return;
@@ -944,7 +951,6 @@ void VulkanGLTFSampleViewer::renderWithRenderGraph()
 	else {
 		VK_CHECK_RESULT(result);
 	}
-	VK_CHECK_RESULT(vkQueueWaitIdle(queue));
 }
 
 void VulkanGLTFSampleViewer::recordRenderGraphClear(crg::RecordContext& context, VkCommandBuffer cmd)
@@ -959,7 +965,7 @@ void VulkanGLTFSampleViewer::recordRenderGraphClear(crg::RecordContext& context,
 
 	VkImageMemoryBarrier barrier{};
 	barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-	// 该最小模板每帧都清屏，不依赖上一帧内容，使用 UNDEFINED 规避首帧/回收帧布局不确定问题。
+	// Minimal RG clear pass does not depend on previous frame contents.
 	barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
 	barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
 	barrier.srcAccessMask = 0;
