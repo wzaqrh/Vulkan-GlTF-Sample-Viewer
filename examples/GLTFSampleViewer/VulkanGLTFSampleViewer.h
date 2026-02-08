@@ -104,13 +104,14 @@ public:
 
 #pragma region render
 	void updateScene();
+	void recordScenePasses(VkCommandBuffer cmd, int currentBuffer);
 	void drawScene(int currentBuffer);
 	void myRrenderFrame();
 	void render() override;
 	void initRenderGraph();
 	void destroyRenderGraph();
 	void renderWithRenderGraph();
-	void recordRenderGraphClear(crg::RecordContext& context, VkCommandBuffer cmd);
+	void recordRenderGraphScene(crg::RecordContext& context, VkCommandBuffer cmd);
 #pragma endregion
 
 	bool reloadEnviroment();

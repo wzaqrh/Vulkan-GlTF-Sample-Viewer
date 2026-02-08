@@ -376,3 +376,34 @@ Fix `vkAcquireNextImageKHR` semaphore reuse validation issue in the GLTF_USE_REN
 
 ### Notes
 - Ran `cmake --build build --target GLTFSampleViewer --config Debug` successfully
+## 2026-02-09
+
+### Task
+Migrate RenderGraph path from ClearSwapchain template pass to main RenderPass scene pass
+
+### Changes
+- Added `recordScenePasses(cmd, currentBuffer)` and reused it in both non-RG `drawScene()` and RG callback
+- Replaced RG pass name `ClearSwapchain` with `MainRenderPass` and switched pipeline stage state to `eColorAttachmentOutput`
+- Replaced RG callback function with `recordRenderGraphScene(...)` and removed manual clear/barrier path
+- Updated RG acquire wait stage to `eColorAttachmentOutput`
+
+### Rationale
+This keeps one rendering implementation for both paths and removes the temporary clear-only template behavior, making RG path execute the same RenderPass workload as the normal path.
+
+### Notes
+- Ran `cmake --build build --target GLTFSampleViewer --config Debug` successfully
+## 2026-02-09
+
+### Task
+Temporarily disable per-frame overlay update to avoid in-use buffer destruction during RenderGraph path
+
+### Changes
+- Commented out `updateOverlay()` call in `VulkanExampleBase::nextFrame()`
+- Added in-code comment explaining this is a temporary workaround for RG/UI resource lifetime issue
+
+### Rationale
+Validation reports `vkDestroyBuffer` on a buffer still in use by `GLTFSampleViewer/Graph` command buffer when overlay resources are rebuilt each frame. Temporarily disabling overlay refresh avoids destroying resources with incomplete GPU usage.
+
+### Notes
+- This is a temporary workaround and must be reverted after proper RG/UI synchronization and lifetime handling is implemented
+- Ran `cmake --build build --target GLTFSampleViewer --config Debug` successfully
