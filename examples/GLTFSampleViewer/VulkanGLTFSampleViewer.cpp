@@ -893,18 +893,29 @@ void VulkanGLTFSampleViewer::initRenderGraph()
 		vkGetDeviceProcAddr
 	);
 	rgGraph_ = std::make_unique<crg::FrameGraph>(*rgResources_, "GLTFSampleViewer");
-	
-	auto rgDummyBuffer = rgGraph_->createBuffer(crg::BufferData{
-		"RGDummyBuffer",
-		crg::BufferCreateFlags::eNone,
-		4u,
-		crg::BufferUsageFlags::eTransferSrc | crg::BufferUsageFlags::eTransferDst,
+
+	// GraphBuilder end-points come from pass attachments, not FrameGraph::addOutput.
+	// Add one explicit output attachment so MainRenderPass is always part of the graph.
+	auto rgOutputImage = rgGraph_->createImage(crg::ImageData{
+		"RGGraphOutput",
+		crg::ImageCreateFlags::eNone,
+		crg::ImageType::e2D,
+		crg::convert(swapChain.colorFormat),
+		{ width, height, 1u },
+		crg::ImageUsageFlags::eColorAttachment,
+		1u,
+		1u,
+		crg::SampleCount::e1,
+		crg::ImageTiling::eOptimal,
 		crg::MemoryPropertyFlags::eDeviceLocal
 	});
-	auto rgDummyView = rgGraph_->createView(crg::BufferViewData{
-		"RGDummyBufferView",
-		rgDummyBuffer,
-		{ 0u, 4u }
+	auto rgOutputView = rgGraph_->createView(crg::ImageViewData{
+		"RGGraphOutputView",
+		rgOutputImage,
+		crg::ImageViewCreateFlags::eNone,
+		crg::ImageViewType::e2D,
+		crg::convert(swapChain.colorFormat),
+		{ crg::ImageAspectFlags::eColor, 0u, 1u, 0u, 1u }
 	});
 
 	auto& pass = rgGraph_->createPass("MainRenderPass", [this](crg::FramePass const& pass, crg::GraphContext& context, crg::RunnableGraph& graph)
@@ -923,7 +934,7 @@ void VulkanGLTFSampleViewer::initRenderGraph()
 		};
 		return std::make_unique<crg::RunnablePass>(pass, context, graph, callbacks);
 	});
-	pass.addOutputTransferBuffer(rgDummyView);
+	pass.addOutputColourTarget(rgOutputView);
 	(void)pass;
 
 	rgRunnable_ = rgGraph_->compile(*rgContext_);
@@ -947,7 +958,8 @@ void VulkanGLTFSampleViewer::renderWithRenderGraph()
 	VkSemaphore rgComplete = waits.empty() ? VK_NULL_HANDLE : waits[0].semaphore;
 	if (rgComplete == VK_NULL_HANDLE) return;
 
-	// RG 路径中 semaphores.renderComplete 目前闲置，present 直接等待 RG 输出信号量 rgComplete。
+	// In RG path, semaphores.renderComplete is currently unused.
+	// Present directly waits on rgComplete returned by RunnableGraph::run().
 	VkResult result = swapChain.queuePresent(queue, currentBuffer, rgComplete);
 	if ((result == VK_ERROR_OUT_OF_DATE_KHR) || (result == VK_SUBOPTIMAL_KHR)) {
 		windowResize();

@@ -424,3 +424,17 @@ Overlay buffer rebuild may destroy buffers still referenced by submitted GPU wor
 
 ### Notes
 - Ran `cmake --build build --target GLTFSampleViewer --config Debug` successfully
+## 2026-02-09
+
+### Task
+Remove dummy buffer endpoint in `initRenderGraph()` and keep RenderGraph endpoint discovery working
+
+### Changes
+- Replaced `RGDummyBuffer/RGDummyBufferView` + `addOutputTransferBuffer(...)` with an explicit RG color image/view endpoint (`RGGraphOutput`)
+- Switched pass endpoint declaration to `pass.addOutputColourTarget(rgOutputView)` for `MainRenderPass`
+
+### Rationale
+`findEndPoints()` derives graph roots from pass attachments. Without an output attachment, the pass can be excluded. Using an explicit color output attachment keeps endpoint discovery valid while removing the dummy transfer buffer hack.
+
+### Notes
+- Ran `cmake --build build --target GLTFSampleViewer --config Debug` successfully
