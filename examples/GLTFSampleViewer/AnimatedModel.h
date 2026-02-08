@@ -160,8 +160,8 @@ public:
 	void drawNode(VkCommandBuffer commandBuffer, VkPipelineLayout pipelineLayout, AnimatedModelNode* node);
 	void draw(VkCommandBuffer commandBuffer, VkPipelineLayout pipelineLayout);
 #endif
-	void getDrawableQueueGroupByNode(DrawableQueueGroup& drwQueGrp, Camera1& camera, AnimatedModelNode* node);
-	void getDrawableQueueGroup(DrawableQueueGroup& drwQueGrp, Camera1& camera);
+	void getDrawableQueueGroupByNode(DrawableQueueGroup& drwQueGrp, Camera1& camera, AnimatedModelNode* node, const glm::mat4& rootTransform = glm::mat4(1.0f));
+	void getDrawableQueueGroup(DrawableQueueGroup& drwQueGrp, Camera1& camera, const glm::mat4& rootTransform = glm::mat4(1.0f));
 
 	std::vector<VkVertexInputAttributeDescription> getVertexAttributesDesc() const;
 	BoundingBox getWorldBBox() const;

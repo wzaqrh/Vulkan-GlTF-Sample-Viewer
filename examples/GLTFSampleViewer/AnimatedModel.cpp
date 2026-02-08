@@ -530,10 +530,10 @@ void Drawable::draw(VkCommandBuffer commandBuffer, VkPipelineLayout pipelineLayo
 	vkCmdDrawIndexed(commandBuffer, indexCount_, 1, firstIndex_, 0, 0);
 }
 
-void AnimatedModel::getDrawableQueueGroupByNode(DrawableQueueGroup& drwQueGrp, Camera1& camera, AnimatedModelNode* node)
+void AnimatedModel::getDrawableQueueGroupByNode(DrawableQueueGroup& drwQueGrp, Camera1& camera, AnimatedModelNode* node, const glm::mat4& rootTransform)
 {
 	if (node->mesh.primitives.size() > 0) {
-		glm::mat4 modelMatrix = node->getWorldMatrix();
+		glm::mat4 modelMatrix = rootTransform * node->getWorldMatrix();
 
 		for (Primitive& primitive : node->mesh.primitives) {
 			if (primitive.indexCount > 0) {
@@ -569,13 +569,13 @@ void AnimatedModel::getDrawableQueueGroupByNode(DrawableQueueGroup& drwQueGrp, C
 		}
 	}
 	for (auto& child : node->children) {
-		getDrawableQueueGroupByNode(drwQueGrp, camera, child);
+		getDrawableQueueGroupByNode(drwQueGrp, camera, child, rootTransform);
 	}
 }
-void AnimatedModel::getDrawableQueueGroup(DrawableQueueGroup& drwQueGrp, Camera1& camera)
+void AnimatedModel::getDrawableQueueGroup(DrawableQueueGroup& drwQueGrp, Camera1& camera, const glm::mat4& rootTransform)
 {
 	for (auto& node : nodes_) {
-		getDrawableQueueGroupByNode(drwQueGrp, camera, node);
+		getDrawableQueueGroupByNode(drwQueGrp, camera, node, rootTransform);
 	}
 }
 

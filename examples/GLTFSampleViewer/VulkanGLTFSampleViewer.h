@@ -8,6 +8,7 @@
 #include "VulkanFrameBuffer.hpp"
 #include "GLTFPipelineManager.h"
 #include "GLTFShaderManager.h"
+#include "GLTFDebugLabelHelper.h"
 #include <array>
 #include <memory>
 
@@ -40,6 +41,19 @@ struct MultiSampleTarget
 	void destroy(VkDevice device);
 };
 
+struct SceneModelInstance
+{
+	AnimatedModelPtr model;
+	glm::mat4 rootTransform = glm::mat4(1.0f);
+	std::string debugName;
+};
+
+struct SceneDrawBatch
+{
+	AnimatedModel* model = nullptr;
+	DrawableQueueGroup drawables;
+};
+
 class VulkanGLTFSampleViewer : public VulkanExampleBase
 {
 public:
@@ -49,6 +63,7 @@ public:
 	ConstantValue constantValue_;
 	std::unique_ptr<GLTFPipelineManager> pipelineMgr_;
 	std::unique_ptr<GLTFShaderManager> shaderMgr_;
+	std::unique_ptr<GLTFDebugLabelHelper> debugLabel_;
 	std::unique_ptr<crg::GraphContext> rgContext_;
 	std::unique_ptr<crg::ResourceHandler> rgResources_;
 	std::unique_ptr<crg::FrameGraph> rgGraph_;
@@ -60,6 +75,8 @@ public:
 	LightManagerPtr lightMgr_;
 	EnviromentPtr enviroment_;
 	AnimatedModelPtr model_, skyBox_;
+	std::vector<SceneModelInstance> sceneModels_;
+	std::vector<std::string> extraModelFiles_;
 
 	float animationTime_ = 0.0f;
 	bool cameraFixed_ = false;
@@ -100,6 +117,9 @@ public:
 	// Prepare and initialize uniform buffer containing shader uniforms
 	void initSettings();
 	void createOpaqueFramebuffer();
+	void applyDebugLabelsToSceneResources();
+	BoundingBox getSceneBoundingBox() const;
+	void buildSceneDrawBatches(std::vector<SceneDrawBatch>& sceneBatches) const;
 	bool initScene();
 	void preparePipelines();
 

@@ -5,6 +5,7 @@
 #include "RenderGraph/ResourceHandler.hpp"
 #include "RenderGraph/RunnableGraph.hpp"
 #include "RenderGraph/RunnablePass.hpp"
+#include <filesystem>
 #if defined(_WIN32)
 #include <windows.h>
 #endif
@@ -34,6 +35,7 @@ VulkanGLTFSampleViewer::VulkanGLTFSampleViewer()
 
 	pipelineMgr_ = std::make_unique<GLTFPipelineManager>();
 	shaderMgr_ = std::make_unique<GLTFShaderManager>();
+	debugLabel_ = std::make_unique<GLTFDebugLabelHelper>();
 
 	modelFilleName_ = "ToyCar";
 	enviromentName_ = "neutral";
@@ -58,7 +60,10 @@ VulkanGLTFSampleViewer::~VulkanGLTFSampleViewer()
 	multisampleTarget_.destroy(this->device);
 	if (opaqueFramebuffer_) opaqueFramebuffer_->destroy();
 
-	if (model_) model_->destroy();
+	for (auto& inst : sceneModels_) {
+		if (inst.model) inst.model->destroy();
+	}
+	sceneModels_.clear();
 	if (skyBox_) skyBox_->destroy();
 
 	if (enviroment_) enviroment_->destroy();
@@ -236,6 +241,10 @@ void VulkanGLTFSampleViewer::setupRenderPass()
 	renderPassInfo.dependencyCount = dependencies.size();
 	renderPassInfo.pDependencies = dependencies.data();
 	VK_CHECK_RESULT(vkCreateRenderPass(device, &renderPassInfo, nullptr, &renderPass));
+	if (debugLabel_) {
+		debugLabel_->setDevice(device);
+		debugLabel_->setRenderPass(renderPass, "MainScene.RenderPass");
+	}
 }
 void VulkanGLTFSampleViewer::setupMultisampleTarget()
 {
@@ -288,6 +297,10 @@ void VulkanGLTFSampleViewer::setupMultisampleTarget()
 	viewInfo.subresourceRange.levelCount = 1;
 	viewInfo.subresourceRange.layerCount = 1;
 	VK_CHECK_RESULT(vkCreateImageView(device, &viewInfo, nullptr, &multisampleTarget_.color.view));
+	if (debugLabel_) {
+		debugLabel_->setImage(multisampleTarget_.color.image, "MainScene.MSAA.Color.Image");
+		debugLabel_->setImageView(multisampleTarget_.color.view, "MainScene.MSAA.Color.View");
+	}
 
 	// Depth target
 	info.imageType = VK_IMAGE_TYPE_2D;
@@ -326,6 +339,10 @@ void VulkanGLTFSampleViewer::setupMultisampleTarget()
 	viewInfo.subresourceRange.levelCount = 1;
 	viewInfo.subresourceRange.layerCount = 1;
 	VK_CHECK_RESULT(vkCreateImageView(device, &viewInfo, nullptr, &multisampleTarget_.depth.view));
+	if (debugLabel_) {
+		debugLabel_->setImage(multisampleTarget_.depth.image, "MainScene.MSAA.Depth.Image");
+		debugLabel_->setImageView(multisampleTarget_.depth.view, "MainScene.MSAA.Depth.View");
+	}
 }
 void VulkanGLTFSampleViewer::setupFrameBuffer()
 {
@@ -366,6 +383,11 @@ void VulkanGLTFSampleViewer::setupFrameBuffer()
 		frameBufferCreateInfo.attachmentCount = attachments.size();
 		frameBufferCreateInfo.pAttachments = attachments.data();	
 		VK_CHECK_RESULT(vkCreateFramebuffer(device, &frameBufferCreateInfo, nullptr, &frameBuffers[i]));
+		if (debugLabel_) {
+			debugLabel_->setImage(swapChain.images[i], "Swapchain.Image." + std::to_string(i));
+			debugLabel_->setImageView(swapChain.imageViews[i], "Swapchain.ImageView." + std::to_string(i));
+			debugLabel_->setFramebuffer(frameBuffers[i], "MainScene.SwapchainFB." + std::to_string(i));
+		}
 	}
 }
 
@@ -402,6 +424,34 @@ static EnviromentImagesPath MakeEnvImgsPath(std::string envDir, std::string envN
 	eip.sheenLutPath = envDir + "lut_sheen_E.png";
 	return eip;
 };
+
+static std::string ResolveModelFilePath(const std::string& modelNameOrPath, bool modelGlb, const std::string& modelAssetPath)
+{
+	if (!vks::tools::getFileNameExtension(modelNameOrPath).empty()) return modelNameOrPath;
+	std::filesystem::path path = std::filesystem::path(modelAssetPath) / "Models" / modelNameOrPath;
+	if (modelGlb) {
+		path /= "glTF-Binary";
+		path /= modelNameOrPath + ".glb";
+	}
+	else {
+		path /= "glTF";
+		path /= modelNameOrPath + ".gltf";
+	}
+	return path.generic_string();
+}
+
+static std::string BuildModelDebugName(const std::string& modelNameOrPath)
+{
+	if (vks::tools::getFileNameExtension(modelNameOrPath).empty()) return modelNameOrPath;
+	return std::filesystem::path(modelNameOrPath).stem().string();
+}
+
+static bool LoadModelByNameOrPath(tinygltf::Model& model, const std::string& modelNameOrPath, bool modelGlb, const std::string& modelAssetPath, std::string* resolvedPath = nullptr)
+{
+	const std::string path = ResolveModelFilePath(modelNameOrPath, modelGlb, modelAssetPath);
+	if (resolvedPath) *resolvedPath = path;
+	return LoadGltfModelFromFile(model, path);
+}
 bool VulkanGLTFSampleViewer::initScene()
 {
 	const int uniformAllocCount = 128;
@@ -420,61 +470,60 @@ bool VulkanGLTFSampleViewer::initScene()
 	mtlFac_ = std::make_shared<MaterialFactory>(vulkanDevice, descriptorPool);
 
 	skyBox_ = std::make_shared<AnimatedModel>(vulkanDevice, descriptorPool, queue);
-	model_ = std::make_shared<AnimatedModel>(vulkanDevice, descriptorPool, queue);
+	sceneModels_.clear();
 
-	tinygltf::Model gltfMdl, gltfCamera, gltfSkybox;
-	tinygltf::TinyGLTF gltfContext;
+	tinygltf::Model mainGltf, gltfCamera, gltfSkybox;
 	if (!LoadGltfModelFromFile(gltfSkybox, getAssetPath() + "models/cube.gltf")) return false;
-#if 1
-	const bool isExternalModelPath = !vks::tools::getFileNameExtension(modelFilleName_).empty();
-	if (isExternalModelPath) {
-		if (!LoadGltfModelFromFile(gltfMdl, modelFilleName_))
-			return false;
-	}
-	else if (modelGlb_) {
-		if (!LoadGltfModelFromFile(gltfMdl, getModelAssetPath() + "Models/" + modelFilleName_ + "/glTF-Binary/" + modelFilleName_ + ".glb"))
-			return false;
-	}
-	else {
-		if (!LoadGltfModelFromFile(gltfMdl, getModelAssetPath() + "Models/" + modelFilleName_ + "/glTF/" + modelFilleName_ + ".gltf"))
-			return false;
-	}
-	gltfCamera = gltfMdl;
-#elif 0
-	if (!LoadGltfModelFromFile(gltfMdl, getModelAssetPath() + "Models/BusterDrone/glTF-Binary/BusterDrone.glb")) return false;
-	if (!LoadGltfModelFromFile(gltfCamera, getModelAssetPath() + "Models/BusterDrone/glTF/camera.gltf")) return false;
-	gltfCamera = gltfMdl;
-#elif 0
-	if (!LoadGltfModelFromFile(gltfMdl, getModelAssetPath() + "Models/BoxAnimated/glTF/BoxAnimated.gltf")) return false;
-	if (!LoadGltfModelFromFile(gltfCamera, getModelAssetPath() + "Models/BoxAnimated/glTF/camera.gltf")) return false;
-	gltfCamera = gltfMdl;
-#elif 0
-	if (!LoadGltfModelFromFile(gltfMdl, getModelAssetPath() + "Models/CesiumMilkTruck/glTF/CesiumMilkTruck.gltf")) return false;
-	gltfCamera = gltfMdl;
-#elif 0
-	if (!LoadGltfModelFromFile(gltfMdl, getModelAssetPath() + "Models/CesiumMan/glTF/CesiumMan.gltf")) return false;
-	gltfCamera = gltfMdl;
-#elif 0
-	if (!LoadGltfModelFromFile(gltfMdl, getModelAssetPath() + "Models/BrainStem/glTF/BrainStem.gltf")) return false;
-	gltfCamera = gltfMdl;
-#elif 1
-	if (!LoadGltfModelFromFile(gltfMdl, getModelAssetPath() + "Models/ToyCar/glTF/ToyCar.gltf")) return false;
-	if (!LoadGltfModelFromFile(gltfCamera, getModelAssetPath() + "Models/ToyCar/glTF/camera.gltf")) return false;
-	gltfCamera = gltfMdl;
-#endif
+	if (!LoadModelByNameOrPath(mainGltf, modelFilleName_, modelGlb_, getModelAssetPath())) return false;
+	gltfCamera = mainGltf;
 
 	skyBox_->load(gltfSkybox, *mtlFac_, true);
-	lightMgr_->load(gltfMdl);
+	lightMgr_->load(mainGltf);
 
-	model_->load(gltfMdl, *mtlFac_);
-	constantValue_.useSkeleton() = model_->hasSkin();
+	SceneModelInstance mainInst;
+	mainInst.model = std::make_shared<AnimatedModel>(vulkanDevice, descriptorPool, queue);
+	mainInst.rootTransform = glm::mat4(1.0f);
+	mainInst.debugName = BuildModelDebugName(modelFilleName_);
+	mainInst.model->load(mainGltf, *mtlFac_);
+	sceneModels_.push_back(mainInst);
 
-	BoundingBox bbox = model_->getWorldBBox();
+	for (const auto& extraModel : extraModelFiles_) {
+		if (extraModel.empty()) continue;
+
+		tinygltf::Model extraGltf;
+		if (!LoadModelByNameOrPath(extraGltf, extraModel, false, getModelAssetPath())) return false;
+
+		SceneModelInstance extraInst;
+		extraInst.model = std::make_shared<AnimatedModel>(vulkanDevice, descriptorPool, queue);
+		extraInst.rootTransform = glm::mat4(1.0f);
+		extraInst.debugName = BuildModelDebugName(extraModel);
+		extraInst.model->load(extraGltf, *mtlFac_);
+		sceneModels_.push_back(extraInst);
+	}
+
+	if (sceneModels_.empty()) return false;
+	model_ = sceneModels_[0].model;
+
+	constantValue_.useSkeleton() = 0;
+	for (const auto& sceneModel : sceneModels_) {
+		if (sceneModel.model && sceneModel.model->hasSkin()) {
+			constantValue_.useSkeleton() = 1;
+			break;
+		}
+	}
+
+	const BoundingBox bbox = getSceneBoundingBox();
 	userCamera_ = cameraFac_->creatCamera((float)width / (float)height, bbox.min, bbox.max, gltfCamera);
 
-	DrawableQueueGroup dqg;
-	model_->getDrawableQueueGroup(dqg, *userCamera_);
-	hasTransmission_ = !dqg.transmissionQueue_.empty();
+	std::vector<SceneDrawBatch> sceneBatches;
+	buildSceneDrawBatches(sceneBatches);
+	hasTransmission_ = false;
+	for (const auto& batch : sceneBatches) {
+		if (!batch.drawables.transmissionQueue_.empty()) {
+			hasTransmission_ = true;
+			break;
+		}
+	}
 	if (hasTransmission_ && !opaqueFramebuffer_) createOpaqueFramebuffer();
 
 	// however, the environment resource "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Environments/low_resolution_hdrs/neutral.hdr" glTF-Sample-Viewer used 
@@ -486,8 +535,11 @@ bool VulkanGLTFSampleViewer::initScene()
 	userCamera_->uploadDescriptorSet2Gpu(writeDescriptorSet);
 	lightMgr_->uploadDescriptorSet2Gpu(writeDescriptorSet);
 	enviroment_->uploadDescriptorSet2Gpu(writeDescriptorSet);
-	model_->uploadDescriptorSet2Gpu(writeDescriptorSet);
+	for (auto& sceneModel : sceneModels_) {
+		sceneModel.model->uploadDescriptorSet2Gpu(writeDescriptorSet);
+	}
 	vkUpdateDescriptorSets(device, writeDescriptorSet.size(), writeDescriptorSet.data(), 0, nullptr);
+	applyDebugLabelsToSceneResources();
 	return true;
 }
 void VulkanGLTFSampleViewer::createOpaqueFramebuffer()
@@ -552,7 +604,67 @@ void VulkanGLTFSampleViewer::createOpaqueFramebuffer()
 		dependencies_1.dependencyFlags = 0;
 	}
 	opaqueFramebuffer_->createRenderPass(dependencies);
+	if (debugLabel_) {
+		debugLabel_->setRenderPass(opaqueFramebuffer_->renderPass, "OpaquePass.RenderPass");
+		debugLabel_->setFramebuffer(opaqueFramebuffer_->framebuffer, "OpaquePass.Framebuffer");
+		for (size_t i = 0; i < opaqueFramebuffer_->attachments.size(); ++i) {
+			auto& attachment = opaqueFramebuffer_->attachments[i];
+			debugLabel_->setImage(attachment.image, "OpaquePass.Attachment." + std::to_string(i) + ".Image");
+			debugLabel_->setImageView(attachment.view, "OpaquePass.Attachment." + std::to_string(i) + ".View");
+		}
+	}
 }
+
+void VulkanGLTFSampleViewer::applyDebugLabelsToSceneResources()
+{
+	if (!debugLabel_) return;
+	debugLabel_->setDevice(device);
+
+	if (skyBox_) {
+		debugLabel_->setBuffer(skyBox_->vertices.buffer, "Sky.VertexBuffer");
+		debugLabel_->setBuffer(skyBox_->indices.buffer, "Sky.IndexBuffer");
+		for (size_t i = 0; i < skyBox_->images_.size(); ++i) {
+			debugLabel_->setTexture(skyBox_->images_[i], "Sky.Texture." + std::to_string(i));
+		}
+	}
+
+	for (size_t i = 0; i < sceneModels_.size(); ++i) {
+		const auto& inst = sceneModels_[i];
+		if (!inst.model) continue;
+
+		const std::string baseName = "SceneModel." + std::to_string(i) + "." + inst.debugName;
+		debugLabel_->setBuffer(inst.model->vertices.buffer, baseName + ".VertexBuffer");
+		debugLabel_->setBuffer(inst.model->indices.buffer, baseName + ".IndexBuffer");
+		for (size_t texIdx = 0; texIdx < inst.model->images_.size(); ++texIdx) {
+			debugLabel_->setTexture(inst.model->images_[texIdx], baseName + ".Texture." + std::to_string(texIdx));
+		}
+	}
+}
+
+BoundingBox VulkanGLTFSampleViewer::getSceneBoundingBox() const
+{
+	BoundingBox bbox;
+	for (const auto& inst : sceneModels_) {
+		if (!inst.model) continue;
+		bbox.merge(inst.model->getWorldBBox().transform(inst.rootTransform));
+	}
+	return bbox;
+}
+
+void VulkanGLTFSampleViewer::buildSceneDrawBatches(std::vector<SceneDrawBatch>& sceneBatches) const
+{
+	sceneBatches.clear();
+	sceneBatches.reserve(sceneModels_.size());
+	for (const auto& inst : sceneModels_) {
+		if (!inst.model) continue;
+
+		SceneDrawBatch batch;
+		batch.model = inst.model.get();
+		inst.model->getDrawableQueueGroup(batch.drawables, *userCamera_, inst.rootTransform);
+		sceneBatches.push_back(batch);
+	}
+}
+
 bool VulkanGLTFSampleViewer::reloadEnviroment()
 {
 	enviroment_->load(MakeEnvImgsPath(getEnviromentAssetPath(), enviromentName_), hasTransmission_ ? &opaqueFramebuffer_->attachments[isMSAAEnabled() ? 1 : 0] : nullptr);
@@ -564,43 +676,67 @@ bool VulkanGLTFSampleViewer::reloadEnviroment()
 }
 bool VulkanGLTFSampleViewer::reloadModel()
 {
-	tinygltf::Model gltfMdl, gltfCamera;
-	{
-		tinygltf::TinyGLTF gltfContext;
-		const bool isExternalModelPath = !vks::tools::getFileNameExtension(modelFilleName_).empty();
-		if (isExternalModelPath) {
-			if (!LoadGltfModelFromFile(gltfMdl, modelFilleName_))
-				return false;
-		}
-		else if (modelGlb_) {
-			if (!LoadGltfModelFromFile(gltfMdl, getModelAssetPath() + "Models/" + modelFilleName_ + "/glTF-Binary/" + modelFilleName_ + ".glb"))
-				return false;
-		}
-		else {
-			if (!LoadGltfModelFromFile(gltfMdl, getModelAssetPath() + "Models/" + modelFilleName_ + "/glTF/" + modelFilleName_ + ".gltf"))
-				return false;
-		}
-		gltfCamera = gltfMdl;
+	tinygltf::Model mainGltf, gltfCamera;
+	if (!LoadModelByNameOrPath(mainGltf, modelFilleName_, modelGlb_, getModelAssetPath())) return false;
+	gltfCamera = mainGltf;
+
+	lightMgr_->load(mainGltf);
+
+	for (auto& inst : sceneModels_) {
+		if (inst.model) inst.model->destroy();
+	}
+	sceneModels_.clear();
+
+	SceneModelInstance mainInst;
+	mainInst.model = std::make_shared<AnimatedModel>(vulkanDevice, descriptorPool, queue);
+	mainInst.rootTransform = glm::mat4(1.0f);
+	mainInst.debugName = BuildModelDebugName(modelFilleName_);
+	mainInst.model->load(mainGltf, *mtlFac_);
+	sceneModels_.push_back(mainInst);
+
+	for (const auto& extraModel : extraModelFiles_) {
+		if (extraModel.empty()) continue;
+
+		tinygltf::Model extraGltf;
+		if (!LoadModelByNameOrPath(extraGltf, extraModel, false, getModelAssetPath())) return false;
+
+		SceneModelInstance extraInst;
+		extraInst.model = std::make_shared<AnimatedModel>(vulkanDevice, descriptorPool, queue);
+		extraInst.rootTransform = glm::mat4(1.0f);
+		extraInst.debugName = BuildModelDebugName(extraModel);
+		extraInst.model->load(extraGltf, *mtlFac_);
+		sceneModels_.push_back(extraInst);
 	}
 
-	lightMgr_->load(gltfMdl);
+	if (sceneModels_.empty()) return false;
+	model_ = sceneModels_[0].model;
 
-	model_->load(gltfMdl, *mtlFac_);
-
-	constantValue_.useSkeleton() = model_->hasSkin();
+	constantValue_.useSkeleton() = 0;
+	for (const auto& sceneModel : sceneModels_) {
+		if (sceneModel.model && sceneModel.model->hasSkin()) {
+			constantValue_.useSkeleton() = 1;
+			break;
+		}
+	}
 	preparePipelines();
 
-	BoundingBox bbox = model_->getWorldBBox();
+	const BoundingBox bbox = getSceneBoundingBox();
 	userCamera_ = cameraFac_->creatCamera((float)width / (float)height, bbox.min, bbox.max, gltfCamera);
 
-	DrawableQueueGroup dqg;
-	model_->getDrawableQueueGroup(dqg, *userCamera_);
-	bool hasTransmission = !dqg.transmissionQueue_.empty();
+	std::vector<SceneDrawBatch> sceneBatches;
+	buildSceneDrawBatches(sceneBatches);
+	bool hasTransmission = false;
+	for (const auto& batch : sceneBatches) {
+		if (!batch.drawables.transmissionQueue_.empty()) {
+			hasTransmission = true;
+			break;
+		}
+	}
 	if (hasTransmission && !opaqueFramebuffer_) {
 		createOpaqueFramebuffer();
 	}
 	if (hasTransmission != hasTransmission_) {
-		enviroment_->load(MakeEnvImgsPath(getEnviromentAssetPath(), enviromentName_), hasTransmission_ ? &opaqueFramebuffer_->attachments[isMSAAEnabled() ? 1 : 0] : nullptr);
+		enviroment_->load(MakeEnvImgsPath(getEnviromentAssetPath(), enviromentName_), hasTransmission ? &opaqueFramebuffer_->attachments[isMSAAEnabled() ? 1 : 0] : nullptr);
 	}
 	hasTransmission_ = hasTransmission;
 
@@ -609,8 +745,11 @@ bool VulkanGLTFSampleViewer::reloadModel()
 	userCamera_->uploadDescriptorSet2Gpu(writeDescriptorSet);
 	lightMgr_->uploadDescriptorSet2Gpu(writeDescriptorSet);
 	enviroment_->uploadDescriptorSet2Gpu(writeDescriptorSet);
-	model_->uploadDescriptorSet2Gpu(writeDescriptorSet);
+	for (auto& sceneModel : sceneModels_) {
+		sceneModel.model->uploadDescriptorSet2Gpu(writeDescriptorSet);
+	}
 	vkUpdateDescriptorSets(device, writeDescriptorSet.size(), writeDescriptorSet.data(), 0, nullptr);
+	applyDebugLabelsToSceneResources();
 	return true;
 }
 
@@ -653,6 +792,31 @@ void VulkanGLTFSampleViewer::preparePipelines()
 
 	SAFE_ASSERT(pipelineMgr_->ensureSkyboxPipeline(constantValue_, cfg.skyboxMacros));
 	SAFE_ASSERT(pipelineMgr_->ensureSkyboxPipeline(linearConstant, cfg.skyboxMacros));
+
+	if (debugLabel_) {
+		const auto* mdlPipe = pipelineMgr_->findModelPipeline(constantValue_, cfg.modelMacros);
+		const auto* mdlLinearPipe = pipelineMgr_->findModelPipeline(linearConstant, cfg.modelMacros);
+		const auto* skyPipe = pipelineMgr_->findSkyboxPipeline(constantValue_, cfg.skyboxMacros);
+		const auto* skyLinearPipe = pipelineMgr_->findSkyboxPipeline(linearConstant, cfg.skyboxMacros);
+		if (mdlPipe) {
+			debugLabel_->setPipelineLayout(mdlPipe->layout, "Model.PipelineLayout");
+			debugLabel_->setPipeline(mdlPipe->solid, "Model.Pipeline.Solid");
+			debugLabel_->setPipeline(mdlPipe->wireframe, "Model.Pipeline.Wireframe");
+		}
+		if (mdlLinearPipe) {
+			debugLabel_->setPipeline(mdlLinearPipe->solid, "Model.Pipeline.Linear.Solid");
+			debugLabel_->setPipeline(mdlLinearPipe->wireframe, "Model.Pipeline.Linear.Wireframe");
+		}
+		if (skyPipe) {
+			debugLabel_->setPipelineLayout(skyPipe->layout, "Sky.PipelineLayout");
+			debugLabel_->setPipeline(skyPipe->solid, "Sky.Pipeline.Solid");
+			debugLabel_->setPipeline(skyPipe->wireframe, "Sky.Pipeline.Wireframe");
+		}
+		if (skyLinearPipe) {
+			debugLabel_->setPipeline(skyLinearPipe->solid, "Sky.Pipeline.Linear.Solid");
+			debugLabel_->setPipeline(skyLinearPipe->wireframe, "Sky.Pipeline.Linear.Wireframe");
+		}
+	}
 }
 
 void VulkanGLTFSampleViewer::recordScenePasses(VkCommandBuffer cmd, int currentBuffer)
@@ -673,10 +837,13 @@ void VulkanGLTFSampleViewer::recordScenePasses(VkCommandBuffer cmd, int currentB
 		clearValues[1].depthStencil = { 1.0f, 0 };
 	}
 
-	DrawableQueueGroup modelDQG, skyDQG;
-	model_->getDrawableQueueGroup(modelDQG, *userCamera_); 
-	modelDQG.sortTransparentQueueByDepth(); 
-	modelDQG.sortTransmissionQueueByDepth();
+	std::vector<SceneDrawBatch> sceneBatches;
+	buildSceneDrawBatches(sceneBatches);
+	for (auto& batch : sceneBatches) {
+		batch.drawables.sortTransparentQueueByDepth();
+		batch.drawables.sortTransmissionQueueByDepth();
+	}
+	DrawableQueueGroup skyDQG;
 	skyBox_->getDrawableQueueGroup(skyDQG, *userCamera_);
 
 	const VkViewport viewport = vks::initializers::viewport((float)width, (float)height, 0.0f, 1.0f);
@@ -711,7 +878,7 @@ void VulkanGLTFSampleViewer::recordScenePasses(VkCommandBuffer cmd, int currentB
 		// bind descriptor set
 		vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, mpipe.layout, ENVIROMENT_SET, descriptorSets.size(), descriptorSets.data(), 0, nullptr);
 	};
-	auto func_beginPass = [&](VkRenderPass pass, int passWidth, int passHeight, VkFramebuffer framebuffer){
+	auto func_beginPass = [&](VkRenderPass pass, int passWidth, int passHeight, VkFramebuffer framebuffer, const std::string& passName) {
 		VkRenderPassBeginInfo renderPassBeginInfo = vks::initializers::renderPassBeginInfo();
 		renderPassBeginInfo.renderPass = pass;
 		renderPassBeginInfo.renderArea.offset.x = 0;
@@ -721,18 +888,40 @@ void VulkanGLTFSampleViewer::recordScenePasses(VkCommandBuffer cmd, int currentB
 		renderPassBeginInfo.clearValueCount = clearValues.size();
 		renderPassBeginInfo.pClearValues = clearValues.data();
 		renderPassBeginInfo.framebuffer = framebuffer;
+		if (debugLabel_) debugLabel_->beginCmdLabel(cmd, passName);
 		vkCmdBeginRenderPass(cmd, &renderPassBeginInfo, VK_SUBPASS_CONTENTS_INLINE);
 	};
-	auto func_endPass = [&](){
+	auto func_endPass = [&]() {
 		vkCmdEndRenderPass(cmd);
+		if (debugLabel_) debugLabel_->endCmdLabel(cmd);
 	};
 
 	auto func_draw = [&](Drawable& drawable, const GLTFPipelineSet& mpipe) {
 		drawable.draw(cmd, mpipe.layout);
 	};
+
+	auto func_drawModelQueues = [&](const GLTFPipelineSet& mpipe, bool drawOpaque, bool drawTransmission, bool drawTransparent) {
+		func_bindPipeline(mpipe);
+		for (auto& batch : sceneBatches) {
+			if (!batch.model) continue;
+			func_bindVboIbo(*batch.model);
+			if (drawOpaque) {
+				for (auto& drawable : batch.drawables.opaqueQueue_)
+					func_draw(drawable, mpipe);
+			}
+			if (drawTransmission) {
+				for (auto& drawable : batch.drawables.transmissionQueue_)
+					func_draw(drawable, mpipe);
+			}
+			if (drawTransparent) {
+				for (auto& drawable : batch.drawables.transparentQueue_)
+					func_draw(drawable, mpipe);
+			}
+		}
+	};
 	if (hasTransmission_) 
 	{
-		func_beginPass(opaqueFramebuffer_->renderPass, opaqueFramebuffer_->width, opaqueFramebuffer_->height, opaqueFramebuffer_->framebuffer);
+		func_beginPass(opaqueFramebuffer_->renderPass, opaqueFramebuffer_->width, opaqueFramebuffer_->height, opaqueFramebuffer_->framebuffer, "OpaquePass");
 		{
 			if (showEnviromentMap_) {
 				func_bindPipeline(*sky_linear_pipe);
@@ -741,12 +930,7 @@ void VulkanGLTFSampleViewer::recordScenePasses(VkCommandBuffer cmd, int currentB
 					func_draw(drawable, *sky_linear_pipe);
 			}
 
-			func_bindPipeline(*mdl_linear_pipe);
-			func_bindVboIbo(*model_);
-			for (auto& drawable : modelDQG.opaqueQueue_)
-				func_draw(drawable, *mdl_linear_pipe);
-			for (auto& drawable : modelDQG.transparentQueue_)
-				func_draw(drawable, *mdl_linear_pipe);
+			func_drawModelQueues(*mdl_linear_pipe, true, false, true);
 		}
 		func_endPass();
 
@@ -759,7 +943,7 @@ void VulkanGLTFSampleViewer::recordScenePasses(VkCommandBuffer cmd, int currentB
 			VkImageSubresourceRange{ VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 }
 		);
 
-		func_beginPass(renderPass, width, height, frameBuffers[currentBuffer]);
+		func_beginPass(renderPass, width, height, frameBuffers[currentBuffer], "MainPass");
 		{
 			if (showEnviromentMap_) {
 				func_bindPipeline(*sky_pipe);
@@ -768,14 +952,7 @@ void VulkanGLTFSampleViewer::recordScenePasses(VkCommandBuffer cmd, int currentB
 					func_draw(drawable, *sky_pipe);
 			}
 
-			func_bindPipeline(*mdl_pipe);
-			func_bindVboIbo(*model_);
-			for (auto& drawable : modelDQG.opaqueQueue_)
-				func_draw(drawable, *mdl_pipe);
-			for (auto& drawable : modelDQG.transmissionQueue_)
-				func_draw(drawable, *mdl_pipe);
-			for (auto& drawable : modelDQG.transparentQueue_)
-				func_draw(drawable, *mdl_pipe);
+			func_drawModelQueues(*mdl_pipe, true, true, true);
 
 			drawUI(cmd);
 		}
@@ -783,7 +960,7 @@ void VulkanGLTFSampleViewer::recordScenePasses(VkCommandBuffer cmd, int currentB
 	}
 	else
 	{
-		func_beginPass(renderPass, width, height, frameBuffers[currentBuffer]);
+		func_beginPass(renderPass, width, height, frameBuffers[currentBuffer], "MainPass");
 		{
 			if (showEnviromentMap_) {
 				func_bindPipeline(*sky_pipe);
@@ -792,14 +969,7 @@ void VulkanGLTFSampleViewer::recordScenePasses(VkCommandBuffer cmd, int currentB
 					func_draw(drawable, *sky_pipe);
 			}
 
-			func_bindPipeline(*mdl_pipe);
-			func_bindVboIbo(*model_);
-			for (auto& drawable : modelDQG.opaqueQueue_)
-				func_draw(drawable, *mdl_pipe);
-			for (auto& drawable : modelDQG.transmissionQueue_)
-				func_draw(drawable, *mdl_pipe);
-			for (auto& drawable : modelDQG.transparentQueue_)
-				func_draw(drawable, *mdl_pipe);
+			func_drawModelQueues(*mdl_pipe, true, true, true);
 			drawUI(cmd);
 		}
 		func_endPass();
@@ -835,7 +1005,10 @@ void VulkanGLTFSampleViewer::prepare()
 void VulkanGLTFSampleViewer::updateScene()
 {
 	if (!paused) animationTime_ += timerSpeed * frameTimer;
-	model_->setAnimationTime(animationTime_);
+	for (auto& inst : sceneModels_) {
+		if (!inst.model) continue;
+		inst.model->setAnimationTime(animationTime_);
+	}
 
 	userCamera_->uploadParams2Gpu();
 	lightMgr_->uploadParams2Gpu();

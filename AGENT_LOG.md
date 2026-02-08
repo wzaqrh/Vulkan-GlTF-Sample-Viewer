@@ -438,3 +438,19 @@ Remove dummy buffer endpoint in `initRenderGraph()` and keep RenderGraph endpoin
 
 ### Notes
 - Ran `cmake --build build --target GLTFSampleViewer --config Debug` successfully
+## 2026-02-09
+
+### Task
+Add multi-model groundwork and debug-label helper integration for GLTFSampleViewer
+
+### Changes
+- Added root-transform aware drawable queue APIs in `AnimatedModel`
+- Added `GLTFDebugLabelHelper` for object naming and command buffer begin/end labels
+- Switched scene update/load/draw path to aggregate over `sceneModels_`
+- Added debug labels for swapchain/MSAA/opaque framebuffer resources and model textures/buffers
+
+### Rationale
+Shadow debugging requires rendering more than one model (e.g., main model + floor) and needs stable GPU labels to reduce RenderDoc/validation diagnosis cost.
+
+### Notes
+- Verified with `cmake -S . -B build` and `cmake --build build --target GLTFSampleViewer --config Debug`
