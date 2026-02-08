@@ -9,10 +9,6 @@
 #include <windows.h>
 #endif
 
-#ifndef GLTF_USE_RENDERGRAPH
-#define GLTF_USE_RENDERGRAPH 1
-#endif
-
 VulkanGLTFSampleViewer::VulkanGLTFSampleViewer() 
 {
 	title = "homework1";
@@ -851,15 +847,21 @@ void VulkanGLTFSampleViewer::myRrenderFrame()
 	if (!rgGraph_) initRenderGraph();
 	if (!rgRunnable_) return;
 	VK_CHECK_RESULT(rgRunnable_->getFence().wait(UINT64_MAX));
-#endif
+
+	updateOverlay();
 	VulkanExampleBase::prepareFrame();
 
 	updateScene();
-#if GLTF_USE_RENDERGRAPH
+
 	renderWithRenderGraph();
 #else
+	VulkanExampleBase::prepareFrame();
 	VK_CHECK_RESULT(vkWaitForFences(device, 1, &waitFences[currentBuffer], VK_TRUE, UINT64_MAX));
 	VK_CHECK_RESULT(vkResetFences(device, 1, &waitFences[currentBuffer]));
+	updateOverlay();
+
+	updateScene();
+
 	drawScene(currentBuffer);
 	submitInfo.commandBufferCount = 1;
 	submitInfo.pCommandBuffers = &drawCmdBuffers[currentBuffer];

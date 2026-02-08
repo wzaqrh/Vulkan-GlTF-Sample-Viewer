@@ -407,3 +407,20 @@ Validation reports `vkDestroyBuffer` on a buffer still in use by `GLTFSampleView
 ### Notes
 - This is a temporary workaround and must be reverted after proper RG/UI synchronization and lifetime handling is implemented
 - Ran `cmake --build build --target GLTFSampleViewer --config Debug` successfully
+## 2026-02-09
+
+### Task
+Relocate overlay update call from VulkanExampleBase frame loop to GLTFSampleViewer safe sync points
+
+### Changes
+- Removed per-frame `updateOverlay()` call from `VulkanExampleBase::nextFrame()`
+- Changed `updateOverlay()` visibility to `protected` so derived examples can schedule it explicitly
+- Added `updateOverlay()` in `VulkanGLTFSampleViewer::myRrenderFrame()` after safe waits:
+  - RG path: after `rgRunnable_->getFence().wait(...)`
+  - non-RG path: after `vkWaitForFences(...waitFences[currentBuffer]...)`
+
+### Rationale
+Overlay buffer rebuild may destroy buffers still referenced by submitted GPU work. Scheduling overlay update after explicit completion wait keeps buffer destruction outside in-use window while preserving normal overlay behavior.
+
+### Notes
+- Ran `cmake --build build --target GLTFSampleViewer --config Debug` successfully

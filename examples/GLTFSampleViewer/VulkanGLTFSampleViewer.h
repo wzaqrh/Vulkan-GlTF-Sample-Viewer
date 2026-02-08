@@ -11,6 +11,10 @@
 #include <array>
 #include <memory>
 
+#ifndef GLTF_USE_RENDERGRAPH
+#define GLTF_USE_RENDERGRAPH 1
+#endif
+
 namespace crg
 {
 	class FrameGraph;

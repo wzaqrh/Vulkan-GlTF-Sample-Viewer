@@ -82,7 +82,6 @@ private:
 	bool resizing = false;
 	void handleMouseMove(int32_t x, int32_t y, int32_t mouseFlag);
 	void nextFrame();
-	void updateOverlay();
 	void createPipelineCache();
 	void createCommandPool();
 	void createSynchronizationPrimitives();
@@ -92,6 +91,7 @@ private:
 	void destroyCommandBuffers();
 	std::string shaderDir = "glsl";
 protected:
+	void updateOverlay();
 	// Returns the path to the root of the glsl or hlsl shader directory.
 	std::string getShadersPath() const;
 

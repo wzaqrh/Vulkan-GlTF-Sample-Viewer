@@ -52,6 +52,7 @@ The codebase focuses on explicit control, clarity, and long-term evolution.
 ### Preprocessor Macros
 - Preprocessor directives (#if / #ifdef / #endif) should only unindent one level
 - Do not over-indent macro blocks
+- For macro-controlled branches (e.g. `#if ... #else ...`), prefer explicit and complete branch bodies for readability and maintenance, even if this introduces some duplicated code
 
 ---
 

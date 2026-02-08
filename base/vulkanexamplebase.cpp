@@ -330,10 +330,6 @@ void VulkanExampleBase::nextFrame()
 		lastTimestamp = tEnd;
 	}
 	tPrevEnd = tEnd;
-
-	// 临时规避：RenderGraph 路径下 UIOverlay::prepareResources 会销毁仍在 GPU 使用中的缓冲，先禁用每帧 overlay 更新。
-	// TODO: 待 GLTFSampleViewer RenderGraph 路径补齐 UI 资源生命周期/同步后恢复。
-	//updateOverlay();
 }
 
 void VulkanExampleBase::renderLoop()
