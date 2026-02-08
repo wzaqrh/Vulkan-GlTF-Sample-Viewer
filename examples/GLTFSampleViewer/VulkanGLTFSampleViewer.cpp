@@ -10,7 +10,7 @@
 #endif
 
 #ifndef GLTF_USE_RENDERGRAPH
-#define GLTF_USE_RENDERGRAPH 0
+#define GLTF_USE_RENDERGRAPH 1
 #endif
 
 VulkanGLTFSampleViewer::VulkanGLTFSampleViewer() 
@@ -882,6 +882,18 @@ void VulkanGLTFSampleViewer::initRenderGraph()
 		vkGetDeviceProcAddr
 	);
 	rgGraph_ = std::make_unique<crg::FrameGraph>(*rgResources_, "GLTFSampleViewer");
+	auto rgDummyBuffer = rgGraph_->createBuffer(crg::BufferData{
+		"RGDummyBuffer",
+		crg::BufferCreateFlags::eNone,
+		4u,
+		crg::BufferUsageFlags::eTransferSrc | crg::BufferUsageFlags::eTransferDst,
+		crg::MemoryPropertyFlags::eDeviceLocal
+		});
+	auto rgDummyView = rgGraph_->createView(crg::BufferViewData{
+		"RGDummyBufferView",
+		rgDummyBuffer,
+		{ 0u, 4u }
+		});
 
 	auto& pass = rgGraph_->createPass("ClearSwapchain", [this](crg::FramePass const& pass, crg::GraphContext& context, crg::RunnableGraph& graph)
 	{
@@ -899,6 +911,7 @@ void VulkanGLTFSampleViewer::initRenderGraph()
 		};
 		return std::make_unique<crg::RunnablePass>(pass, context, graph, callbacks);
 	});
+	pass.addOutputTransferBuffer(rgDummyView);
 	(void)pass;
 
 	rgRunnable_ = rgGraph_->compile(*rgContext_);
@@ -918,7 +931,7 @@ void VulkanGLTFSampleViewer::renderWithRenderGraph()
 	if (!rgGraph_) initRenderGraph();
 	if (!rgRunnable_) return;
 
-	crg::SemaphoreWait wait{ semaphores.presentComplete, crg::PipelineStageFlags::eColorAttachmentOutput };
+	crg::SemaphoreWait wait{ semaphores.presentComplete, crg::PipelineStageFlags::eTransfer };
 	auto waits = rgRunnable_->run(wait, queue);
 	VkSemaphore presentWait = waits.empty() ? VK_NULL_HANDLE : waits[0].semaphore;
 	if (presentWait == VK_NULL_HANDLE) return;
@@ -946,7 +959,8 @@ void VulkanGLTFSampleViewer::recordRenderGraphClear(crg::RecordContext& context,
 
 	VkImageMemoryBarrier barrier{};
 	barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-	barrier.oldLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+	// 该最小模板每帧都清屏，不依赖上一帧内容，使用 UNDEFINED 规避首帧/回收帧布局不确定问题。
+	barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
 	barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
 	barrier.srcAccessMask = 0;
 	barrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
@@ -979,6 +993,7 @@ void VulkanGLTFSampleViewer::recordRenderGraphClear(crg::RecordContext& context,
 
 void VulkanGLTFSampleViewer::windowResized()
 {
+	destroyRenderGraph();
 	if (hasTransmission_) createOpaqueFramebuffer();
 }
 

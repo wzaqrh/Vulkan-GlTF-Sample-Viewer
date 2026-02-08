@@ -305,3 +305,59 @@ RenderGraph 分布在子目录下，默认的非递归收集会漏编译，需要显式加入以便引入渲染图
 
 ### Notes
 - 已执行 `cmake --build build --target GLTFSampleViewer --config Debug`，构建通过
+## 2026-02-06
+
+### Task
+修复最小 RenderGraph 模板下 swapchain 图像布局校验错误
+
+### Changes
+- 将 acquire 信号等待阶段从 `eColorAttachmentOutput` 改为 `eTransfer`
+- 清屏前图像布局转换 oldLayout 改为 `VK_IMAGE_LAYOUT_UNDEFINED`
+
+### Rationale
+该模板首个访问是 Transfer，等待阶段必须覆盖 Transfer；同时首帧/回收帧布局不可假设为 PRESENT，使用 UNDEFINED 可避免布局不匹配。
+
+### Notes
+- 已执行 `cmake --build build --target GLTFSampleViewer --config Debug`，构建通过
+## 2026-02-06
+
+### Task
+增强最小 RenderGraph 模板在窗口重建时的稳定性
+
+### Changes
+- 在 `windowResized()` 中增加 `destroyRenderGraph()`，重建后延迟重新初始化
+
+### Rationale
+交换链重建后旧命令缓存可能引用失效资源，先销毁再按需重建可避免潜在运行时错误。
+
+### Notes
+- 已执行 `cmake --build build --target GLTFSampleViewer --config Debug`，构建通过
+## 2026-02-09
+
+### Task
+完整梳理 GLTFSampleViewer 内 RenderGraph 库代码并沉淀上手学习路径
+
+### Changes
+- 通读 `examples/GLTFSampleViewer/RenderGraph` 核心模块：`FrameGraph/GraphBuilder/RunnableGraph/RunnablePass/RecordContext/ResourceHandler/GraphContext`
+- 补充梳理 `RunnablePasses` 族与 `PipelineHolder/RenderPassHolder` 的职责边界、生命周期与命令录制分工
+
+### Rationale
+先建立“构建期依赖图 + 运行期状态机 + 资源所有权”三层心智模型，再推进 GLTFSampleViewer 的 RenderGraph 演进，可减少布局/同步类问题反复试错。
+
+### Notes
+- 本次为调研与知识对齐，无额外代码行为变更
+## 2026-02-09
+
+### Task
+修复最小 RenderGraph 模板中 `findEndPoints` 为空导致 pass 未执行的问题
+
+### Changes
+- 在 `initRenderGraph()` 中为 `ClearSwapchain` pass 增加 dummy buffer/view 资源
+- 为 `ClearSwapchain` 声明 `addOutputTransferBuffer(...)`，确保 pass 被 GraphBuilder 识别并纳入可执行图
+
+### Rationale
+该 pass 仅在回调中直接录制 Vulkan 命令，未声明 attachment，导致 RenderGraph 无法从资源依赖推导出端点，最终图为空。最小增加一个输出 attachment 即可让调度链路生效。
+
+### Notes
+- Debug 构建受本机正在占用的 `build/bin/Debug/GLTFSampleViewer.exe` 影响（LNK1104）
+- Release 构建已通过：`cmake --build build --target GLTFSampleViewer --config Release`
