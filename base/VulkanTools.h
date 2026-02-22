@@ -61,17 +61,83 @@
 #endif
 
 
-#define vkSafeDestroySampler(device, sampler) if (sampler) { vkDestroySampler(device, sampler, nullptr); sampler = VK_NULL_HANDLE; }
-#define vkSafeDestroyImageView(device, view) if (view) { vkDestroyImageView(device, view, nullptr); view = VK_NULL_HANDLE; }
-#define vkSafeDestroyImage(device, image) if (image) { vkDestroyImage(device, image, nullptr); image = VK_NULL_HANDLE; }
-#define vkSafeDestroyBuffer(device, buffer) if (buffer) { vkDestroyBuffer(device, buffer, nullptr); buffer = VK_NULL_HANDLE; }
-#define vkSafeFreeMemory(device, memory) 	if (memory) { vkFreeMemory(device, memory, nullptr); memory = VK_NULL_HANDLE; }
-#define vkSafeFreeDescriptorSets(device, dsPool, dsCount, descriptorSet) if (descriptorSet) { vkFreeDescriptorSets(device, dsPool, dsCount, &descriptorSet); descriptorSet = VK_NULL_HANDLE; }
-#define vkSafeDestroyDescriptorSetLayout(device, dsLayout); if (dsLayout) { vkDestroyDescriptorSetLayout(device, dsLayout, nullptr); dsLayout = VK_NULL_HANDLE; }
-#define vkSafeDestroyPipelineLayout(device, pipeLayout) if (pipeLayout) { vkDestroyPipelineLayout(device, pipeLayout, nullptr); pipeLayout = VK_NULL_HANDLE; }
-#define vkSafeDestroyPipeline(device, pipe) if (pipe) { vkDestroyPipeline(device, pipe, nullptr); pipe = VK_NULL_HANDLE; }
-#define vkSafeDestroyRenderPass(device, renderPass) if (renderPass) { vkDestroyRenderPass(device, renderPass, nullptr); renderPass = VK_NULL_HANDLE; }
-#define vkSafeDestroyFramebuffer(device, framebuffer) if (framebuffer) { vkDestroyFramebuffer(device, framebuffer, nullptr); framebuffer = VK_NULL_HANDLE; }
+#define vkSafeDestroySampler(device, sampler, ...) \
+do { \
+	if ((device) && (sampler)) { \
+		vkDestroySampler(device, sampler, nullptr); \
+	} \
+	sampler = VK_NULL_HANDLE; \
+} while (0)
+#define vkSafeDestroyImageView(device, view, ...) \
+do { \
+	if ((device) && (view)) { \
+		vkDestroyImageView(device, view, nullptr); \
+	} \
+	view = VK_NULL_HANDLE; \
+} while (0)
+#define vkSafeDestroyImage(device, image, ...) \
+do { \
+	if ((device) && (image)) { \
+		vkDestroyImage(device, image, nullptr); \
+	} \
+	image = VK_NULL_HANDLE; \
+} while (0)
+#define vkSafeDestroyBuffer(device, buffer, ...) \
+do { \
+	if ((device) && (buffer)) { \
+		vkDestroyBuffer(device, buffer, nullptr); \
+	} \
+	buffer = VK_NULL_HANDLE; \
+} while (0)
+#define vkSafeFreeMemory(device, memory, ...) \
+do { \
+	if ((device) && (memory)) { \
+		vkFreeMemory(device, memory, nullptr); \
+	} \
+	memory = VK_NULL_HANDLE; \
+} while (0)
+#define vkSafeFreeDescriptorSets(device, dsPool, dsCount, descriptorSet) \
+do { \
+	if ((device) && (dsPool) && (descriptorSet)) { \
+		vkFreeDescriptorSets(device, dsPool, dsCount, &descriptorSet); \
+	} \
+	descriptorSet = VK_NULL_HANDLE; \
+} while (0)
+#define vkSafeDestroyDescriptorSetLayout(device, dsLayout, ...) \
+do { \
+	if ((device) && (dsLayout)) { \
+		vkDestroyDescriptorSetLayout(device, dsLayout, nullptr); \
+	} \
+	dsLayout = VK_NULL_HANDLE; \
+} while (0)
+#define vkSafeDestroyPipelineLayout(device, pipeLayout, ...) \
+do { \
+	if ((device) && (pipeLayout)) { \
+		vkDestroyPipelineLayout(device, pipeLayout, nullptr); \
+	} \
+	pipeLayout = VK_NULL_HANDLE; \
+} while (0)
+#define vkSafeDestroyPipeline(device, pipe, ...) \
+do { \
+	if ((device) && (pipe)) { \
+		vkDestroyPipeline(device, pipe, nullptr); \
+	} \
+	pipe = VK_NULL_HANDLE; \
+} while (0)
+#define vkSafeDestroyRenderPass(device, renderPass, ...) \
+do { \
+	if ((device) && (renderPass)) { \
+		vkDestroyRenderPass(device, renderPass, nullptr); \
+	} \
+	renderPass = VK_NULL_HANDLE; \
+} while (0)
+#define vkSafeDestroyFramebuffer(device, framebuffer, ...) \
+do { \
+	if ((device) && (framebuffer)) { \
+		vkDestroyFramebuffer(device, framebuffer, nullptr); \
+	} \
+	framebuffer = VK_NULL_HANDLE; \
+} while (0)
 
 const std::string getAssetPath();
 const std::string getModelAssetPath();

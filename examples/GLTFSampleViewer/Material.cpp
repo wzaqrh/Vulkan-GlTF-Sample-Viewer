@@ -92,18 +92,23 @@ MaterialProperties MaterialProperties::createPreset(const std::string& presetNam
 
 void Material::createHardware(vks::VulkanDevice* vulkanDevice, VkDescriptorPool descriptorPool, VkDescriptorSetLayout dsLayout)
 {
+	device_ = vulkanDevice->logicalDevice;
+	descriptorPool_ = descriptorPool;
 	VkDescriptorSetAllocateInfo allocInfo = vks::initializers::descriptorSetAllocateInfo(descriptorPool, &dsLayout, 1);
-	VK_CHECK_RESULT(vkAllocateDescriptorSets(vulkanDevice->logicalDevice, &allocInfo, &descriptorSet));
+	VK_CHECK_RESULT(vkAllocateDescriptorSets(device_, &allocInfo, &descriptorSet));
 	VK_CHECK_RESULT(vulkanDevice->createBuffer(
-		VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
-		VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-		&uniformBuffer,
-		sizeof(properties.params)));
+			VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
+			VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+			&uniformBuffer,
+			sizeof(properties.params)));
 }
 
 void Material::dispose()
 {
+	vkSafeFreeDescriptorSets(device_, descriptorPool_, 1, descriptorSet);
 	uniformBuffer.destroy();
+	device_ = VK_NULL_HANDLE;
+	descriptorPool_ = VK_NULL_HANDLE;
 }
 
 Material::Material()

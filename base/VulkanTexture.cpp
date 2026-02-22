@@ -27,11 +27,12 @@ namespace vks
 
 	void Texture::destroy()
 	{
-		vkSafeDestroyImageView(device->logicalDevice, view, nullptr);
-		vkSafeDestroyImageView(device->logicalDevice, sRGBView, nullptr);
-		vkSafeDestroyImage(device->logicalDevice, image, nullptr);
-		vkSafeDestroySampler(device->logicalDevice, sampler, nullptr);
-		vkSafeFreeMemory(device->logicalDevice, deviceMemory, nullptr);
+		auto logicalDevice = device ? device->logicalDevice : nullptr;
+		vkSafeDestroyImageView(logicalDevice, view, nullptr);
+		vkSafeDestroyImageView(logicalDevice, sRGBView, nullptr);
+		vkSafeDestroyImage(logicalDevice, image, nullptr);
+		vkSafeDestroySampler(logicalDevice, sampler, nullptr);
+		vkSafeFreeMemory(logicalDevice, deviceMemory, nullptr);
 	}
 
 	ktxResult Texture::loadKTXFile(std::string filename, ktxTexture **target)

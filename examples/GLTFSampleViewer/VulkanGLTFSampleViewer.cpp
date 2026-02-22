@@ -52,8 +52,9 @@ void MultiSampleTarget::destroy(VkDevice device)
 	vkSafeDestroyImageView(device, this->depth.view, nullptr);
 	vkSafeFreeMemory(device, this->depth.memory, nullptr);
 }
-void ShadowPassResources::destroy(VkDevice device)
+void ShadowPassResources::destroy(VkDevice device, VkDescriptorPool descriptorPoolIn)
 {
+	vkSafeFreeDescriptorSets(device, descriptorPoolIn, 1, cameraDescriptorSet);
 	cameraUniformBuffer.destroy();
 	if (framebuffer) framebuffer->destroy();
 	vkSafeDestroyPipeline(device, pipeline);
@@ -61,6 +62,7 @@ void ShadowPassResources::destroy(VkDevice device)
 	pipeline = VK_NULL_HANDLE;
 	pipelineLayout = VK_NULL_HANDLE;
 	cameraDescriptorSet = VK_NULL_HANDLE;
+	descriptorPool = VK_NULL_HANDLE;
 	framebuffer.reset();
 	cameraParams = {};
 }
@@ -69,7 +71,7 @@ VulkanGLTFSampleViewer::~VulkanGLTFSampleViewer()
 	destroyRenderGraph();
 	if (pipelineMgr_) pipelineMgr_->destroy();
 	if (shaderMgr_) shaderMgr_->destroy();
-	shadowPass_.destroy(device);
+	shadowPass_.destroy(device, descriptorPool);
 	
 	multisampleTarget_.destroy(this->device);
 	if (opaqueFramebuffer_) opaqueFramebuffer_->destroy();
@@ -466,34 +468,20 @@ static bool LoadModelByNameOrPath(tinygltf::Model& model, const std::string& mod
 	if (resolvedPath) *resolvedPath = path;
 	return LoadGltfModelFromFile(model, path);
 }
-bool VulkanGLTFSampleViewer::initScene()
+
+bool VulkanGLTFSampleViewer::rebuildSceneModels(tinygltf::Model& gltfCamera)
 {
-	const int uniformAllocCount = 128;
-	const int samplerAllocCount = 128;
-	std::vector<VkDescriptorPoolSize> poolSizes = {
-		vks::initializers::descriptorPoolSize(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, uniformAllocCount),
-		vks::initializers::descriptorPoolSize(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, samplerAllocCount),
-	};
-	const int maxSetCount = uniformAllocCount + samplerAllocCount;
-	VkDescriptorPoolCreateInfo descriptorPoolInfo = vks::initializers::descriptorPoolCreateInfo(poolSizes, maxSetCount);
-	VK_CHECK_RESULT(vkCreateDescriptorPool(device, &descriptorPoolInfo, nullptr, &descriptorPool));
-
-	enviroment_ = std::make_shared<Enviroment>(vulkanDevice, descriptorPool, queue);
-	lightMgr_ = std::make_shared<LightManager>(vulkanDevice, descriptorPool);
-	cameraFac_ = std::make_shared<CameraFactory>(vulkanDevice, descriptorPool);
-	mtlFac_ = std::make_shared<MaterialFactory>(vulkanDevice, descriptorPool);
-
-	skyBox_ = std::make_shared<AnimatedModel>(vulkanDevice, descriptorPool, queue);
-	sceneModels_.clear();
-
-	tinygltf::Model floorGltf, mainGltf, gltfCamera, gltfSkybox;
-	if (!LoadGltfModelFromFile(gltfSkybox, getAssetPath() + "models/cube.gltf")) return false;
+	tinygltf::Model floorGltf, mainGltf;
 	if (!LoadGltfModelFromFile(floorGltf, getAssetPath() + "models/plane.gltf")) return false;
 	if (!LoadModelByNameOrPath(mainGltf, modelFilleName_, modelGlb_, getModelAssetPath())) return false;
 	gltfCamera = mainGltf;
 
-	skyBox_->load(gltfSkybox, *mtlFac_, true);
 	lightMgr_->load(mainGltf);
+
+	for (auto& inst : sceneModels_) {
+		if (inst.model) inst.model->destroy();
+	}
+	sceneModels_.clear();
 
 	SceneModelInstance floorInst;
 	floorInst.model = std::make_shared<AnimatedModel>(vulkanDevice, descriptorPool, queue);
@@ -523,15 +511,11 @@ bool VulkanGLTFSampleViewer::initScene()
 		sceneModels_.push_back(extraInst);
 	}
 
-	if (sceneModels_.empty()) return false;
-	else if (sceneModels_.size() <= 1) {
-		model_ = sceneModels_[0].model;
-	}
-	else {
-		const BoundingBox mainModelBBox = sceneModels_[1].model->getWorldBBox().transform(sceneModels_[1].rootTransform);
-		sceneModels_[0].rootTransform = sceneModels_[0].model->makeGroundTransformForTargetBBox(mainModelBBox, floorScaleXZ_ * 2.0f, floorYOffset_);
-		model_ = sceneModels_[1].model;
-	}
+	if (sceneModels_.size() <= 1) return false;
+
+	const BoundingBox mainModelBBox = sceneModels_[1].model->getWorldBBox().transform(sceneModels_[1].rootTransform);
+	sceneModels_[0].rootTransform = sceneModels_[0].model->makeGroundTransformForTargetBBox(mainModelBBox, floorScaleXZ_, floorYOffset_);
+	model_ = sceneModels_[1].model;
 
 	constantValue_.useSkeleton() = 0;
 	for (const auto& sceneModel : sceneModels_) {
@@ -540,26 +524,33 @@ bool VulkanGLTFSampleViewer::initScene()
 			break;
 		}
 	}
+	return true;
+}
+
+void VulkanGLTFSampleViewer::refreshSceneAfterModelReload(tinygltf::Model& gltfCamera, bool rebuildPipelines, bool forceReloadEnvironment)
+{
+	if (rebuildPipelines) preparePipelines();
 
 	const BoundingBox bbox = getSceneBoundingBox();
 	userCamera_ = cameraFac_->creatCamera((float)width / (float)height, bbox.min, bbox.max, gltfCamera);
 
 	std::vector<SceneDrawBatch> sceneBatches;
 	buildSceneDrawBatches(sceneBatches);
-	hasTransmission_ = false;
+	bool hasTransmission = false;
 	for (const auto& batch : sceneBatches) {
 		if (!batch.drawables.transmissionQueue_.empty()) {
-			hasTransmission_ = true;
+			hasTransmission = true;
 			break;
 		}
 	}
-	if (hasTransmission_ && !opaqueFramebuffer_) createOpaqueFramebuffer();
+	if (hasTransmission && !opaqueFramebuffer_) {
+		createOpaqueFramebuffer();
+	}
+	if (forceReloadEnvironment || hasTransmission != hasTransmission_) {
+		enviroment_->load(MakeEnvImgsPath(getEnviromentAssetPath(), enviromentName_), hasTransmission ? &opaqueFramebuffer_->attachments[isMSAAEnabled() ? 1 : 0] : nullptr);
+	}
+	hasTransmission_ = hasTransmission;
 
-	// however, the environment resource "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Environments/low_resolution_hdrs/neutral.hdr" glTF-Sample-Viewer used 
-	// is more lighter than https://github.com/KhronosGroup/glTF-Sample-Environments our used
-	enviroment_->load(MakeEnvImgsPath(getEnviromentAssetPath(), enviromentName_), hasTransmission_ ? &opaqueFramebuffer_->attachments[isMSAAEnabled() ? 1 : 0] : nullptr);
-
-	// write-to descriptor-sets
 	std::vector<VkWriteDescriptorSet> writeDescriptorSet;
 	userCamera_->uploadDescriptorSet2Gpu(writeDescriptorSet);
 	lightMgr_->uploadDescriptorSet2Gpu(writeDescriptorSet);
@@ -567,8 +558,40 @@ bool VulkanGLTFSampleViewer::initScene()
 	for (auto& sceneModel : sceneModels_) {
 		sceneModel.model->uploadDescriptorSet2Gpu(writeDescriptorSet);
 	}
-	vkUpdateDescriptorSets(device, writeDescriptorSet.size(), writeDescriptorSet.data(), 0, nullptr);
+	vkUpdateDescriptorSets(device, static_cast<uint32_t>(writeDescriptorSet.size()), writeDescriptorSet.data(), 0, nullptr);
 	applyDebugLabelsToSceneResources();
+}
+
+bool VulkanGLTFSampleViewer::initScene()
+{
+	const int uniformAllocCount = 128;
+	const int samplerAllocCount = 128;
+	std::vector<VkDescriptorPoolSize> poolSizes = {
+		vks::initializers::descriptorPoolSize(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, uniformAllocCount),
+		vks::initializers::descriptorPoolSize(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, samplerAllocCount),
+	};
+	const int maxSetCount = uniformAllocCount + samplerAllocCount;
+	VkDescriptorPoolCreateInfo descriptorPoolInfo = vks::initializers::descriptorPoolCreateInfo(poolSizes, maxSetCount);
+	descriptorPoolInfo.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
+	VK_CHECK_RESULT(vkCreateDescriptorPool(device, &descriptorPoolInfo, nullptr, &descriptorPool));
+	
+	enviroment_ = std::make_shared<Enviroment>(vulkanDevice, descriptorPool, queue);
+	lightMgr_ = std::make_shared<LightManager>(vulkanDevice, descriptorPool);
+	cameraFac_ = std::make_shared<CameraFactory>(vulkanDevice, descriptorPool);
+	mtlFac_ = std::make_shared<MaterialFactory>(vulkanDevice, descriptorPool);
+
+	skyBox_ = std::make_shared<AnimatedModel>(vulkanDevice, descriptorPool, queue);
+	for (auto& inst : sceneModels_) {
+		if (inst.model) inst.model->destroy();
+	}
+	sceneModels_.clear();
+
+	tinygltf::Model gltfCamera, gltfSkybox;
+	if (!LoadGltfModelFromFile(gltfSkybox, getAssetPath() + "models/cube.gltf")) return false;
+	if (!rebuildSceneModels(gltfCamera)) return false;
+
+	skyBox_->load(gltfSkybox, *mtlFac_, true);
+	refreshSceneAfterModelReload(gltfCamera, false, true);
 	return true;
 }
 void VulkanGLTFSampleViewer::createOpaqueFramebuffer()
@@ -705,7 +728,8 @@ void VulkanGLTFSampleViewer::buildSceneDrawBatches(std::vector<SceneDrawBatch>& 
 
 bool VulkanGLTFSampleViewer::createShadowPassResources()
 {
-	shadowPass_.destroy(device);
+	shadowPass_.destroy(device, descriptorPool);
+	shadowPass_.descriptorPool = descriptorPool;
 	if (!model_ || !cameraFac_ || !mtlFac_ || !enviroment_ || !lightMgr_) return false;
 
 	shadowPass_.framebuffer = std::make_shared<vks::Framebuffer>(vulkanDevice);
@@ -908,91 +932,9 @@ bool VulkanGLTFSampleViewer::reloadEnviroment()
 }
 bool VulkanGLTFSampleViewer::reloadModel()
 {
-	tinygltf::Model floorGltf, mainGltf, gltfCamera;
-	if (!LoadGltfModelFromFile(floorGltf, getAssetPath() + "models/plane.gltf")) return false;
-	if (!LoadModelByNameOrPath(mainGltf, modelFilleName_, modelGlb_, getModelAssetPath())) return false;
-	gltfCamera = mainGltf;
-
-	lightMgr_->load(mainGltf);
-
-	for (auto& inst : sceneModels_) {
-		if (inst.model) inst.model->destroy();
-	}
-	sceneModels_.clear();
-
-	SceneModelInstance floorInst;
-	floorInst.model = std::make_shared<AnimatedModel>(vulkanDevice, descriptorPool, queue);
-	floorInst.rootTransform = glm::mat4(1.0f);
-	floorInst.debugName = "plane";
-	floorInst.model->load(floorGltf, *mtlFac_);
-	sceneModels_.push_back(floorInst);
-
-	SceneModelInstance mainInst;
-	mainInst.model = std::make_shared<AnimatedModel>(vulkanDevice, descriptorPool, queue);
-	mainInst.rootTransform = glm::mat4(1.0f);
-	mainInst.debugName = BuildModelDebugName(modelFilleName_);
-	mainInst.model->load(mainGltf, *mtlFac_);
-	sceneModels_.push_back(mainInst);
-
-	for (const auto& extraModel : extraModelFiles_) {
-		if (extraModel.empty()) continue;
-
-		tinygltf::Model extraGltf;
-		if (!LoadModelByNameOrPath(extraGltf, extraModel, false, getModelAssetPath())) return false;
-
-		SceneModelInstance extraInst;
-		extraInst.model = std::make_shared<AnimatedModel>(vulkanDevice, descriptorPool, queue);
-		extraInst.rootTransform = glm::mat4(1.0f);
-		extraInst.debugName = BuildModelDebugName(extraModel);
-		extraInst.model->load(extraGltf, *mtlFac_);
-		sceneModels_.push_back(extraInst);
-	}
-
-	if (sceneModels_.size() <= 1) return false;
-
-	const BoundingBox mainModelBBox = sceneModels_[1].model->getWorldBBox().transform(sceneModels_[1].rootTransform);
-	sceneModels_[0].rootTransform = sceneModels_[0].model->makeGroundTransformForTargetBBox(mainModelBBox, floorScaleXZ_, floorYOffset_);
-	model_ = sceneModels_[1].model;
-
-	constantValue_.useSkeleton() = 0;
-	for (const auto& sceneModel : sceneModels_) {
-		if (sceneModel.model && sceneModel.model->hasSkin()) {
-			constantValue_.useSkeleton() = 1;
-			break;
-		}
-	}
-	preparePipelines();
-
-	const BoundingBox bbox = getSceneBoundingBox();
-	userCamera_ = cameraFac_->creatCamera((float)width / (float)height, bbox.min, bbox.max, gltfCamera);
-
-	std::vector<SceneDrawBatch> sceneBatches;
-	buildSceneDrawBatches(sceneBatches);
-	bool hasTransmission = false;
-	for (const auto& batch : sceneBatches) {
-		if (!batch.drawables.transmissionQueue_.empty()) {
-			hasTransmission = true;
-			break;
-		}
-	}
-	if (hasTransmission && !opaqueFramebuffer_) {
-		createOpaqueFramebuffer();
-	}
-	if (hasTransmission != hasTransmission_) {
-		enviroment_->load(MakeEnvImgsPath(getEnviromentAssetPath(), enviromentName_), hasTransmission ? &opaqueFramebuffer_->attachments[isMSAAEnabled() ? 1 : 0] : nullptr);
-	}
-	hasTransmission_ = hasTransmission;
-
-	// write-to descriptor-sets
-	std::vector<VkWriteDescriptorSet> writeDescriptorSet;
-	userCamera_->uploadDescriptorSet2Gpu(writeDescriptorSet);
-	lightMgr_->uploadDescriptorSet2Gpu(writeDescriptorSet);
-	enviroment_->uploadDescriptorSet2Gpu(writeDescriptorSet);
-	for (auto& sceneModel : sceneModels_) {
-		sceneModel.model->uploadDescriptorSet2Gpu(writeDescriptorSet);
-	}
-	vkUpdateDescriptorSets(device, writeDescriptorSet.size(), writeDescriptorSet.data(), 0, nullptr);
-	applyDebugLabelsToSceneResources();
+	tinygltf::Model gltfCamera;
+	if (!rebuildSceneModels(gltfCamera)) return false;
+	refreshSceneAfterModelReload(gltfCamera, true, false);
 	return true;
 }
 
@@ -1451,6 +1393,10 @@ void VulkanGLTFSampleViewer::windowResized()
 
 void VulkanGLTFSampleViewer::mouseWheeled(short wheelDelta, bool& handled)
 {
+	if (ui.visible && ImGui::GetIO().WantCaptureMouse) {
+		handled = true;
+		return;
+	}
 	if (cameraFixed_) {
 		handled = true;
 		return;
@@ -1463,6 +1409,10 @@ void VulkanGLTFSampleViewer::mouseWheeled(short wheelDelta, bool& handled)
 }
 void VulkanGLTFSampleViewer::mouseMoved(double x, double y, int32_t mouseFlag, bool& handled)
 {
+	if (ui.visible && ImGui::GetIO().WantCaptureMouse) {
+		handled = true;
+		return;
+	}
 	if (cameraFixed_) {
 		handled = true;
 		return;

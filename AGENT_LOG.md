@@ -601,3 +601,69 @@ The floor should automatically fit object size while keeping manual XZ stretch c
 
 ### Notes
 - 已执行 `cmake --build build --target GLTFSampleViewer --config Debug`，构建通过。
+## 2026-02-10
+
+### Task
+整理模型重载流程并增加地板缩放的 UI 可调入口。
+
+### Changes
+- 在 `VulkanGLTFSampleViewer` 中新增 `rebuildSceneModels(...)` 与 `refreshSceneAfterModelReload(...)`，复用 `initScene()` 和 `reloadModel()` 的重复模型加载/场景刷新逻辑。
+- 去掉地板对齐时的硬编码 `* 2.0f`，改为直接使用 `floorScaleXZ_`。
+- 在 UI 中新增 `Floor Scale XZ` 与 `Floor Y Offset` 控件，参数变化后触发 `reloadModel()`。
+
+### Rationale
+当前 `initScene/reloadModel` 同步维护两份加载逻辑，后续改动容易遗漏。拆分为“模型重建 + 场景刷新”后，行为更一致，地板缩放参数也能通过 UI 直接验证与迭代。
+
+### Notes
+- 已执行 `cmake --build build --target GLTFSampleViewer --config Debug`，构建通过。
+
+## 2026-02-10
+
+### Task
+提取模型加载复用逻辑，并为地板缩放增加 UI 可调参数。
+
+### Changes
+- 新增 `rebuildSceneModels(...)`，统一 floor/main/extra 模型重建、地板对齐与骨骼常量更新。
+- 新增 `refreshSceneAfterModelReload(...)`，统一相机重建、transmission 检测、环境资源重载与描述符更新。
+- `initScene()` 与 `reloadModel()` 改为调用上述复用函数，移除重复代码。
+- 移除地板缩放硬编码 `* 2.0f`，改为直接使用 `floorScaleXZ_`。
+- UI 增加 `Floor Scale XZ` 与 `Floor Y Offset`，参数改变后触发 `reloadModel()`。
+
+### Rationale
+把重复流程拆成“模型重建 + 场景刷新”两步，可减少后续功能迭代时的双份维护风险；地板缩放可视化调参可直接覆盖大模型测试场景。
+
+### Notes
+- 已执行 `cmake --build build --target GLTFSampleViewer --config Debug`，构建通过。
+
+## 2026-02-10
+
+### Task
+修复地板缩放反复调整导致描述符池耗尽，以及 ImGui 面板悬停时相机误响应输入的问题。
+
+### Changes
+- 为 `descriptorPool` 启用 `VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT`，并在 `Material/AnimatedModel/Camera/Light/Enviroment/ShadowPass` 销毁路径补齐 `vkFreeDescriptorSets`。
+- 将相机输入拦截条件统一为 `ui.visible && ImGui::GetIO().WantCaptureMouse`，在 `mouseMoved/mouseWheeled` 提前返回，避免 UI 悬停时驱动 `userCamera_`。
+
+### Rationale
+反复 `reloadModel()` 会重复分配描述符集，若不显式释放会持续消耗池容量并触发 `VK_ERROR_OUT_OF_POOL_MEMORY`。输入侧使用 `WantCaptureMouse` 与 ImGui 交互语义一致，可避免 UI 与相机竞争鼠标事件。
+
+### Notes
+- 已执行 `cmake --build build --target GLTFSampleViewer --config Debug`，构建通过。
+- 本次未提交 git，等待人工确认后再提交。
+
+## 2026-02-10
+
+### Task
+统一 vkSafe 资源释放接口的空句柄兜底逻辑，移除调用侧对 descriptorPool 的重复判断。
+
+### Changes
+- 重构 `base/VulkanTools.h` 中 `vkSafeDestroy* / vkSafeFree*` 宏：支持可选第三参数、内部检查 `device/handle`，并统一置空句柄。
+- 加强 `vkSafeFreeDescriptorSets`：内部处理 `device` 或 `descriptorPool` 为空的情况，避免调用点再写 `if (descriptorPool)`。
+- 清理 `GLTFSampleViewer` 中相关调用点，去掉 `descriptorPool` 外层判断，保留必要的 `vulkanDevice_` 指针判空。
+
+### Rationale
+把空句柄防御收敛到 vkSafe 层可以减少重复分支，避免同类遗漏；同时兼容历史调用中的 `..., nullptr` 形式，降低改造成本并消除宏参数过多警告。
+
+### Notes
+- 已执行 `cmake --build build --target GLTFSampleViewer --config Debug`，构建通过。
+- 无。

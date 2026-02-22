@@ -60,11 +60,12 @@ struct ShadowPassResources
 	CameraUniforms cameraParams{};
 	std::shared_ptr<vks::Framebuffer> framebuffer;
 	vks::Buffer cameraUniformBuffer;
+	VkDescriptorPool descriptorPool = VK_NULL_HANDLE;
 	VkDescriptorSet cameraDescriptorSet = VK_NULL_HANDLE;
 	VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
 	VkPipeline pipeline = VK_NULL_HANDLE;
 
-	void destroy(VkDevice device);
+	void destroy(VkDevice device, VkDescriptorPool descriptorPool);
 };
 
 class VulkanGLTFSampleViewer : public VulkanExampleBase
@@ -95,7 +96,7 @@ public:
 	bool cameraFixed_ = false;
 	std::string modelFilleName_, enviromentName_;
 	bool modelGlb_ = false;
-	glm::vec2 floorScaleXZ_ = glm::vec2(1.0f, 1.0f);
+	glm::vec2 floorScaleXZ_ = glm::vec2(2.0f, 2.0f);
 	float floorYOffset_ = 0.0f;
 
 	struct ShaderName {
@@ -136,6 +137,8 @@ public:
 	void applyDebugLabelsToSceneResources();
 	BoundingBox getSceneBoundingBox() const;
 	void buildSceneDrawBatches(std::vector<SceneDrawBatch>& sceneBatches) const;
+	bool rebuildSceneModels(tinygltf::Model& gltfCamera);
+	void refreshSceneAfterModelReload(tinygltf::Model& gltfCamera, bool rebuildPipelines, bool forceReloadEnvironment);
 	bool createShadowPassResources();
 	void updateShadowCamera();
 	bool initScene();

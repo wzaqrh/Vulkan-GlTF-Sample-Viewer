@@ -46,10 +46,11 @@ void AnimatedModel::reset()
 	materials_.clear();
 
 	for (auto& skin : skins_) {
-		//vkSafeFreeDescriptorSets(device, descriptorPool_, 1, skin.descriptorSet);
+		vkSafeFreeDescriptorSets(vulkanDevice_->logicalDevice, descriptorPool_, 1, skin.descriptorSet);
 		skin.destroy();
 	}
 	skins_.clear();
+	vkSafeFreeDescriptorSets(vulkanDevice_->logicalDevice, descriptorPool_, 1, dummySkin_.descriptorSet);
 	dummySkin_.destroy();
 
 	for (Image& image : images_) {

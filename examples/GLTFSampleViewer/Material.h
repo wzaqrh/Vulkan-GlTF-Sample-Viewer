@@ -23,8 +23,10 @@ public:
 
 	MaterialProperties properties;
 
-	VkDescriptorSet descriptorSet;
+	VkDescriptorSet descriptorSet = VK_NULL_HANDLE;
 	vks::Buffer uniformBuffer;
+	VkDevice device_ = VK_NULL_HANDLE;
+	VkDescriptorPool descriptorPool_ = VK_NULL_HANDLE;
 
 public:
 	Material();

@@ -273,7 +273,7 @@ static std::vector<std::string> sModelAssets =
 };
 void VulkanGLTFSampleViewer::OnUpdateUIOverlay(vks::UIOverlay* overlay)
 {
-	cameraFixed_ = ImGui::IsAnyItemHovered();
+	cameraFixed_ = ui.visible && ImGui::GetIO().WantCaptureMouse;
 	if (overlay->header("Settings")) 
 	{
 		overlay->checkBox("Wireframe", &wireframe_);
@@ -287,6 +287,8 @@ void VulkanGLTFSampleViewer::OnUpdateUIOverlay(vks::UIOverlay* overlay)
 		modelIndex = modelIndexOld = getIndex(sModelAssets, modelFilleName_);
 		ImGui_Combo("Model", vector2map(sModelAssets), modelIndex);
 		overlay->checkBox("glTF-Binary", &isGlb);
+		const glm::vec2 floorScaleXZOld = floorScaleXZ_;
+		const float floorYOffsetOld = floorYOffset_;
 
 #ifdef _WIN32
 		if (ImGui::Button("Open Model File...")) {
@@ -306,7 +308,10 @@ void VulkanGLTFSampleViewer::OnUpdateUIOverlay(vks::UIOverlay* overlay)
 		if (!modelFilleName_.empty()) {
 			ImGui::TextWrapped("Model: %s", modelFilleName_.c_str());
 		}
-	#endif
+#endif
+
+		ImGui::DragFloat2("Floor Scale XZ", &floorScaleXZ_.x, 0.01f, 0.1f, 64.0f, "%.2f");
+		ImGui::DragFloat("Floor Y Offset", &floorYOffset_, 0.001f, -1.0f, 1.0f, "%.3f");
 
 		overlay->checkBox("Show EnviromentMap", &showEnviromentMap_);
 		overlay->checkBox("Blur Enviroment", &enviroment_->environmentBlur);
@@ -358,10 +363,12 @@ void VulkanGLTFSampleViewer::OnUpdateUIOverlay(vks::UIOverlay* overlay)
 			enviromentName_ = sEnviromentAssets[enviromentIndex];
 			reloadEnviroment();
 		}
-		if (modelIndex != modelIndexOld || isGlb != modelGlb_)
+		if (modelIndex != modelIndexOld || isGlb != modelGlb_ || floorScaleXZ_ != floorScaleXZOld || floorYOffset_ != floorYOffsetOld)
 		{
-			modelFilleName_ = sModelAssets[modelIndex];
-			modelGlb_ = isGlb;
+			if (modelIndex != modelIndexOld || isGlb != modelGlb_) {
+				modelFilleName_ = sModelAssets[modelIndex];
+				modelGlb_ = isGlb;
+			}
 			reloadModel();
 		}
 	}

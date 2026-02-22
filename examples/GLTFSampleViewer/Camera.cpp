@@ -200,7 +200,7 @@ bool Camera1::createHardware(vks::VulkanDevice* vulkanDevice, VkDescriptorPool d
 }
 void Camera1::destroy()
 {
-	//vkSafeFreeDescriptorSets(vulkanDevice_->logicalDevice, descriptorPool_, 1, descriptorSet);
+	if (vulkanDevice_) vkSafeFreeDescriptorSets(vulkanDevice_->logicalDevice, descriptorPool_, 1, descriptorSet);
 	uniformBuffer.destroy();
 }
 

@@ -42,7 +42,7 @@ Enviroment::~Enviroment()
 
 void Enviroment::destroy()
 {
-	//vkSafeFreeDescriptorSets(device_, descriptorPool_, 1, descriptorSet);
+	vkSafeFreeDescriptorSets(device_, descriptorPool_, 1, descriptorSet);
 	vkSafeDestroyDescriptorSetLayout(device_, descriptorSetLayout);
 	uniformBuffer.destroy();
 
