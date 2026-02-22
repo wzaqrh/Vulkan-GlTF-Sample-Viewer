@@ -515,7 +515,7 @@ bool VulkanGLTFSampleViewer::initScene()
 	}
 	else {
 		const BoundingBox mainModelBBox = sceneModels_[1].model->getWorldBBox().transform(sceneModels_[1].rootTransform);
-		sceneModels_[0].rootTransform = sceneModels_[0].model->makeGroundTransformForTargetBBox(mainModelBBox, floorScaleXZ_, floorYOffset_);
+		sceneModels_[0].rootTransform = sceneModels_[0].model->makeGroundTransformForTargetBBox(mainModelBBox, floorScaleXZ_ * 2.0f, floorYOffset_);
 		model_ = sceneModels_[1].model;
 	}
 

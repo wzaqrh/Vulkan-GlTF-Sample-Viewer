@@ -559,3 +559,45 @@ The floor should automatically fit object size while keeping manual XZ stretch c
 
 ### Notes
 - 已执行 `python shaders/glsl/GLTFSampleViewer/compileshaders.py`，4/4 编译通过。
+## 2026-02-10
+
+### Task
+修复地板对齐函数在缩放不为 1 时出现的远距离偏移问题。
+
+### Changes
+- 重写 `AnimatedModel::makeGroundTransformForTargetBBox(...)` 的变换计算：先围绕地板本地 AABB 中心缩放，再基于缩放后 AABB 计算平移。
+- 对齐规则保持不变：XZ 对齐目标中心，Y 轴对齐目标 `min.y`（附加 `yOffset`）。
+
+### Rationale
+原实现使用“绕原点缩放 + 直接按缩放后中心推平移”，当模型几何中心与原点不一致时会把平移误放大。改为“绕 AABB 中心缩放”后，缩放与平移解耦，结果稳定且可预测。
+
+### Notes
+- 已执行 `cmake --build build --target GLTFSampleViewer --config Debug`，构建通过。
+## 2026-02-10
+
+### Task
+修复 `AnimatedModel::getWorldBBox` 计算偏大问题，并对齐参考项目的按几何包围盒合并策略。
+
+### Changes
+- 将 `AnimatedModelNode::getWorldBBox()` 从 `node->bbox`（已做包围球近似）改为按 `mesh.primitives[].bbox` 逐个变换后合并。
+- 子节点仍递归合并，`AnimatedModel::getWorldBBox()` 外层接口保持不变。
+
+### Rationale
+`loadNode()` 会把 `node->bbox` 球化，若直接用于世界包围盒会系统性放大结果。按 primitive 原始 bbox 合并可避免该误差，和参考项目的“以几何 bbox 为准”思路一致。
+
+### Notes
+- 已执行 `cmake --build build --target GLTFSampleViewer --config Debug`，构建通过。
+## 2026-02-10
+
+### Task
+修复 `AnimatedModel` 中 primitive 包围盒未写回导致的世界包围盒错误。
+
+### Changes
+- 调整 `loadNode()` 中 `Primitive` 入队顺序：先计算并填充 `primitive.bbox`，再 `push_back` 到 `node->mesh.primitives`。
+- 使 `AnimatedModelNode::getWorldBBox()` 按 `primitive.bbox` 合并时能够拿到有效数据。
+
+### Rationale
+原实现先 `push_back`，后续只修改了局部 `primitive`，未回写到容器，导致 `mesh.primitives[].bbox` 经常无效，进而影响地板对齐与场景包围盒。
+
+### Notes
+- 已执行 `cmake --build build --target GLTFSampleViewer --config Debug`，构建通过。

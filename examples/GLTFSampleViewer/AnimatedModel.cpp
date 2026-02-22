@@ -381,7 +381,6 @@ void AnimatedModel::loadNode(const tinygltf::Node& inputNode, int nodeIndex, con
 			if (primitive.materialIndex < 0 || primitive.materialIndex >= int32_t(materials_.size())) {
 				primitive.materialIndex = 0;
 			}
-			node->mesh.primitives.push_back(primitive);
 
 			if (!normalsBuffer) generateNormals(vertexBuffer, vertexStart, vertexBuffer.size(), indexBuffer, firstIndex, indexBuffer.size());
 			if (!tangentsBuffer) generateTangents(vertexBuffer, vertexStart, vertexBuffer.size(), indexBuffer, firstIndex, indexBuffer.size());
@@ -400,6 +399,8 @@ void AnimatedModel::loadNode(const tinygltf::Node& inputNode, int nodeIndex, con
 					primitive.bbox.merge(vertexBuffer[i].pos);
 				}
 			}
+
+			node->mesh.primitives.push_back(primitive);
 		}
 	}
 
@@ -599,9 +600,14 @@ glm::mat4 AnimatedModelNode::getWorldMatrix() const
 }
 BoundingBox AnimatedModelNode::getWorldBBox() const
 {
-	BoundingBox worldBBox = bbox.transform(getWorldMatrix());
-	for (auto child : children)
+	BoundingBox worldBBox;
+	const glm::mat4 worldMatrix = getWorldMatrix();
+	for (const auto& primitive : mesh.primitives) {
+		worldBBox.merge(primitive.bbox.transform(worldMatrix));
+	}
+	for (auto child : children) {
 		worldBBox.merge(child->getWorldBBox());
+	}
 	return worldBBox;
 }
 BoundingBox AnimatedModel::getWorldBBox() const
@@ -625,16 +631,26 @@ glm::mat4 AnimatedModel::makeGroundTransformForTargetBBox(const BoundingBox& tar
 	const float fitScaleZ = targetSize.z / std::max(localSize.z, kEpsilon);
 	const float fitScale = std::max(fitScaleX, fitScaleZ);
 
-	glm::vec3 scale(std::max(scaleXZ.x, kEpsilon) * fitScale, 1.0f, std::max(scaleXZ.y, kEpsilon) * fitScale);
+	const glm::vec3 scale(std::max(scaleXZ.x, kEpsilon) * fitScale, 1.0f, std::max(scaleXZ.y, kEpsilon) * fitScale);
 	const glm::vec3 localCenter = localBBox.center();
 	const glm::vec3 targetCenter = targetBBox.center();
-	const float floorTopY = localBBox.max.y * scale.y;
+
+	// 以包围盒中心为枢轴缩放，避免缩放和平移耦合导致地板偏移过远。
+	const glm::mat4 scaleAroundCenter =
+		glm::translate(glm::mat4(1.0f), localCenter) *
+		glm::scale(glm::mat4(1.0f), scale) *
+		glm::translate(glm::mat4(1.0f), -localCenter);
+	const BoundingBox scaledBBox = localBBox.transform(scaleAroundCenter);
+	// 经验性下沉一点，缓解包围盒误差引起的轻微穿插。
+	const float groundDownBias = std::max(0.001f, std::max(targetSize.x, targetSize.z) * 0.001f);
+
+	const glm::vec3 scaledCenter = scaledBBox.center();
 	const glm::vec3 translation(
-		targetCenter.x - localCenter.x * scale.x,
-		targetBBox.min.y - floorTopY + yOffset,
-		targetCenter.z - localCenter.z * scale.z
+		targetCenter.x - scaledCenter.x,
+		targetBBox.min.y - scaledBBox.max.y + yOffset - groundDownBias,
+		targetCenter.z - scaledCenter.z
 	);
-	return glm::translate(glm::mat4(1.0f), translation) * glm::scale(glm::mat4(1.0f), scale);
+	return glm::translate(glm::mat4(1.0f), translation) * scaleAroundCenter;
 }
 
 std::vector<VkVertexInputAttributeDescription> AnimatedModel::getVertexAttributesDesc() const
