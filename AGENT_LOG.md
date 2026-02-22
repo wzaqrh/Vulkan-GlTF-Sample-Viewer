@@ -484,6 +484,21 @@ glTF 允许 primitive 不绑定材质（`material = -1`），也可能出现索�
 
 ### Notes
 - 已执行 `cmake --build build --target GLTFSampleViewer --config Debug`，编译通过
+## 2026-02-10
+
+### Task
+对齐默认材质实现到参考项目 `data/ResData_Material.cpp` 的默认与预设参数
+
+### Changes
+- 将 `MaterialProperties::createDefault()` 改为参考项目默认（偏塑料/皮革中性）参数组合
+- 修正 `matte/metal/velvet` 预设参数，并新增 `silk(含 fabric 别名)/leather/shiny/wall` 预设
+- 空材质回退从 `createDefaultMaterial("matte")` 改为 `createDefaultMaterial()`，并补充默认材质命名 `p3dmtl_<type>`
+
+### Rationale
+之前默认分支直接使用 glTF 原始初始化值（白色+金属1+粗糙1），与参考项目的“可用默认材质”策略不一致，导致空材质模型视觉偏差明显。
+
+### Notes
+- 已执行 `cmake --build build --target GLTFSampleViewer --config Debug`，编译通过
 ## 2026-02-09
 
 ### Task
@@ -514,3 +529,33 @@ The floor should automatically fit object size while keeping manual XZ stretch c
 
 ### Notes
 - Verified with `cmake --build build --target GLTFSampleViewer --config Debug`
+
+## 2026-02-10
+
+### Task
+对比 `gltf2.frag` 与“参考 项目”后，先做默认材质路径下的 shader 稳健性修复。
+
+### Changes
+- 在 `gltf2_uniforms.glsl` 中将 `HAS_*_MAP` 改为仅接受合法 UV 集（`0/1`），并让 `HAS_*_UV_TRANSFORM` 绑定到对应 `HAS_*_MAP`。
+- 在 `gltf2_functions.glsl` 新增 `getTexcoordBySet(int)`，所有 UV 采样入口统一改为非法值回退 `v_texcoord_0`。
+- 回滚本轮非 shader 改动（`Material.*`），保留 `AnimatedModel::loadMaterials` 的 `createDefaultMaterial` 测试路径。
+
+### Rationale
+当前默认材质测试下最容易出现的问题是 UVSet 异常值触发未绑定纹理采样，表现为块状伪影。先在 shader 侧做输入约束和回退路径，可在不改材质加载流程的前提下提升稳定性。
+
+### Notes
+- 已执行 `python shaders/glsl/GLTFSampleViewer/compileshaders.py`，4/4 编译通过。
+## 2026-02-10
+
+### Task
+修复 `gltf2` 中 `MaterialInfo` 未初始化导致的随机材质结果。
+
+### Changes
+- 启用 `initMaterialInfo()`，并在 `gltf2_main.glsl` 中改为 `MaterialInfo materialInfo = initMaterialInfo();`。
+- 对齐参考实现，给 `MATERIAL_METALLICROUGHNESS/SHEEN/CLEARCOAT/IRIDESCENCE/DIFFUSE_TRANSMISSION/ANISOTROPY` 补齐 `else` 默认赋值。
+
+### Rationale
+`MATERIAL_*` 条件在当前实现是运行时表达式，条件不成立时若无默认路径会读取未定义成员，出现随机高光/块状伪影。先保证每条路径都有确定值。
+
+### Notes
+- 已执行 `python shaders/glsl/GLTFSampleViewer/compileshaders.py`，4/4 编译通过。

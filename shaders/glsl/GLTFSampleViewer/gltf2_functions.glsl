@@ -10,9 +10,15 @@ vec4 getVertexColor()
 #endif
    return color;
 }
+
+vec2 getTexcoordBySet(int uvSet)
+{
+    if (uvSet == 1) return v_texcoord_1;
+    return v_texcoord_0;
+}
 vec2 getBaseColorUV()
 {
-    vec3 uv = vec3(u_BaseColorUVSet < 1 ? v_texcoord_0 : v_texcoord_1, 1.0);
+    vec3 uv = vec3(getTexcoordBySet(u_BaseColorUVSet), 1.0);
 #ifdef HAS_BASECOLOR_UV_TRANSFORM
     uv = u_BaseColorUVTransform * uv;
 #endif
@@ -38,7 +44,7 @@ vec4 getBaseColor()
 /*  Normal  */
 vec2 getNormalUV()
 {
-    vec3 uv = vec3(u_NormalUVSet < 1 ? v_texcoord_0 : v_texcoord_1, 1.0);
+    vec3 uv = vec3(getTexcoordBySet(u_NormalUVSet), 1.0);
 #ifdef HAS_NORMAL_UV_TRANSFORM
     uv = u_NormalUVTransform * uv;
 #endif
@@ -74,7 +80,7 @@ NormalInfo getNormalInfo(vec3 v)
 	vec3 dP2 = dFdy(v_Position);
 
 	vec3 t_ = (dV2 * dP1 - dV1 * dP2) / (dU1 * dV2 - dV1 * dU2);
-	// t_为从UV空间到世界空间转换矩阵基的X分量
+	// t_ is the X basis vector of the UV-to-world transform.
 #else   
     vec2 uv_dx = dFdx(UV);
     vec2 uv_dy = -dFdy(UV);
@@ -148,7 +154,7 @@ MaterialInfo getIorInfo(MaterialInfo info)
 #ifdef MATERIAL_METALLICROUGHNESS
 vec2 getMetallicRoughnessUV()
 {
-    vec3 uv = vec3(u_MetallicRoughnessUVSet < 1 ? v_texcoord_0 : v_texcoord_1, 1.0);
+    vec3 uv = vec3(getTexcoordBySet(u_MetallicRoughnessUVSet), 1.0);
 #ifdef HAS_METALLICROUGHNESS_UV_TRANSFORM
     uv = u_MetallicRoughnessUVTransform * uv;
 #endif
@@ -174,7 +180,7 @@ MaterialInfo getMetallicRoughnessInfo(MaterialInfo info)
 #ifdef MATERIAL_SHEEN
 vec2 getSheenColorUV()
 {
-    vec3 uv = vec3(u_SheenColorUVSet < 1 ? v_texcoord_0 : v_texcoord_1, 1.0);
+    vec3 uv = vec3(getTexcoordBySet(u_SheenColorUVSet), 1.0);
 #ifdef HAS_SHEENCOLOR_UV_TRANSFORM
     uv = u_SheenColorUVTransform * uv;
 #endif
@@ -182,7 +188,7 @@ vec2 getSheenColorUV()
 }
 vec2 getSheenRoughnessUV()
 {
-    vec3 uv = vec3(u_SheenRoughnessUVSet < 1 ? v_texcoord_0 : v_texcoord_1, 1.0);
+    vec3 uv = vec3(getTexcoordBySet(u_SheenRoughnessUVSet), 1.0);
 #ifdef HAS_SHEENROUGHNESS_UV_TRANSFORM
     uv = u_SheenRoughnessUVTransform * uv;
 #endif
@@ -211,7 +217,7 @@ MaterialInfo getSheenInfo(MaterialInfo info)
 #ifdef MATERIAL_CLEARCOAT
 vec2 getClearcoatUV()
 {
-    vec3 uv = vec3(u_ClearcoatUVSet < 1 ? v_texcoord_0 : v_texcoord_1, 1.0);
+    vec3 uv = vec3(getTexcoordBySet(u_ClearcoatUVSet), 1.0);
 #ifdef HAS_CLEARCOAT_UV_TRANSFORM
     uv = u_ClearcoatUVTransform * uv;
 #endif
@@ -219,7 +225,7 @@ vec2 getClearcoatUV()
 }
 vec2 getClearcoatRoughnessUV()
 {
-    vec3 uv = vec3(u_ClearcoatRoughnessUVSet < 1 ? v_texcoord_0 : v_texcoord_1, 1.0);
+    vec3 uv = vec3(getTexcoordBySet(u_ClearcoatRoughnessUVSet), 1.0);
 #ifdef HAS_CLEARCOATROUGHNESS_UV_TRANSFORM
     uv = u_ClearcoatRoughnessUVTransform * uv;
 #endif
@@ -227,7 +233,7 @@ vec2 getClearcoatRoughnessUV()
 }
 vec2 getClearcoatNormalUV()
 {
-    vec3 uv = vec3(u_ClearcoatNormalUVSet < 1 ? v_texcoord_0 : v_texcoord_1, 1.0);
+    vec3 uv = vec3(getTexcoordBySet(u_ClearcoatNormalUVSet), 1.0);
 #ifdef HAS_CLEARCOATNORMAL_UV_TRANSFORM
     uv = u_ClearcoatNormalUVTransform * uv;
 #endif
@@ -272,7 +278,7 @@ MaterialInfo getClearCoatInfo(MaterialInfo info, NormalInfo normalInfo)
 /*  Occlusion  */
 vec2 getOcclusionUV()
 {
-    vec3 uv = vec3(u_OcclusionUVSet < 1 ? v_texcoord_0 : v_texcoord_1, 1.0);
+    vec3 uv = vec3(getTexcoordBySet(u_OcclusionUVSet), 1.0);
 #ifdef HAS_OCCLUSION_UV_TRANSFORM
     uv = u_OcclusionUVTransform * uv;
 #endif
@@ -288,7 +294,7 @@ float getOcclusion()
 /* Emissive */
 vec2 getEmissiveUV()
 {
-    vec3 uv = vec3(u_EmissiveUVSet < 1 ? v_texcoord_0 : v_texcoord_1, 1.0);
+    vec3 uv = vec3(getTexcoordBySet(u_EmissiveUVSet), 1.0);
 #ifdef HAS_EMISSIVE_UV_TRANSFORM
     uv = u_EmissiveUVTransform * uv;
 #endif
@@ -309,7 +315,7 @@ vec3 getEmissive()
 #ifdef MATERIAL_TRANSMISSION
 vec2 getTransmissionUV()
 {
-    vec3 uv = vec3(u_TransmissionUVSet < 1 ? v_texcoord_0 : v_texcoord_1, 1.0);
+    vec3 uv = vec3(getTexcoordBySet(u_TransmissionUVSet), 1.0);
 #ifdef HAS_TRANSMISSION_UV_TRANSFORM
     uv = u_TransmissionUVTransform * uv;
 #endif
@@ -337,7 +343,7 @@ MaterialInfo getTransmissionInfo(MaterialInfo info)
 #ifdef MATERIAL_VOLUME
 vec2 getThicknessUV()
 {
-    vec3 uv = vec3(u_ThicknessUVSet < 1 ? v_texcoord_0 : v_texcoord_1, 1.0);
+    vec3 uv = vec3(getTexcoordBySet(u_ThicknessUVSet), 1.0);
 #ifdef HAS_THICKNESS_UV_TRANSFORM
     uv = u_ThicknessUVTransform * uv;
 #endif
@@ -361,7 +367,7 @@ MaterialInfo getVolumeInfo(MaterialInfo info)
 #ifdef MATERIAL_IRIDESCENCE
 vec2 getIridescenceUV()
 {
-    vec3 uv = vec3(u_IridescenceUVSet < 1 ? v_texcoord_0 : v_texcoord_1, 1.0);
+    vec3 uv = vec3(getTexcoordBySet(u_IridescenceUVSet), 1.0);
 #ifdef HAS_IRIDESCENCE_UV_TRANSFORM
     uv = u_IridescenceUVTransform * uv;
 #endif
@@ -369,7 +375,7 @@ vec2 getIridescenceUV()
 }
 vec2 getIridescenceThicknessUV()
 {
-    vec3 uv = vec3(u_IridescenceThicknessUVSet < 1 ? v_texcoord_0 : v_texcoord_1, 1.0);
+    vec3 uv = vec3(getTexcoordBySet(u_IridescenceThicknessUVSet), 1.0);
 #ifdef HAS_IRIDESCENCETHICKNESS_UV_TRANSFORM
     uv = u_IridescenceThicknessUVTransform * uv;
 #endif
@@ -400,7 +406,7 @@ MaterialInfo getIridescenceInfo(MaterialInfo info)
 #ifdef MATERIAL_DIFFUSE_TRANSMISSION
 vec2 getDiffuseTransmissionUV()
 {
-    vec3 uv = vec3(u_DiffuseTransmissionUVSet < 1 ? v_texcoord_0 : v_texcoord_1, 1.0);
+    vec3 uv = vec3(getTexcoordBySet(u_DiffuseTransmissionUVSet), 1.0);
 #ifdef HAS_DIFFUSETRANSMISSION_UV_TRANSFORM
     uv = u_DiffuseTransmissionUVTransform * uv;
 #endif
@@ -408,7 +414,7 @@ vec2 getDiffuseTransmissionUV()
 }
 vec2 getDiffuseTransmissionColorUV()
 {
-    vec3 uv = vec3(u_DiffuseTransmissionColorUVSet < 1 ? v_texcoord_0 : v_texcoord_1, 1.0);
+    vec3 uv = vec3(getTexcoordBySet(u_DiffuseTransmissionColorUVSet), 1.0);
 #ifdef HAS_DIFFUSETRANSMISSIONCOLOR_UV_TRANSFORM
     uv = u_DiffuseTransmissionColorUVTransform * uv;
 #endif
@@ -431,7 +437,7 @@ MaterialInfo getDiffuseTransmissionInfo(MaterialInfo info)
 #ifdef MATERIAL_ANISOTROPY
 vec2 getAnisotropyUV()
 {
-    vec3 uv = vec3(u_AnisotropyUVSet < 1 ? v_texcoord_0 : v_texcoord_1, 1.0);
+    vec3 uv = vec3(getTexcoordBySet(u_AnisotropyUVSet), 1.0);
 #ifdef HAS_ANISOTROPY_UV_TRANSFORM
     uv = u_AnisotropyUVTransform * uv;
 #endif
@@ -643,7 +649,7 @@ vec3 applyVolumeAttenuation(vec3 radiance, float transmissionDistance, vec3 atte
 {
     if (attenuationDistance == 0.0)
     {
-        // Attenuation distance is +∞ (which we indicate by zero), i.e. the transmitted color is not attenuated at all.
+        // Attenuation distance is +inf (zero means no attenuation).
         return radiance;
     }
     else
@@ -966,4 +972,3 @@ vec3 getPunctualRadianceSheen(vec3 sheenColor, float sheenRoughness, float NdotL
 {
     return NdotL * BRDF_specularSheen(sheenColor, sheenRoughness, NdotL, NdotV, NdotH);
 }
-

@@ -509,11 +509,15 @@ bool VulkanGLTFSampleViewer::initScene()
 		sceneModels_.push_back(extraInst);
 	}
 
-	if (sceneModels_.size() <= 1) return false;
-
-	const BoundingBox mainModelBBox = sceneModels_[1].model->getWorldBBox().transform(sceneModels_[1].rootTransform);
-	sceneModels_[0].rootTransform = sceneModels_[0].model->makeGroundTransformForTargetBBox(mainModelBBox, floorScaleXZ_, floorYOffset_);
-	model_ = sceneModels_[1].model;
+	if (sceneModels_.empty()) return false;
+	else if (sceneModels_.size() <= 1) {
+		model_ = sceneModels_[0].model;
+	}
+	else {
+		const BoundingBox mainModelBBox = sceneModels_[1].model->getWorldBBox().transform(sceneModels_[1].rootTransform);
+		sceneModels_[0].rootTransform = sceneModels_[0].model->makeGroundTransformForTargetBBox(mainModelBBox, floorScaleXZ_, floorYOffset_);
+		model_ = sceneModels_[1].model;
+	}
 
 	constantValue_.useSkeleton() = 0;
 	for (const auto& sceneModel : sceneModels_) {

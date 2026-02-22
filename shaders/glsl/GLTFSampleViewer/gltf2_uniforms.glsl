@@ -113,23 +113,24 @@ layout(set = MATERIAL_SET, binding = MTL_TEX_ANISOTROPY_BINDING) uniform sampler
 //#define HAS_SPECULAR_MAP
 //#define HAS_SPECULAR_COLOR_MAP
 //#define HAS_SPECULAR_GLOSSINESS_MAP
-#define HAS_BASE_COLOR_MAP (u_BaseColorUVSet >= 0)
-#define HAS_NORMAL_MAP (u_NormalUVSet >= 0)
-#define HAS_METALLIC_ROUGHNESS_MAP (u_MetallicRoughnessUVSet >= 0)
-#define HAS_SHEEN_COLOR_MAP (u_SheenColorUVSet >= 0)
-#define HAS_SHEEN_ROUGHNESS_MAP (u_SheenRoughnessUVSet >= 0)
-#define HAS_CLEARCOAT_MAP (u_ClearcoatUVSet >= 0)
-#define HAS_CLEARCOAT_ROUGHNESS_MAP (u_ClearcoatRoughnessUVSet >= 0)
-#define HAS_CLEARCOAT_NORMAL_MAP (u_ClearcoatNormalUVSet >= 0)
-#define HAS_OCCLUSION_MAP (u_OcclusionUVSet >= 0)
-#define HAS_EMISSIVE_MAP (u_EmissiveUVSet >= 0)
-#define HAS_TRANSMISSION_MAP (u_TransmissionUVSet >= 0)
-#define HAS_THICKNESS_MAP (u_ThicknessUVSet >= 0)
-#define HAS_IRIDESCENCE_MAP (u_IridescenceUVSet >= 0)
-#define HAS_IRIDESCENCE_THICKNESS_MAP (u_IridescenceThicknessUVSet >= 0)
-#define HAS_DIFFUSE_TRANSMISSION_MAP (u_DiffuseTransmissionUVSet >= 0)
-#define HAS_DIFFUSE_TRANSMISSION_COLOR_MAP (u_DiffuseTransmissionColorUVSet >= 0)
-#define HAS_ANISOTROPY_MAP (u_AnisotropyUVSet >= 0)
+#define IS_VALID_UV_SET(uvSet) (((uvSet) == 0) || ((uvSet) == 1))
+#define HAS_BASE_COLOR_MAP IS_VALID_UV_SET(u_BaseColorUVSet)
+#define HAS_NORMAL_MAP IS_VALID_UV_SET(u_NormalUVSet)
+#define HAS_METALLIC_ROUGHNESS_MAP IS_VALID_UV_SET(u_MetallicRoughnessUVSet)
+#define HAS_SHEEN_COLOR_MAP IS_VALID_UV_SET(u_SheenColorUVSet)
+#define HAS_SHEEN_ROUGHNESS_MAP IS_VALID_UV_SET(u_SheenRoughnessUVSet)
+#define HAS_CLEARCOAT_MAP IS_VALID_UV_SET(u_ClearcoatUVSet)
+#define HAS_CLEARCOAT_ROUGHNESS_MAP IS_VALID_UV_SET(u_ClearcoatRoughnessUVSet)
+#define HAS_CLEARCOAT_NORMAL_MAP IS_VALID_UV_SET(u_ClearcoatNormalUVSet)
+#define HAS_OCCLUSION_MAP IS_VALID_UV_SET(u_OcclusionUVSet)
+#define HAS_EMISSIVE_MAP IS_VALID_UV_SET(u_EmissiveUVSet)
+#define HAS_TRANSMISSION_MAP IS_VALID_UV_SET(u_TransmissionUVSet)
+#define HAS_THICKNESS_MAP IS_VALID_UV_SET(u_ThicknessUVSet)
+#define HAS_IRIDESCENCE_MAP IS_VALID_UV_SET(u_IridescenceUVSet)
+#define HAS_IRIDESCENCE_THICKNESS_MAP IS_VALID_UV_SET(u_IridescenceThicknessUVSet)
+#define HAS_DIFFUSE_TRANSMISSION_MAP IS_VALID_UV_SET(u_DiffuseTransmissionUVSet)
+#define HAS_DIFFUSE_TRANSMISSION_COLOR_MAP IS_VALID_UV_SET(u_DiffuseTransmissionColorUVSet)
+#define HAS_ANISOTROPY_MAP IS_VALID_UV_SET(u_AnisotropyUVSet)
 
 //#define MATERIAL_UNLIT
 //#define MATERIAL_SPECULARGLOSSINESS
@@ -279,7 +280,6 @@ struct MaterialInfo
     // KHR_materials_dispersion
     float dispersion;
 };
-#if 0
 MaterialInfo initMaterialInfo()
 {
 	MaterialInfo m;
@@ -329,8 +329,7 @@ MaterialInfo initMaterialInfo()
     m.anisotropyStrength = 0;
 
     //KHR_materials_dispersion
-    m.dispersion = 0;
+	m.dispersion = 0;
 	return m;
 }
-#endif
 

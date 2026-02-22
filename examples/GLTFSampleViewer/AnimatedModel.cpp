@@ -140,7 +140,7 @@ void AnimatedModel::loadMaterials(tinygltf::Model& input, MaterialFactory& mtlFa
 		tinygltf::Material glTFMaterial = input.materials[i];
 		materials_.push_back(mtlFac.createMaterial(glTFMaterial));
 	}
-	if (materials_.empty()) materials_.push_back(mtlFac.createDefaultMaterial("matte"));
+	if (materials_.empty()) materials_.push_back(mtlFac.createDefaultMaterial());
 }
 
 static void generateNormals(std::vector<AnimatedModel::Vertex>& vertex, uint32_t vertexStart, uint32_t vertexEnd,

@@ -17,7 +17,7 @@ void main()
     float TdotV = clampedDot(t, v);
     float BdotV = clampedDot(b, v);
 
-    MaterialInfo materialInfo;// = initMaterialInfo();
+    MaterialInfo materialInfo = initMaterialInfo();
     materialInfo.baseColor = baseColor.rgb;
     // The default index of refraction of 1.5 yields a dielectric normal incidence reflectance of 0.04.
     materialInfo.ior = 1.5;
@@ -39,10 +39,28 @@ void main()
 #endif
 	if (MATERIAL_METALLICROUGHNESS)
 		materialInfo = getMetallicRoughnessInfo(materialInfo);
+    else {
+        materialInfo.metallic = u_MetallicFactor;
+        materialInfo.perceptualRoughness = u_RoughnessFactor;
+    }
+    
 	if (MATERIAL_SHEEN)
 		materialInfo = getSheenInfo(materialInfo);
+    else {
+        materialInfo.sheenColorFactor = u_SheenColorFactor;
+        materialInfo.sheenRoughnessFactor = u_SheenRoughnessFactor;
+    }
+    
 	if (MATERIAL_CLEARCOAT)
 		materialInfo = getClearCoatInfo(materialInfo, normalInfo);
+    else {
+        materialInfo.clearcoatFactor = u_ClearcoatFactor;
+        materialInfo.clearcoatRoughness = u_ClearcoatRoughnessFactor;
+        materialInfo.clearcoatF0 = vec3(pow((materialInfo.ior - 1.0) / (materialInfo.ior + 1.0), 2.0));
+        materialInfo.clearcoatF90 = vec3(1.0);
+        materialInfo.clearcoatNormal = getClearcoatNormal(normalInfo);
+        materialInfo.clearcoatRoughness = clamp(materialInfo.clearcoatRoughness, 0.0, 1.0);
+    }
 #ifdef MATERIAL_SPECULAR
 	materialInfo = getSpecularInfo(materialInfo);
 #endif
@@ -61,10 +79,26 @@ void main()
     }
 	if (MATERIAL_IRIDESCENCE)
 		materialInfo = getIridescenceInfo(materialInfo);
+    else {
+        materialInfo.iridescenceFactor = u_IridescenceFactor;
+        materialInfo.iridescenceThickness = u_IridescenceThicknessMaximum;
+        materialInfo.iridescenceIor = u_IridescenceIor;
+    }
+    
 	if (MATERIAL_DIFFUSE_TRANSMISSION)
 		materialInfo = getDiffuseTransmissionInfo(materialInfo);
+    else {
+        materialInfo.diffuseTransmissionFactor = u_DiffuseTransmissionFactor;
+        materialInfo.diffuseTransmissionColorFactor = u_DiffuseTransmissionColorFactor;
+    }
+    
 	if (MATERIAL_ANISOTROPY)
 		materialInfo = getAnisotropyInfo(materialInfo, normalInfo);
+    else {
+        materialInfo.anisotropicT = vec3(0, 0, 1);
+        materialInfo.anisotropicB = vec3(0, 1, 0);
+        materialInfo.anisotropyStrength = 0.0;
+    }
     materialInfo.perceptualRoughness = clamp(materialInfo.perceptualRoughness, 0.0, 1.0);
     materialInfo.metallic = clamp(materialInfo.metallic, 0.0, 1.0);
     // Roughness is authored as perceptual roughness; as is convention,
