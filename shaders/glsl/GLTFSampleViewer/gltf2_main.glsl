@@ -221,6 +221,10 @@ if (USE_PUNCTUAL != 0)
 
         vec3 l = normalize(pointToLight);   // Direction from surface point to light
         vec3 h = normalize(l + v);          // Direction of the vector between l and v, called halfway vector
+        float shadow = 1.0;
+        if (light.type == LightType_Directional) {
+            shadow = calculateDirectionalShadow(v_Position, n, l);
+        }
         float NdotL = clampedDot(n, l);
         float NdotV = clampedDot(n, v);
         float NdotH = clampedDot(n, h);
@@ -291,12 +295,13 @@ if (USE_PUNCTUAL != 0)
         l_color = l_sheen + l_color * l_albedoSheenScaling;
         
         vec3 l_clearcoat_brdf = vec3(0.0);
-		if (MATERIAL_CLEARCOAT)
+        if (MATERIAL_CLEARCOAT)
 		{
 			l_clearcoat_brdf = intensity * getPunctualRadianceClearCoat(materialInfo.clearcoatNormal, v, l, h, VdotH,
 				materialInfo.clearcoatF0, materialInfo.clearcoatF90, materialInfo.clearcoatRoughness);
 		}
         l_color = mix(l_color, l_clearcoat_brdf, clearcoatFactor * clearcoatFresnel);
+        l_color *= shadow;
         
         color += l_color;
     }

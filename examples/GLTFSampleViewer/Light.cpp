@@ -27,9 +27,14 @@ LightManager::LightManager(vks::VulkanDevice* vulkanDevice, VkDescriptorPool des
 	descriptorPool_ = descriptorPool;
 
 	params.u_LightCount = 0;
+	params.u_ShadowEnabled = 0;
+	params.u_ShadowBias = 0.0015f;
+	params.u_ShadowViewProjection = glm::mat4(1.0f);
+	shadowMapDesc_.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
 	{
 		std::vector<VkDescriptorSetLayoutBinding> setLayoutBinding_Light;
 		setLayoutBinding_Light.push_back(vks::initializers::descriptorSetLayoutBinding(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_SHADER_STAGE_FRAGMENT_BIT, LIGHT_BINDING));
+		setLayoutBinding_Light.push_back(vks::initializers::descriptorSetLayoutBinding(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_FRAGMENT_BIT, LIGHT_SHADOWMAP_BINDING));
 		VkDescriptorSetLayoutCreateInfo descriptorSetLayoutCI_Params = vks::initializers::descriptorSetLayoutCreateInfo(setLayoutBinding_Light.data(), setLayoutBinding_Light.size());
 		VK_CHECK_RESULT(vkCreateDescriptorSetLayout(device_, &descriptorSetLayoutCI_Params, nullptr, &descriptorSetLayout));
 
@@ -130,9 +135,19 @@ void LightManager::uploadParams2Gpu()
 	memcpy(uniformBuffer.mapped, &params, sizeof(params));
 	uniformBuffer.unmap();
 }
+void LightManager::setShadowMap(VkImageView shadowView, VkSampler shadowSampler, VkImageLayout imageLayout)
+{
+	shadowMapDesc_.imageView = shadowView;
+	shadowMapDesc_.sampler = shadowSampler;
+	shadowMapDesc_.imageLayout = imageLayout;
+	params.u_ShadowEnabled = (shadowView && shadowSampler) ? 1 : 0;
+}
 void LightManager::uploadDescriptorSet2Gpu(std::vector<VkWriteDescriptorSet>& writeDescriptorSet)
 {
 	writeDescriptorSet.push_back(vks::initializers::writeDescriptorSet(descriptorSet, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, LIGHT_BINDING, &uniformBuffer.descriptor));
+	if (shadowMapDesc_.imageView && shadowMapDesc_.sampler) {
+		writeDescriptorSet.push_back(vks::initializers::writeDescriptorSet(descriptorSet, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, LIGHT_SHADOWMAP_BINDING, &shadowMapDesc_));
+	}
 }
 
 

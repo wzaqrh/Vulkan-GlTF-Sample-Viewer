@@ -667,3 +667,23 @@ The floor should automatically fit object size while keeping manual XZ stretch c
 ### Notes
 - 已执行 `cmake --build build --target GLTFSampleViewer --config Debug`，构建通过。
 - 无。
+
+## 2026-02-10
+
+### Task
+为 GLTFSampleViewer 接入最小可用阴影链路：新增 shadow.glsl，并将 shadow map 应用于直射光。
+
+### Changes
+- 新增 `shaders/glsl/GLTFSampleViewer/shadow.glsl`，实现单张深度图的基础阴影采样（无 PCF/VSM/抗自阴影优化）。
+- `gltf2.frag` 引入 `shadow.glsl`，在 `gltf2_main.glsl` 的直射光循环中对方向光应用阴影系数。
+- 扩展 `LightUniforms`（新增 `u_ShadowViewProjection/u_ShadowEnabled/u_ShadowBias`）并同步到 GLSL `LightUniforms`。
+- 扩展 `LightManager` 描述符布局：新增 `LIGHT_SHADOWMAP_BINDING` 采样器绑定，并提供 `setShadowMap(...)`。
+- 在 `createShadowPassResources()` 中将 shadow depth 视图+采样器写入 Light 描述符；在 `updateShadowCamera()` 中更新并上传 shadow VP 矩阵与阴影参数。
+- 重新编译 `gltf2.frag.spv`（以及同目录 shader），保证 `spv` 与 `glsl` 同步。
+
+### Rationale
+先打通“可见阴影”主干路径，优先验证资源绑定、矩阵空间与直射光叠乘是否正确，再逐步引入偏移优化、PCF/VSM 和级联等质量方案，能减少一次性改动带来的定位成本。
+
+### Notes
+- 已执行 `python shaders/glsl/GLTFSampleViewer/compileshaders.py`，5/5 编译通过。
+- 已执行 `cmake --build build --target GLTFSampleViewer --config Debug`，构建通过。

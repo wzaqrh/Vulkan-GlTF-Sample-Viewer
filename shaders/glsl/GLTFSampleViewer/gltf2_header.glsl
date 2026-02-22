@@ -232,6 +232,7 @@ vec3 rgb_mix(vec3 base, vec3 layer, vec3 rgb_alpha)
 
 #define CAMERA_BINDING 0
 #define LIGHT_BINDING 0
+#define LIGHT_SHADOWMAP_BINDING 1
 
 #define ENVIROMENT_BINDING 0
 #define ENVIROMENT_TEXTURE_FIRST_BINDING 8

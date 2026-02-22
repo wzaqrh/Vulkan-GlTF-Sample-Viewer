@@ -722,8 +722,8 @@ void VulkanGLTFSampleViewer::buildSceneDrawBatches(std::vector<SceneDrawBatch>& 
 		SceneDrawBatch batch;
 		batch.model = inst.model.get();
 		inst.model->getDrawableQueueGroup(batch.drawables, *userCamera_, inst.rootTransform);
-			sceneBatches.push_back(batch);
-		}
+		sceneBatches.push_back(batch);
+	}
 }
 
 bool VulkanGLTFSampleViewer::createShadowPassResources()
@@ -765,6 +765,15 @@ bool VulkanGLTFSampleViewer::createShadowPassResources()
 	}
 	VK_CHECK_RESULT(shadowPass_.framebuffer->createRenderPass(dependencies));
 	VK_CHECK_RESULT(shadowPass_.framebuffer->createSampler(VK_FILTER_LINEAR, VK_FILTER_LINEAR, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER));
+	lightMgr_->setShadowMap(
+		shadowPass_.framebuffer->attachments[0].view,
+		shadowPass_.framebuffer->sampler,
+		VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
+	{
+		std::vector<VkWriteDescriptorSet> writeDescriptorSet;
+		lightMgr_->uploadDescriptorSet2Gpu(writeDescriptorSet);
+		vkUpdateDescriptorSets(device, static_cast<uint32_t>(writeDescriptorSet.size()), writeDescriptorSet.data(), 0, nullptr);
+	}
 
 	VkDescriptorSetAllocateInfo allocInfo = vks::initializers::descriptorSetAllocateInfo(descriptorPool, &cameraFac_->descriptorSetLayout, 1);
 	VK_CHECK_RESULT(vkAllocateDescriptorSets(device, &allocInfo, &shadowPass_.cameraDescriptorSet));
@@ -915,6 +924,10 @@ void VulkanGLTFSampleViewer::updateShadowCamera()
 	shadowPass_.cameraParams.u_ProjectionMatrix = lightProj;
 	shadowPass_.cameraParams.u_Camera = eye;
 	shadowPass_.cameraParams.u_Exposure = 1.0f;
+	lightMgr_->params.u_ShadowViewProjection = lightProj * lightView;
+	lightMgr_->params.u_ShadowEnabled = 1;
+	lightMgr_->params.u_ShadowBias = 0.0015f;
+	lightMgr_->uploadParams2Gpu();
 
 	VK_CHECK_RESULT(shadowPass_.cameraUniformBuffer.map());
 	memcpy(shadowPass_.cameraUniformBuffer.mapped, &shadowPass_.cameraParams, sizeof(shadowPass_.cameraParams));

@@ -31,6 +31,7 @@ class LightManager
 	VkDescriptorPool descriptorPool_ = VK_NULL_HANDLE;
 
 	std::vector<LightPtr> lights_;
+	VkDescriptorImageInfo shadowMapDesc_{};
 public:
 	LightUniforms params{};
 
@@ -50,6 +51,7 @@ public:
 	void removeAllLights();
 
 	void uploadParams2Gpu();
+	void setShadowMap(VkImageView shadowView, VkSampler shadowSampler, VkImageLayout imageLayout);
 	void uploadDescriptorSet2Gpu(std::vector<VkWriteDescriptorSet>& writeParams);
 };
 using LightManagerPtr = std::shared_ptr<LightManager>;

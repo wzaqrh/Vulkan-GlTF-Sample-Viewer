@@ -121,6 +121,7 @@ static_assert(sizeof(PushConsts) == 16 * 4, "");
 #define SKELETON_BINDING 0
 #define CAMERA_BINDING 0
 #define LIGHT_BINDING 0
+#define LIGHT_SHADOWMAP_BINDING 1
 
 #define ENVIROMENT_BINDING 0
 #define ENVIROMENT_TEXTURE_FIRST_BINDING 8
@@ -288,9 +289,11 @@ struct LightUniforms
 {
 	Light u_Lights[LIGHT_COUNT];
 	int u_LightCount;
-	int u_lgt_padding_0;
-	int u_lgt_padding_1;
-	int u_lgt_padding_2;
+	int u_ShadowEnabled;
+	float u_ShadowBias;
+	float u_lgt_padding_0;
+
+	mat4 u_ShadowViewProjection;
 };
 static_assert(sizeof(Light) == 16 * 4, "");
 static_assert(sizeof(LightUniforms) % 16 == 0, "");
