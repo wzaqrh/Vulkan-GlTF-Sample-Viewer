@@ -687,3 +687,23 @@ The floor should automatically fit object size while keeping manual XZ stretch c
 ### Notes
 - 已执行 `python shaders/glsl/GLTFSampleViewer/compileshaders.py`，5/5 编译通过。
 - 已执行 `cmake --build build --target GLTFSampleViewer --config Debug`，构建通过。
+
+## 2026-02-10
+
+### Task
+搭建阴影双路线骨架：先完整打通 PCF + NormalBias + RPDB + Pancaking，并预留 VSM 分支入口。
+
+### Changes
+- 扩展 `ConstantValue` 与 shader constant id：新增 `SHADOW_MODE`（`None/PCF/VSM`），默认 `PCF`。
+- 扩展 `LightUniforms`（C++/GLSL 同步）：新增 `u_ShadowNormalBias`、`u_ShadowRpdb`、`u_ShadowPcfRadius`。
+- 重写 `shadow.glsl`：实现 `PCF` 采样路径、NormalBias 与基于导数的 RPDB 组合偏移；保留 `VSM` 占位分支。
+- 更新 `shadow_caster.vert`：增加 pancaking（将近平面外深度压到近平面）。
+- UI 增加阴影配置入口：`Shadow Mode`、`Shadow Bias`、`Shadow NormalBias`、`Shadow RPDB`、`Shadow PCF Radius`。
+- 重新编译 shader 并更新 `gltf2.frag.spv`、`shadow_caster.vert.spv`。
+
+### Rationale
+先把“路线切换能力 + PCF 工程可调参数”一次性搭好，后续接入 VSM 只需替换 `VSM` 分支与 moments 生产链路，避免再次改动主渲染/参数通道。
+
+### Notes
+- 已执行 `python shaders/glsl/GLTFSampleViewer/compileshaders.py`，5/5 通过。
+- 已执行 `cmake --build build --target GLTFSampleViewer --config Debug`，构建通过。

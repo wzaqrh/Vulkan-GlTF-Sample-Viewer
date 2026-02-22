@@ -232,6 +232,12 @@ static std::map<int, std::string> sToneMappings =
 	{TONEMAP_ACES_HILL, "ACES Filmic(Hill)"},
 	{TONEMAP_LINEAR, "None(Linear)"}
 };
+static std::map<int, std::string> sShadowModes =
+{
+	{SHADOW_MODE_NONE, "None"},
+	{SHADOW_MODE_PCF, "PCF"},
+	{SHADOW_MODE_VSM, "VSM(Placeholder)"}
+};
 static std::map<int, std::string> sDegreeMappings =
 {
 	{90,  "+Z"},
@@ -324,6 +330,11 @@ void VulkanGLTFSampleViewer::OnUpdateUIOverlay(vks::UIOverlay* overlay)
 			overlay->checkBox("Enable IBL", &constantValue_.useIbl());
 			ImGui::SliderFloat("IBL Intensity", &enviroment_->envIntensity, 0.01f, 100.0f, "%.2f", 10);
 			overlay->checkBox("Enable Punctual", &constantValue_.usePunctual());
+			ImGui_Combo("Shadow Mode", sShadowModes, constantValue_.shadowMode());
+			ImGui::SliderFloat("Shadow Bias", &lightMgr_->params.u_ShadowBias, 0.0f, 0.01f, "%.5f", 10);
+			ImGui::SliderFloat("Shadow NormalBias", &lightMgr_->params.u_ShadowNormalBias, 0.0f, 0.05f, "%.4f", 10);
+			ImGui::SliderFloat("Shadow RPDB", &lightMgr_->params.u_ShadowRpdb, 0.0f, 4.0f, "%.3f", 10);
+			ImGui::SliderFloat("Shadow PCF Radius", &lightMgr_->params.u_ShadowPcfRadius, 0.0f, 4.0f, "%.2f", 10);
 
 			ImGui_Combo("Cameras", vector2map(userCamera_->getCameraNames()), cameraIndex);
 			ImGui::SliderFloat("Exposure", &userCamera_->Exposure, 0.001f, 64.0f, "%.2f", 2);

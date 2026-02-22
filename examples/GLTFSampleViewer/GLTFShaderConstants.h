@@ -11,6 +11,7 @@ struct ConstantValue
 		kUsePunctual,
 		kDebug,
 		kUseSkeleton,
+		kShadowMode,
 		kCount
 	};
 
@@ -19,7 +20,8 @@ struct ConstantValue
 		1,
 		1,
 		0,
-		0
+		0,
+		SHADOW_MODE_PCF
 	};
 
 	int& toneMap() { return values[kTonemap]; }
@@ -32,6 +34,8 @@ struct ConstantValue
 	const int& debugChannel() const { return values[kDebug]; }
 	int& useSkeleton() { return values[kUseSkeleton]; }
 	const int& useSkeleton() const { return values[kUseSkeleton]; }
+	int& shadowMode() { return values[kShadowMode]; }
+	const int& shadowMode() const { return values[kShadowMode]; }
 
 	const int* data() const { return values.data(); }
 	uint32_t byteSize() const { return static_cast<uint32_t>(values.size() * sizeof(int)); }

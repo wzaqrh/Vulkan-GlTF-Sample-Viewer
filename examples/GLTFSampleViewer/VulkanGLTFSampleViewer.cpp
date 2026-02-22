@@ -926,7 +926,6 @@ void VulkanGLTFSampleViewer::updateShadowCamera()
 	shadowPass_.cameraParams.u_Exposure = 1.0f;
 	lightMgr_->params.u_ShadowViewProjection = lightProj * lightView;
 	lightMgr_->params.u_ShadowEnabled = 1;
-	lightMgr_->params.u_ShadowBias = 0.0015f;
 	lightMgr_->uploadParams2Gpu();
 
 	VK_CHECK_RESULT(shadowPass_.cameraUniformBuffer.map());

@@ -28,7 +28,10 @@ LightManager::LightManager(vks::VulkanDevice* vulkanDevice, VkDescriptorPool des
 
 	params.u_LightCount = 0;
 	params.u_ShadowEnabled = 0;
-	params.u_ShadowBias = 0.0015f;
+	params.u_ShadowBias = 0.0008f;
+	params.u_ShadowNormalBias = 0.0020f;
+	params.u_ShadowRpdb = 1.0f;
+	params.u_ShadowPcfRadius = 1.0f;
 	params.u_ShadowViewProjection = glm::mat4(1.0f);
 	shadowMapDesc_.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
 	{

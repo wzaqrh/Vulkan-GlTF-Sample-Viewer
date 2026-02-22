@@ -205,7 +205,12 @@ layout(std140, set = LIGHT_SET, binding = LIGHT_BINDING) uniform LightUniforms
 	int u_LightCount;
 	int u_ShadowEnabled;
 	float u_ShadowBias;
+	float u_ShadowNormalBias;
+
+	float u_ShadowRpdb;
+	float u_ShadowPcfRadius;
 	float u_lgt_padding_0;
+	float u_lgt_padding_1;
 	mat4 u_ShadowViewProjection;
 };
 layout(set = LIGHT_SET, binding = LIGHT_SHADOWMAP_BINDING) uniform sampler2D u_ShadowSampler;

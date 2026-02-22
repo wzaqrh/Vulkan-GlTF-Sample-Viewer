@@ -199,6 +199,10 @@ vec3 rgb_mix(vec3 base, vec3 layer, vec3 rgb_alpha)
 #define DEBUG_VECTOR_V 130
 #define DEBUG_VECTOR_L 131
 
+#define SHADOW_MODE_NONE 0
+#define SHADOW_MODE_PCF 1
+#define SHADOW_MODE_VSM 2
+
 #define FIRST_SET 0
 #define ENVIROMENT_SET 0
 #define CAMERA_SET 1
@@ -263,4 +267,5 @@ vec3 rgb_mix(vec3 base, vec3 layer, vec3 rgb_alpha)
 layout(constant_id = 1) const int USE_IBL = 1;
 layout(constant_id = 2) const int USE_PUNCTUAL = 1;
 layout(constant_id = 3) const int DEBUG = 0;
+layout(constant_id = 5) const int SHADOW_MODE = SHADOW_MODE_PCF;
 
