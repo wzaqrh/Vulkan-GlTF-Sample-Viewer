@@ -707,3 +707,50 @@ The floor should automatically fit object size while keeping manual XZ stretch c
 ### Notes
 - 已执行 `python shaders/glsl/GLTFSampleViewer/compileshaders.py`，5/5 通过。
 - 已执行 `cmake --build build --target GLTFSampleViewer --config Debug`，构建通过。
+
+## 2026-02-10
+
+### Task
+将阴影相机包围体改为“camera frustum 与场景可见包围盒交集”驱动，并按 light-space 深度执行 caster extrusion 与 pancaking。
+
+### Changes
+- 在 `VulkanGLTFSampleViewer.cpp` 增加 frustum 平面提取、AABB/frustum 相交判定、线段裁剪与交集点收集工具函数，用于构建 world-space receiver 点集。
+- 重写 `updateShadowCamera()`：先收集 `camera frustum ∩ visible scene bbox` 的 receiver 点，再在 light-space 计算 `zNear_receiver/zFar_receiver`，执行 `zFar += casterExtrusion`，最后平移 light view 做 pancaking 并重建正交投影。
+
+### Rationale
+仅使用 frustum 或整场景 bbox 都会导致阴影体积过松；先在 world-space 做交集再转 light-space 取 min/max，可以更贴合可见接收体并稳定控制深度范围，后续再叠加 PCF/VSM 优化更可靠。
+
+### Notes
+- 已执行 `cmake --build build --target GLTFSampleViewer --config Debug`，构建通过。
+
+## 2026-02-10
+
+### Task
+将阴影接收体改为“CPU 视锥剔除后的可见物体 AABB”驱动，不再做 frustum 与 AABB 的几何求交。
+
+### Changes
+- 重写 `updateShadowCamera()`：先用相机 VP 平面做 CPU frustum culling，收集 `sceneModels_` 的可见 world-space AABB，再用这些 AABB 的角点计算 light-space XY 与 `zNear_receiver/zFar_receiver`。
+- 保留 `zFar = zFar_receiver + casterExtrusion` 与后续 pancaking（平移 light view，使 near 贴近 0）的流程。
+- 删除此前用于 frustum/AABB 几何求交的线段裁剪与交点收集辅助代码，简化维护。
+
+### Rationale
+按可见物体 AABB 驱动可避免几何求交复杂度，同时保持“只关注相机可见接收体”的目标，便于后续迭代阴影稳定性和过滤策略。
+
+### Notes
+- 已执行 `cmake --build build --target GLTFSampleViewer --config Debug`，构建通过。
+
+## 2026-02-10
+
+### Task
+将 GLTFSampleViewer 的阴影相关实现从主文件拆分到独立编译单元，降低 `VulkanGLTFSampleViewer.cpp` 体积与耦合。
+
+### Changes
+- 新增 `examples/GLTFSampleViewer/VulkanGLTFSampleViewerShadow.cpp`，集中实现 `ShadowPassResources::destroy`、`createShadowPassResources()`、`updateShadowCamera()`、`recordShadowCasterPass()` 及阴影专用辅助函数。
+- 从 `examples/GLTFSampleViewer/VulkanGLTFSampleViewer.cpp` 移除上述阴影实现，仅保留非阴影主流程逻辑。
+- 修复拆分过程中的函数遗漏，恢复 `reloadEnviroment()`、`reloadModel()`、`preparePipelines()` 的主文件实现。
+
+### Rationale
+阴影链路包含资源创建、相机拟合、pass 录制等完整子系统，单独落在一个 `.cpp` 更便于后续继续扩展 PCF/VSM/CSM，减少主渲染文件阅读与修改成本。
+
+### Notes
+- 已执行 `cmake -S . -B build` 与 `cmake --build build --target GLTFSampleViewer --config Debug`，构建通过。
