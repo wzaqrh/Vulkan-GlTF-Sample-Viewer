@@ -770,3 +770,52 @@ The floor should automatically fit object size while keeping manual XZ stretch c
 
 ### Notes
 - 已执行 `cmake -S . -B build` 与 `cmake --build build --target GLTFSampleViewer --config Debug --clean-first`，构建通过。
+
+## 2026-02-10
+
+### Task
+为阴影相机接入 Texel Snapping（稳定 XY）与 Z 方向滞回稳定，减少阴影抖动与闪烁。
+
+### Changes
+- 在 `updateShadowCamera()` 中新增正交包围盒 Texel 对齐：按阴影分辨率计算 texel 步长并对齐中心。
+- 新增 Z 滞回逻辑：near/far 收紧慢、放松快，并加入小阈值死区抑制逐帧微抖。
+- 在 `ShadowPassResources` 中增加上一帧 Z 状态缓存，并在资源销毁时重置状态。
+
+### Rationale
+阴影稳定性主要受两类抖动影响：XY 方向亚像素漂移和 Z 范围帧间跳变。前者通过 texel 网格对齐消除，后者通过滞回限制收紧速度，能在不改变现有阴影管线结构的前提下提升稳定性。
+
+### Notes
+- 已执行 `cmake --build build --target GLTFSampleViewer --config Debug`，构建通过。
+
+## 2026-02-10
+
+### Task
+为阴影稳定策略增加 UI 可调参数，并将 Settings 面板拆分为渲染与模型两类。
+
+### Changes
+- 在 `VulkanGLTFSampleViewer` 增加阴影稳定参数成员（Texel Snapping 与 Z Hysteresis 及其细分参数）。
+- `updateShadowCamera()` 改为使用可配置滞回参数，并支持按开关启用/禁用 Texel Snapping 与 Z Hysteresis。
+- `OnUpdateUIOverlay()` 中将 `Settings` 拆分为 `Rendering` 与 `Model` 两个子区块。
+- 修复动画下拉框变量误用，改为正确使用 `animationIndex`。
+
+### Rationale
+阴影稳定参数需要在不同模型尺度和相机行为下调参验证；同时将设置按职责分组可显著降低维护成本和误操作概率。
+
+### Notes
+- 已执行 `cmake --build build --target GLTFSampleViewer --config Debug`，构建通过。
+
+## 2026-02-10
+
+### Task
+将 UI 面板结构从单一 `Settings` 改为 `Rendering`、`Model`、`Validation` 并列。
+
+### Changes
+- 移除 `Settings` 外层 header。
+- 将渲染配置放到 `Rendering`，模型与地板配置放到 `Model`，校验配置保持在 `Validation`。
+- 保留并对齐原有触发逻辑：管线重建、环境重载、模型重载、阴影滞回状态重置。
+
+### Rationale
+并列结构减少折叠层级，调试时更直接，且后续扩展分区更清晰。
+
+### Notes
+- 已执行 `cmake --build build --target GLTFSampleViewer --config Debug`，构建通过。

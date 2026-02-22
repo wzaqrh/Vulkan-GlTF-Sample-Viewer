@@ -280,22 +280,29 @@ static std::vector<std::string> sModelAssets =
 void VulkanGLTFSampleViewer::OnUpdateUIOverlay(vks::UIOverlay* overlay)
 {
 	cameraFixed_ = ui.visible && ImGui::GetIO().WantCaptureMouse;
-	if (overlay->header("Settings")) 
-	{
-		overlay->checkBox("Wireframe", &wireframe_);
-		
-		int enviromentIndex, enviromentIndexOld;
-		enviromentIndex = enviromentIndexOld = getIndex(sEnviromentAssets, enviromentName_);
-		ImGui_Combo("Environment", vector2map(sEnviromentAssets), enviromentIndex);
+	int enviromentIndex, enviromentIndexOld;
+	enviromentIndex = enviromentIndexOld = getIndex(sEnviromentAssets, enviromentName_);
 
-		bool isGlb = modelGlb_;
-		int modelIndex, modelIndexOld;
-		modelIndex = modelIndexOld = getIndex(sModelAssets, modelFilleName_);
+	bool isGlb = modelGlb_;
+	int modelIndex, modelIndexOld;
+	modelIndex = modelIndexOld = getIndex(sModelAssets, modelFilleName_);
+	const glm::vec2 floorScaleXZOld = floorScaleXZ_;
+	const float floorYOffsetOld = floorYOffset_;
+	const bool oldShadowTexelSnapping = shadowTexelSnapping_;
+	const bool oldShadowZHysteresis = shadowZHysteresis_;
+	const float oldShadowZDeadZoneRatio = shadowZDeadZoneRatio_;
+	const float oldShadowZNearTightenRatio = shadowZNearTightenRatio_;
+	const float oldShadowZFarTightenRatio = shadowZFarTightenRatio_;
+	const float oldShadowZNearTightenMinStep = shadowZNearTightenMinStep_;
+	const float oldShadowZFarTightenMinStep = shadowZFarTightenMinStep_;
+	int animationIndex = model_->getAnimationIndex();
+	int cameraIndex = userCamera_->getCurrentIndex();
+	ConstantValue oldConstantValue = constantValue_;
+
+	if (overlay->header("Model"))
+	{
 		ImGui_Combo("Model", vector2map(sModelAssets), modelIndex);
 		overlay->checkBox("glTF-Binary", &isGlb);
-		const glm::vec2 floorScaleXZOld = floorScaleXZ_;
-		const float floorYOffsetOld = floorYOffset_;
-
 #ifdef _WIN32
 		if (ImGui::Button("Open Model File...")) {
 			std::string initPath;
@@ -311,77 +318,92 @@ void VulkanGLTFSampleViewer::OnUpdateUIOverlay(vks::UIOverlay* overlay)
 				}
 			}
 		}
-		if (!modelFilleName_.empty()) {
-			ImGui::TextWrapped("Model: %s", modelFilleName_.c_str());
-		}
 #endif
-
+		if (!modelFilleName_.empty()) ImGui::TextWrapped("Model: %s", modelFilleName_.c_str());
 		ImGui::DragFloat2("Floor Scale XZ", &floorScaleXZ_.x, 0.01f, 0.1f, 64.0f, "%.2f");
 		ImGui::DragFloat("Floor Y Offset", &floorYOffset_, 0.001f, -1.0f, 1.0f, "%.3f");
+		ImGui_Combo("Animations", vector2map(model_->getAnimationNames()), animationIndex);
+	}
 
+	if (overlay->header("Rendering"))
+	{
+		overlay->checkBox("Wireframe", &wireframe_);
+		ImGui_Combo("Environment", vector2map(sEnviromentAssets), enviromentIndex);
 		overlay->checkBox("Show EnviromentMap", &showEnviromentMap_);
 		overlay->checkBox("Blur Enviroment", &enviroment_->environmentBlur);
 		ImGui_Combo("EnviromentMap Rotation", sDegreeMappings, enviroment_->environmentRotation);
 
-		int animationIndex = model_->getAnimationIndex();
-		int cameraIndex = userCamera_->getCurrentIndex();
-		ConstantValue oldConstantValue = constantValue_;
-		{
-			overlay->checkBox("Enable IBL", &constantValue_.useIbl());
-			ImGui::SliderFloat("IBL Intensity", &enviroment_->envIntensity, 0.01f, 100.0f, "%.2f", 10);
-			overlay->checkBox("Enable Punctual", &constantValue_.usePunctual());
-			ImGui_Combo("Shadow Mode", sShadowModes, constantValue_.shadowMode());
-			ImGui::SliderFloat("Shadow Bias", &lightMgr_->params.u_ShadowBias, 0.0f, 0.01f, "%.5f", 10);
-			ImGui::SliderFloat("Shadow NormalBias", &lightMgr_->params.u_ShadowNormalBias, 0.0f, 0.05f, "%.4f", 10);
-			ImGui::SliderFloat("Shadow RPDB", &lightMgr_->params.u_ShadowRpdb, 0.0f, 4.0f, "%.3f", 10);
-			ImGui::SliderFloat("Shadow PCF Radius", &lightMgr_->params.u_ShadowPcfRadius, 0.0f, 4.0f, "%.2f", 10);
+		overlay->checkBox("Enable IBL", &constantValue_.useIbl());
+		ImGui::SliderFloat("IBL Intensity", &enviroment_->envIntensity, 0.01f, 100.0f, "%.2f", 10);
+		overlay->checkBox("Enable Punctual", &constantValue_.usePunctual());
+		ImGui_Combo("Shadow Mode", sShadowModes, constantValue_.shadowMode());
+		ImGui::SliderFloat("Shadow Bias", &lightMgr_->params.u_ShadowBias, 0.0f, 0.01f, "%.5f", 10);
+		ImGui::SliderFloat("Shadow NormalBias", &lightMgr_->params.u_ShadowNormalBias, 0.0f, 0.05f, "%.4f", 10);
+		ImGui::SliderFloat("Shadow RPDB", &lightMgr_->params.u_ShadowRpdb, 0.0f, 4.0f, "%.3f", 10);
+		ImGui::SliderFloat("Shadow PCF Radius", &lightMgr_->params.u_ShadowPcfRadius, 0.0f, 4.0f, "%.2f", 10);
+		overlay->checkBox("Shadow Texel Snapping", &shadowTexelSnapping_);
+		overlay->checkBox("Shadow Z Hysteresis", &shadowZHysteresis_);
+		if (shadowZHysteresis_) {
+			ImGui::SliderFloat("Shadow Z DeadZone", &shadowZDeadZoneRatio_, 0.0f, 0.02f, "%.4f", 10);
+			ImGui::SliderFloat("Shadow Z Near Tighten", &shadowZNearTightenRatio_, 0.0f, 0.2f, "%.3f", 10);
+			ImGui::SliderFloat("Shadow Z Far Tighten", &shadowZFarTightenRatio_, 0.0f, 0.2f, "%.3f", 10);
+			ImGui::SliderFloat("Shadow Z Near MinStep", &shadowZNearTightenMinStep_, 0.0f, 0.5f, "%.3f", 10);
+			ImGui::SliderFloat("Shadow Z Far MinStep", &shadowZFarTightenMinStep_, 0.0f, 0.5f, "%.3f", 10);
+		}
 
-			ImGui_Combo("Cameras", vector2map(userCamera_->getCameraNames()), cameraIndex);
-			ImGui::SliderFloat("Exposure", &userCamera_->Exposure, 0.001f, 64.0f, "%.2f", 2);
-			ImGui_Combo("Tone Map", sToneMappings, constantValue_.toneMap());
-			ImGui::InputText("Shader Macros", shaderMacroInput_.data(), shaderMacroInput_.size());
-			ImGui::SameLine();
-			if (ImGui::Button("Apply Macros")) {
-				ShaderMacros parsedMacros;
-				if (ParseShaderMacros(shaderMacroInput_.data(), parsedMacros, shaderMacroError_)) {
-					modelShaderMacros_ = parsedMacros;
-					skyboxShaderMacros_ = parsedMacros;
-					shaderMacroError_.clear();
-					preparePipelines();
-				}
+		ImGui_Combo("Cameras", vector2map(userCamera_->getCameraNames()), cameraIndex);
+		ImGui::SliderFloat("Exposure", &userCamera_->Exposure, 0.001f, 64.0f, "%.2f", 2);
+		ImGui_Combo("Tone Map", sToneMappings, constantValue_.toneMap());
+		ImGui::InputText("Shader Macros", shaderMacroInput_.data(), shaderMacroInput_.size());
+		ImGui::SameLine();
+		if (ImGui::Button("Apply Macros")) {
+			ShaderMacros parsedMacros;
+			if (ParseShaderMacros(shaderMacroInput_.data(), parsedMacros, shaderMacroError_)) {
+				modelShaderMacros_ = parsedMacros;
+				skyboxShaderMacros_ = parsedMacros;
+				shaderMacroError_.clear();
+				preparePipelines();
 			}
-			if (!shaderMacroError_.empty()) {
-				ImGui::TextColored(ImVec4(1, 0.3f, 0.3f, 1), "%s", shaderMacroError_.c_str());
-			}
+		}
+		if (!shaderMacroError_.empty()) {
+			ImGui::TextColored(ImVec4(1, 0.3f, 0.3f, 1), "%s", shaderMacroError_.c_str());
+		}
+		ImGui_ScrollView("Debug Channel", ImVec2(200, 200), sDebugChannels, constantValue_.debugChannel());
+	}
 
-			ImGui_Combo("Animations", vector2map(model_->getAnimationNames()), cameraIndex);
-			ImGui_ScrollView("Debug Channel", ImVec2(200, 200), sDebugChannels, constantValue_.debugChannel());
+	if (oldConstantValue != constantValue_)
+	{
+		preparePipelines();
+	}
+	if (userCamera_->getCurrentIndex() != cameraIndex)
+	{
+		userCamera_->setCurrentIndex(cameraIndex);
+	}
+	if (model_->getAnimationIndex() != animationIndex)
+	{
+		model_->setAnimationIndex(animationIndex);
+	}
+	if (oldShadowTexelSnapping != shadowTexelSnapping_ ||
+		oldShadowZHysteresis != shadowZHysteresis_ ||
+		oldShadowZDeadZoneRatio != shadowZDeadZoneRatio_ ||
+		oldShadowZNearTightenRatio != shadowZNearTightenRatio_ ||
+		oldShadowZFarTightenRatio != shadowZFarTightenRatio_ ||
+		oldShadowZNearTightenMinStep != shadowZNearTightenMinStep_ ||
+		oldShadowZFarTightenMinStep != shadowZFarTightenMinStep_) {
+		shadowPass_.zHysteresisValid = false;
+	}
+	if (enviromentIndex != enviromentIndexOld)
+	{
+		enviromentName_ = sEnviromentAssets[enviromentIndex];
+		reloadEnviroment();
+	}
+	if (modelIndex != modelIndexOld || isGlb != modelGlb_ || floorScaleXZ_ != floorScaleXZOld || floorYOffset_ != floorYOffsetOld)
+	{
+		if (modelIndex != modelIndexOld || isGlb != modelGlb_) {
+			modelFilleName_ = sModelAssets[modelIndex];
+			modelGlb_ = isGlb;
 		}
-		if (oldConstantValue != constantValue_)
-		{
-			preparePipelines();
-		}
-		if (userCamera_->getCurrentIndex() != cameraIndex)
-		{
-			userCamera_->setCurrentIndex(cameraIndex);
-		}
-		if (model_->getAnimationIndex() != animationIndex)
-		{
-			model_->setAnimationIndex(animationIndex);
-		}
-		if (enviromentIndex != enviromentIndexOld)
-		{
-			enviromentName_ = sEnviromentAssets[enviromentIndex];
-			reloadEnviroment();
-		}
-		if (modelIndex != modelIndexOld || isGlb != modelGlb_ || floorScaleXZ_ != floorScaleXZOld || floorYOffset_ != floorYOffsetOld)
-		{
-			if (modelIndex != modelIndexOld || isGlb != modelGlb_) {
-				modelFilleName_ = sModelAssets[modelIndex];
-				modelGlb_ = isGlb;
-			}
-			reloadModel();
-		}
+		reloadModel();
 	}
 	if (overlay->header("Validation"))
 	{

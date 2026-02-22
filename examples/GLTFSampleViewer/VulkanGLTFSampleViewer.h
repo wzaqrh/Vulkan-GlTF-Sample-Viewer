@@ -64,6 +64,9 @@ struct ShadowPassResources
 	VkDescriptorSet cameraDescriptorSet = VK_NULL_HANDLE;
 	VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
 	VkPipeline pipeline = VK_NULL_HANDLE;
+	bool zHysteresisValid = false;
+	float zNearDepth = 0.0f;
+	float zFarDepth = 0.0f;
 
 	void destroy(VkDevice device, VkDescriptorPool descriptorPool);
 };
@@ -98,6 +101,13 @@ public:
 	bool modelGlb_ = false;
 	glm::vec2 floorScaleXZ_ = glm::vec2(2.0f, 2.0f);
 	float floorYOffset_ = 0.0f;
+	bool shadowTexelSnapping_ = true;
+	bool shadowZHysteresis_ = true;
+	float shadowZDeadZoneRatio_ = 0.0025f;
+	float shadowZNearTightenRatio_ = 0.03f;
+	float shadowZFarTightenRatio_ = 0.05f;
+	float shadowZNearTightenMinStep_ = 0.02f;
+	float shadowZFarTightenMinStep_ = 0.04f;
 
 	struct ShaderName {
 		std::string vertex;

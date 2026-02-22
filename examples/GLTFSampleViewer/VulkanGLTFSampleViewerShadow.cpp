@@ -1,4 +1,5 @@
 ﻿#include "VulkanGLTFSampleViewer.h"
+#include <cmath>
 #include <limits>
 
 namespace
@@ -65,6 +66,79 @@ bool intersectsFrustumAndBBox(const std::array<FrustumPlane, 6>& planes, const B
 	}
 	return true;
 }
+
+float roundToStep(float value, float step)
+{
+	if (step <= 0.0f) return value;
+	return std::round(value / step) * step;
+}
+
+void applyTexelSnapping(float& left, float& right, float& bottom, float& top, uint32_t shadowMapSize)
+{
+	if (shadowMapSize == 0) return;
+	const float width = right - left;
+	const float height = top - bottom;
+	if (width <= 0.0f || height <= 0.0f) return;
+
+	const float texelX = width / static_cast<float>(shadowMapSize);
+	const float texelY = height / static_cast<float>(shadowMapSize);
+	const float centerX = (left + right) * 0.5f;
+	const float centerY = (bottom + top) * 0.5f;
+	const float snappedCenterX = roundToStep(centerX, texelX);
+	const float snappedCenterY = roundToStep(centerY, texelY);
+
+	left = snappedCenterX - width * 0.5f;
+	right = snappedCenterX + width * 0.5f;
+	bottom = snappedCenterY - height * 0.5f;
+	top = snappedCenterY + height * 0.5f;
+}
+
+void applyShadowZHysteresis(
+	float candidateNearDepth,
+	float candidateFarDepth,
+	float deadZoneRatio,
+	float nearTightenRatio,
+	float farTightenRatio,
+	float nearTightenMinStep,
+	float farTightenMinStep,
+	bool& valid,
+	float& historyNearDepth,
+	float& historyFarDepth,
+	float& outNearDepth,
+	float& outFarDepth)
+{
+	candidateNearDepth = std::max(0.0f, candidateNearDepth);
+	candidateFarDepth = std::max(candidateNearDepth + 0.01f, candidateFarDepth);
+	if (!valid) {
+		valid = true;
+		historyNearDepth = candidateNearDepth;
+		historyFarDepth = candidateFarDepth;
+		outNearDepth = candidateNearDepth;
+		outFarDepth = candidateFarDepth;
+		return;
+	}
+
+	const float depthSpan = std::max(1.0f, candidateFarDepth - candidateNearDepth);
+	const float deadZone = std::max(0.001f, depthSpan * std::max(0.0f, deadZoneRatio));
+	const float nearTightenStep = std::max(std::max(0.0f, nearTightenMinStep), depthSpan * std::max(0.0f, nearTightenRatio));
+	const float farTightenStep = std::max(std::max(0.0f, farTightenMinStep), depthSpan * std::max(0.0f, farTightenRatio));
+
+	float stabilizedNear = candidateNearDepth;
+	float stabilizedFar = candidateFarDepth;
+
+	if (std::abs(candidateNearDepth - historyNearDepth) <= deadZone) stabilizedNear = historyNearDepth;
+	else if (candidateNearDepth > historyNearDepth) stabilizedNear = std::min(candidateNearDepth, historyNearDepth + nearTightenStep);
+
+	if (std::abs(candidateFarDepth - historyFarDepth) <= deadZone) stabilizedFar = historyFarDepth;
+	else if (candidateFarDepth < historyFarDepth) stabilizedFar = std::max(candidateFarDepth, historyFarDepth - farTightenStep);
+
+	if (stabilizedFar <= stabilizedNear + 0.01f) stabilizedFar = stabilizedNear + 0.01f;
+
+	historyNearDepth = stabilizedNear;
+	historyFarDepth = stabilizedFar;
+	outNearDepth = stabilizedNear;
+	outFarDepth = stabilizedFar;
+}
 }
 
 void ShadowPassResources::destroy(VkDevice device, VkDescriptorPool descriptorPoolIn)
@@ -78,6 +152,9 @@ void ShadowPassResources::destroy(VkDevice device, VkDescriptorPool descriptorPo
 	pipelineLayout = VK_NULL_HANDLE;
 	cameraDescriptorSet = VK_NULL_HANDLE;
 	descriptorPool = VK_NULL_HANDLE;
+	zHysteresisValid = false;
+	zNearDepth = 0.0f;
+	zFarDepth = 0.0f;
 	framebuffer.reset();
 	cameraParams = {};
 }
@@ -281,13 +358,32 @@ void VulkanGLTFSampleViewer::updateShadowCamera()
 		lsMax = glm::max(lsMax, p);
 	}
 
-	const float receiverNearDepth = std::max(0.0f, -lsMax.z);
-	const float receiverFarDepth = std::max(receiverNearDepth + 0.001f, -lsMin.z);
-	const float casterExtrusion = std::max(2.0f, receiverFarDepth - receiverNearDepth);
-	const float farWithCaster = receiverFarDepth + casterExtrusion;
+	const float candidateNearDepth = std::max(0.0f, -lsMax.z);
+	const float candidateReceiverFarDepth = std::max(candidateNearDepth + 0.001f, -lsMin.z);
+	const float casterExtrusion = std::max(2.0f, candidateReceiverFarDepth - candidateNearDepth);
+	const float candidateFarDepth = candidateReceiverFarDepth + casterExtrusion;
 
-	eye += lightDir * receiverNearDepth;
-	const glm::vec3 lookAtTarget = receiverCenter + lightDir * receiverNearDepth;
+	float stabilizedNearDepth = candidateNearDepth;
+	float stabilizedFarDepth = candidateFarDepth;
+	if (shadowZHysteresis_) {
+		applyShadowZHysteresis(
+			candidateNearDepth, candidateFarDepth,
+			shadowZDeadZoneRatio_,
+			shadowZNearTightenRatio_,
+			shadowZFarTightenRatio_,
+			shadowZNearTightenMinStep_,
+			shadowZFarTightenMinStep_,
+			shadowPass_.zHysteresisValid,
+			shadowPass_.zNearDepth, shadowPass_.zFarDepth,
+			stabilizedNearDepth, stabilizedFarDepth);
+	} else {
+		shadowPass_.zHysteresisValid = false;
+		shadowPass_.zNearDepth = candidateNearDepth;
+		shadowPass_.zFarDepth = candidateFarDepth;
+	}
+
+	eye += lightDir * stabilizedNearDepth;
+	const glm::vec3 lookAtTarget = receiverCenter + lightDir * stabilizedNearDepth;
 	lightView = glm::lookAt(eye, lookAtTarget, up);
 
 	lsMin = glm::vec3(std::numeric_limits<float>::max());
@@ -301,13 +397,14 @@ void VulkanGLTFSampleViewer::updateShadowCamera()
 	const float extentX = std::max(0.001f, lsMax.x - lsMin.x);
 	const float extentY = std::max(0.001f, lsMax.y - lsMin.y);
 	const float xyPadding = std::max(extentX, extentY) * 0.02f;
-	const float left = lsMin.x - xyPadding;
-	const float right = lsMax.x + xyPadding;
-	const float bottom = lsMin.y - xyPadding;
-	const float top = lsMax.y + xyPadding;
+	float left = lsMin.x - xyPadding;
+	float right = lsMax.x + xyPadding;
+	float bottom = lsMin.y - xyPadding;
+	float top = lsMax.y + xyPadding;
+	if (shadowTexelSnapping_) applyTexelSnapping(left, right, bottom, top, shadowPass_.mapSize);
 
 	const float nearPlane = 0.001f;
-	const float farPlane = std::max(nearPlane + 1.0f, farWithCaster - receiverNearDepth);
+	const float farPlane = std::max(nearPlane + 1.0f, stabilizedFarDepth - stabilizedNearDepth);
 	glm::mat4 lightProj = glm::ortho(left, right, bottom, top, nearPlane, farPlane);
 	lightProj[1][1] *= -1.0f;
 
