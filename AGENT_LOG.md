@@ -754,3 +754,19 @@ The floor should automatically fit object size while keeping manual XZ stretch c
 
 ### Notes
 - 已执行 `cmake -S . -B build` 与 `cmake --build build --target GLTFSampleViewer --config Debug`，构建通过。
+
+## 2026-02-10
+
+### Task
+将 `VulkanGLTFSampleViewer` 的渲染主流程提取到独立源文件，降低主文件耦合度并修复拆分后的构建链路。
+
+### Changes
+- 新增 `examples/GLTFSampleViewer/VulkanGLTFSampleViewerRender.cpp`，集中承载 `prepare/buildCommandBuffers/drawScene/updateScene/render` 与 RenderGraph 相关录制和提交逻辑。
+- 从 `examples/GLTFSampleViewer/VulkanGLTFSampleViewer.cpp` 移除对应实现，仅保留场景加载、输入处理、资源构建等非渲染主循环逻辑。
+- 重新执行 CMake configure 与 `--clean-first` 全量重编，确保新增 `.cpp` 被工程纳入并生成可执行文件。
+
+### Rationale
+渲染主循环和场景管理/初始化职责分离后，后续继续拆阴影、后处理、RenderGraph 子路径时更容易定位改动范围，也能减少单文件冲突风险。
+
+### Notes
+- 已执行 `cmake -S . -B build` 与 `cmake --build build --target GLTFSampleViewer --config Debug --clean-first`，构建通过。
