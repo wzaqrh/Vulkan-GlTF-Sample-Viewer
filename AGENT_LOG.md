@@ -819,3 +819,19 @@ The floor should automatically fit object size while keeping manual XZ stretch c
 
 ### Notes
 - 已执行 `cmake --build build --target GLTFSampleViewer --config Debug`，构建通过。
+
+## 2026-02-10
+
+### Task
+拆分阴影设置为独立专栏，并新增 Lights 专栏支持多灯子栏目调参。
+
+### Changes
+- 将阴影相关参数从 Rendering 中拆出，新增独立 `Shadow` header。
+- 新增 `Lights` header，支持 `Light Count` 调整，并按每个光源生成 `Light i` 子栏目。
+- 在每个光源子栏目提供类型、颜色、强度、方向/位置、范围、聚光锥参数编辑。
+
+### Rationale
+将阴影与通用渲染参数分离后，面板职责更清晰；按光源分组能直接定位和调试单灯行为，便于后续阴影/光照联调。
+
+### Notes
+- 已执行 `cmake --build build --target GLTFSampleViewer --config Debug`，构建通过。

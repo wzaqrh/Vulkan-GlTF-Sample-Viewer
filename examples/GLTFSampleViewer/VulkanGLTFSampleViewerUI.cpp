@@ -1,5 +1,6 @@
 #include "VulkanGLTFSampleViewer.h"
 #include "ImGuiIOHelper.h"
+#include <algorithm>
 #include <cctype>
 #include <filesystem>
 #include <sstream>
@@ -238,6 +239,12 @@ static std::map<int, std::string> sShadowModes =
 	{SHADOW_MODE_PCF, "PCF"},
 	{SHADOW_MODE_VSM, "VSM(Placeholder)"}
 };
+static std::map<int, std::string> sLightTypes =
+{
+	{LightType_Directional, "Directional"},
+	{LightType_Point, "Point"},
+	{LightType_Spot, "Spot"},
+};
 static std::map<int, std::string> sDegreeMappings =
 {
 	{90,  "+Z"},
@@ -336,20 +343,6 @@ void VulkanGLTFSampleViewer::OnUpdateUIOverlay(vks::UIOverlay* overlay)
 		overlay->checkBox("Enable IBL", &constantValue_.useIbl());
 		ImGui::SliderFloat("IBL Intensity", &enviroment_->envIntensity, 0.01f, 100.0f, "%.2f", 10);
 		overlay->checkBox("Enable Punctual", &constantValue_.usePunctual());
-		ImGui_Combo("Shadow Mode", sShadowModes, constantValue_.shadowMode());
-		ImGui::SliderFloat("Shadow Bias", &lightMgr_->params.u_ShadowBias, 0.0f, 0.01f, "%.5f", 10);
-		ImGui::SliderFloat("Shadow NormalBias", &lightMgr_->params.u_ShadowNormalBias, 0.0f, 0.05f, "%.4f", 10);
-		ImGui::SliderFloat("Shadow RPDB", &lightMgr_->params.u_ShadowRpdb, 0.0f, 4.0f, "%.3f", 10);
-		ImGui::SliderFloat("Shadow PCF Radius", &lightMgr_->params.u_ShadowPcfRadius, 0.0f, 4.0f, "%.2f", 10);
-		overlay->checkBox("Shadow Texel Snapping", &shadowTexelSnapping_);
-		overlay->checkBox("Shadow Z Hysteresis", &shadowZHysteresis_);
-		if (shadowZHysteresis_) {
-			ImGui::SliderFloat("Shadow Z DeadZone", &shadowZDeadZoneRatio_, 0.0f, 0.02f, "%.4f", 10);
-			ImGui::SliderFloat("Shadow Z Near Tighten", &shadowZNearTightenRatio_, 0.0f, 0.2f, "%.3f", 10);
-			ImGui::SliderFloat("Shadow Z Far Tighten", &shadowZFarTightenRatio_, 0.0f, 0.2f, "%.3f", 10);
-			ImGui::SliderFloat("Shadow Z Near MinStep", &shadowZNearTightenMinStep_, 0.0f, 0.5f, "%.3f", 10);
-			ImGui::SliderFloat("Shadow Z Far MinStep", &shadowZFarTightenMinStep_, 0.0f, 0.5f, "%.3f", 10);
-		}
 
 		ImGui_Combo("Cameras", vector2map(userCamera_->getCameraNames()), cameraIndex);
 		ImGui::SliderFloat("Exposure", &userCamera_->Exposure, 0.001f, 64.0f, "%.2f", 2);
@@ -369,6 +362,63 @@ void VulkanGLTFSampleViewer::OnUpdateUIOverlay(vks::UIOverlay* overlay)
 			ImGui::TextColored(ImVec4(1, 0.3f, 0.3f, 1), "%s", shaderMacroError_.c_str());
 		}
 		ImGui_ScrollView("Debug Channel", ImVec2(200, 200), sDebugChannels, constantValue_.debugChannel());
+	}
+	if (overlay->header("Shadow"))
+	{
+		ImGui_Combo("Shadow Mode", sShadowModes, constantValue_.shadowMode());
+		ImGui::SliderFloat("Shadow Bias", &lightMgr_->params.u_ShadowBias, 0.0f, 0.01f, "%.5f", 10);
+		ImGui::SliderFloat("Shadow NormalBias", &lightMgr_->params.u_ShadowNormalBias, 0.0f, 0.05f, "%.4f", 10);
+		ImGui::SliderFloat("Shadow RPDB", &lightMgr_->params.u_ShadowRpdb, 0.0f, 4.0f, "%.3f", 10);
+		ImGui::SliderFloat("Shadow PCF Radius", &lightMgr_->params.u_ShadowPcfRadius, 0.0f, 4.0f, "%.2f", 10);
+		overlay->checkBox("Shadow Texel Snapping", &shadowTexelSnapping_);
+		overlay->checkBox("Shadow Z Hysteresis", &shadowZHysteresis_);
+		if (shadowZHysteresis_) {
+			ImGui::SliderFloat("Shadow Z DeadZone", &shadowZDeadZoneRatio_, 0.0f, 0.02f, "%.4f", 10);
+			ImGui::SliderFloat("Shadow Z Near Tighten", &shadowZNearTightenRatio_, 0.0f, 0.2f, "%.3f", 10);
+			ImGui::SliderFloat("Shadow Z Far Tighten", &shadowZFarTightenRatio_, 0.0f, 0.2f, "%.3f", 10);
+			ImGui::SliderFloat("Shadow Z Near MinStep", &shadowZNearTightenMinStep_, 0.0f, 0.5f, "%.3f", 10);
+			ImGui::SliderFloat("Shadow Z Far MinStep", &shadowZFarTightenMinStep_, 0.0f, 0.5f, "%.3f", 10);
+		}
+	}
+	if (overlay->header("Lights"))
+	{
+		int lightCount = std::clamp(lightMgr_->params.u_LightCount, 0, LIGHT_COUNT);
+		ImGui::SliderInt("Light Count", &lightCount, 0, LIGHT_COUNT);
+		lightMgr_->params.u_LightCount = lightCount;
+		for (int i = 0; i < lightCount; ++i)
+		{
+			Light& light = lightMgr_->params.u_Lights[i];
+			const std::string nodeName = "Light " + std::to_string(i);
+			if (ImGui::TreeNode(nodeName.c_str()))
+			{
+				int lightType = light.type;
+				ImGui_Combo("Type##L" + std::to_string(i), sLightTypes, lightType);
+				light.type = lightType;
+
+				ImGui::ColorEdit3(("Color##L" + std::to_string(i)).c_str(), &light.color.x);
+				ImGui::DragFloat(("Intensity##L" + std::to_string(i)).c_str(), &light.intensity, 0.05f, 0.0f, 1000.0f, "%.3f");
+
+				if (light.type == LightType_Directional)
+				{
+					ImGui::DragFloat3(("Direction##L" + std::to_string(i)).c_str(), &light.direction.x, 0.01f, -1.0f, 1.0f, "%.3f");
+					if (glm::length(light.direction) > 1e-5f) light.direction = glm::normalize(light.direction);
+				}
+				if (light.type == LightType_Point || light.type == LightType_Spot)
+				{
+					ImGui::DragFloat3(("Position##L" + std::to_string(i)).c_str(), &light.position.x, 0.05f, -1000.0f, 1000.0f, "%.3f");
+					ImGui::DragFloat(("Range##L" + std::to_string(i)).c_str(), &light.range, 0.05f, 0.0f, 10000.0f, "%.3f");
+				}
+				if (light.type == LightType_Spot)
+				{
+					ImGui::DragFloat3(("Direction##S" + std::to_string(i)).c_str(), &light.direction.x, 0.01f, -1.0f, 1.0f, "%.3f");
+					if (glm::length(light.direction) > 1e-5f) light.direction = glm::normalize(light.direction);
+					ImGui::SliderFloat(("InnerConeCos##L" + std::to_string(i)).c_str(), &light.innerConeCos, 0.0f, 1.0f, "%.3f", 10);
+					ImGui::SliderFloat(("OuterConeCos##L" + std::to_string(i)).c_str(), &light.outerConeCos, 0.0f, 1.0f, "%.3f", 10);
+					light.innerConeCos = std::max(light.innerConeCos, light.outerConeCos);
+				}
+				ImGui::TreePop();
+			}
+		}
 	}
 
 	if (oldConstantValue != constantValue_)
