@@ -92,19 +92,75 @@ float calculateShadowVSMPlaceholder(vec3 projCoord, float bias, int cascadeIndex
     return sampleShadowCmp(projCoord.xy, projCoord.z - bias, cascadeIndex);
 }
 
-float calculateDirectionalShadow(vec3 worldPos, vec3 normal, vec3 lightDir)
+float evaluateCascadeShadow(vec3 worldPos, vec3 normal, vec3 lightDir, int cascadeIndex, out bool valid)
 {
-    if (u_ShadowEnabled == 0 || SHADOW_MODE == SHADOW_MODE_NONE) return 1.0;
-
-    int cascadeIndex = selectShadowCascade(worldPos);
     vec3 projCoord = projectToShadowSpace(worldPos, cascadeIndex);
-    if (projCoord.x < 0.0 || projCoord.x > 1.0 || projCoord.y < 0.0 || projCoord.y > 1.0) return 1.0;
-    if (projCoord.z < 0.0 || projCoord.z > 1.0) return 1.0;
+    if (projCoord.x < 0.0 || projCoord.x > 1.0 || projCoord.y < 0.0 || projCoord.y > 1.0) {
+        valid = false;
+        return 1.0;
+    }
+    if (projCoord.z < 0.0 || projCoord.z > 1.0) {
+        valid = false;
+        return 1.0;
+    }
 
+    valid = true;
     float bias = computeShadowBias(normal, lightDir, projCoord, cascadeIndex);
     if (SHADOW_MODE == SHADOW_MODE_PCF) return calculateShadowPCF(projCoord, bias, cascadeIndex);
     if (SHADOW_MODE == SHADOW_MODE_VSM) return calculateShadowVSMPlaceholder(projCoord, bias, cascadeIndex);
     return 1.0;
+}
+
+float getCascadeStitchBand(int cascadeIndex)
+{
+    float startDepth = (cascadeIndex == 0) ? 0.0 : getCascadeSplit(cascadeIndex - 1);
+    float endDepth = getCascadeSplit(cascadeIndex);
+    float span = max(0.01, endDepth - startDepth);
+    return max(span * 0.02, 0.05);
+}
+
+float calculateDirectionalShadow(vec3 worldPos, vec3 normal, vec3 lightDir)
+{
+    if (u_ShadowEnabled == 0 || SHADOW_MODE == SHADOW_MODE_NONE) return 1.0;
+
+    int cascadeCount = clamp(u_ShadowCascadeCount, 1, SHADOW_CASCADE_MAX);
+    float viewDepth = -(u_ViewMatrix * vec4(worldPos, 1.0)).z;
+    int cascadeIndexBase = selectShadowCascade(worldPos);
+    float shadowValue = 1.0;
+    bool hasShadow = false;
+
+    for (int cascadeIndex = cascadeIndexBase; cascadeIndex < SHADOW_CASCADE_MAX; ++cascadeIndex)
+    {
+        if (cascadeIndex >= cascadeCount) break;
+        bool valid = false;
+        float value = evaluateCascadeShadow(worldPos, normal, lightDir, cascadeIndex, valid);
+        if (!valid) continue;
+        shadowValue = value;
+        hasShadow = true;
+        cascadeIndexBase = cascadeIndex;
+        break;
+    }
+    if (!hasShadow) return 1.0;
+
+    float stitchBand = getCascadeStitchBand(cascadeIndexBase);
+    if (cascadeIndexBase > 0) {
+        float splitPrev = getCascadeSplit(cascadeIndexBase - 1);
+        if (abs(viewDepth - splitPrev) <= stitchBand) {
+            bool validPrev = false;
+            float valuePrev = evaluateCascadeShadow(worldPos, normal, lightDir, cascadeIndexBase - 1, validPrev);
+            if (validPrev) shadowValue = min(shadowValue, valuePrev);
+        }
+    }
+    if (cascadeIndexBase < cascadeCount - 1) {
+        float splitCurr = getCascadeSplit(cascadeIndexBase);
+        if (abs(viewDepth - splitCurr) <= stitchBand) {
+            bool validNext = false;
+            float valueNext = evaluateCascadeShadow(worldPos, normal, lightDir, cascadeIndexBase + 1, validNext);
+            if (validNext) shadowValue = min(shadowValue, valueNext);
+        }
+    }
+
+    return shadowValue;
 }
 
 float getShadowCascadeDebugValue(vec3 worldPos)

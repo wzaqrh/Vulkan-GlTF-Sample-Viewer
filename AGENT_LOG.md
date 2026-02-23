@@ -872,3 +872,36 @@ The floor should automatically fit object size while keeping manual XZ stretch c
 ### Notes
 - 已执行 `python shaders/glsl/GLTFSampleViewer/compileshaders.py`，通过。
 - 已执行 `cmake --build build --target GLTFSampleViewer --config Debug`，通过。
+
+## 2026-02-11
+
+### Task
+修复 CSM 阴影漏光排查中的两项基线问题：级联越界回退与 shadow caster 剔除策略。
+
+### Changes
+- `shadow.glsl` 中 `calculateDirectionalShadow()` 改为从命中级联向更远级联回退采样，越界时继续尝试而不是直接返回全亮。
+- `VulkanGLTFSampleViewerShadow.cpp` 中 shadow caster 栅格状态改为 `VK_CULL_MODE_NONE`，用于先排除背面剔除导致的投影缺失。
+
+### Rationale
+当前漏光现象优先怀疑级联边界覆盖与投影几何剔除，先建立“覆盖优先、不过早判亮”的采样路径和“不过滤背面”的保守投影路径，便于收敛根因。
+
+### Notes
+- 已执行 `python shaders/glsl/GLTFSampleViewer/compileshaders.py`，通过。
+- 首次构建遇到 `LNK1168`（可执行文件占用），结束运行中的 `GLTFSampleViewer.exe` 后，`cmake --build build --target GLTFSampleViewer --config Debug` 通过。
+
+## 2026-02-11
+
+### Task
+修复 CSM 级联交界处仍然出现的细线漏光问题（接缝缝合）。
+
+### Changes
+- 重写 `shadow.glsl` 的级联采样流程：新增 `evaluateCascadeShadow(...)`，先做有效级联回退，再在 split 邻域采样相邻级联并取 `min`。
+- 新增 `getCascadeStitchBand(...)`，按级联深度跨度计算接缝检测带宽，专门处理交界处判定跳变。
+- 维持 shadow caster 的 `VK_CULL_MODE_NONE` 基线配置，避免投影端剔除干扰接缝定位。
+
+### Rationale
+该细线位于 cascade 交界，核心不是单级 bias，而是级联切换瞬间两级结果不一致导致的“亮缝”。在交界带同时采样相邻级联并取更保守结果，可在不做渐变混合的前提下去掉漏光缝。
+
+### Notes
+- 已执行 `python shaders/glsl/GLTFSampleViewer/compileshaders.py`，通过。
+- 已执行 `cmake --build build --target GLTFSampleViewer --config Debug`，通过。
