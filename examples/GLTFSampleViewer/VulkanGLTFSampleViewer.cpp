@@ -556,7 +556,14 @@ void VulkanGLTFSampleViewer::refreshSceneAfterModelReload(tinygltf::Model& gltfC
 		enviroment_->load(MakeEnvImgsPath(getEnviromentAssetPath(), enviromentName_), hasTransmission ? &opaqueFramebuffer_->attachments[isMSAAEnabled() ? 1 : 0] : nullptr);
 	}
 	hasTransmission_ = hasTransmission;
-	if (transmissionChanged) destroyRenderGraph();
+#if GLTF_USE_RENDERGRAPH
+	// 模型重载会重建 Camera/Material/Model 描述符集，RG 录制的旧命令会继续绑定旧句柄。
+	// 这里在重载模型时一并重建 RG，保证后续录制使用最新 descriptor set。
+	const bool graphNeedsRebuild = transmissionChanged || rebuildPipelines;
+	if (graphNeedsRebuild) {
+		destroyRenderGraph();
+	}
+#endif
 
 	std::vector<VkWriteDescriptorSet> writeDescriptorSet;
 	userCamera_->uploadDescriptorSet2Gpu(writeDescriptorSet);
@@ -567,6 +574,13 @@ void VulkanGLTFSampleViewer::refreshSceneAfterModelReload(tinygltf::Model& gltfC
 	}
 	vkUpdateDescriptorSets(device, static_cast<uint32_t>(writeDescriptorSet.size()), writeDescriptorSet.data(), 0, nullptr);
 	applyDebugLabelsToSceneResources();
+
+#if GLTF_USE_RENDERGRAPH
+	if (graphNeedsRebuild) {
+		// Transmission 路径或描述符句柄变化都会影响 RG 录制结果，立即重建。
+		initRenderGraph();
+	}
+#endif
 }
 
 bool VulkanGLTFSampleViewer::initScene()
