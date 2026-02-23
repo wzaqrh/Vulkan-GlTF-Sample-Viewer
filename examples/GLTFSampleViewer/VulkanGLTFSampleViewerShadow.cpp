@@ -7,6 +7,12 @@
 
 namespace
 {
+struct ShadowBlurPushConst
+{
+	glm::vec2 texelSize;
+	glm::ivec2 misc;
+};
+
 float roundToStep(float value, float step)
 {
 	if (step <= 0.0f) return value;
@@ -175,6 +181,112 @@ bool ShadowPassResources::createDepthImageViews(VkDevice device, VkFormat depthF
 	return true;
 }
 
+bool ShadowPassResources::createMomentsImage(VkDevice device, vks::VulkanDevice* vulkanDevice)
+{
+	assert(device);
+	assert(vulkanDevice);
+
+	VkImageCreateInfo imageInfo = vks::initializers::imageCreateInfo();
+	imageInfo.imageType = VK_IMAGE_TYPE_2D;
+	imageInfo.format = momentsFormat;
+	imageInfo.extent = { mapSize, mapSize, 1 };
+	imageInfo.mipLevels = 1;
+	imageInfo.arrayLayers = SHADOW_CASCADE_MAX;
+	imageInfo.samples = VK_SAMPLE_COUNT_1_BIT;
+	imageInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
+	imageInfo.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+	imageInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+	imageInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+	VK_CHECK_RESULT(vkCreateImage(device, &imageInfo, nullptr, &momentsImage));
+
+	VkMemoryRequirements memReqs{};
+	vkGetImageMemoryRequirements(device, momentsImage, &memReqs);
+	VkMemoryAllocateInfo memAlloc = vks::initializers::memoryAllocateInfo();
+	memAlloc.allocationSize = memReqs.size;
+	memAlloc.memoryTypeIndex = vulkanDevice->getMemoryType(memReqs.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+	VK_CHECK_RESULT(vkAllocateMemory(device, &memAlloc, nullptr, &momentsMemory));
+	VK_CHECK_RESULT(vkBindImageMemory(device, momentsImage, momentsMemory, 0));
+	return true;
+}
+
+bool ShadowPassResources::createMomentsImageViews(VkDevice device)
+{
+	assert(device);
+	assert(momentsImage);
+
+	VkImageViewCreateInfo viewInfo = vks::initializers::imageViewCreateInfo();
+	viewInfo.image = momentsImage;
+	viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
+	viewInfo.format = momentsFormat;
+	viewInfo.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+	viewInfo.subresourceRange.baseMipLevel = 0;
+	viewInfo.subresourceRange.levelCount = 1;
+	viewInfo.subresourceRange.baseArrayLayer = 0;
+	viewInfo.subresourceRange.layerCount = SHADOW_CASCADE_MAX;
+	VK_CHECK_RESULT(vkCreateImageView(device, &viewInfo, nullptr, &momentsArrayView));
+
+	for (uint32_t i = 0; i < SHADOW_CASCADE_MAX; ++i) {
+		viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
+		viewInfo.subresourceRange.baseArrayLayer = i;
+		viewInfo.subresourceRange.layerCount = 1;
+		VK_CHECK_RESULT(vkCreateImageView(device, &viewInfo, nullptr, &momentsLayerViews[i]));
+	}
+	return true;
+}
+
+bool ShadowPassResources::createMomentsBlurImage(VkDevice device, vks::VulkanDevice* vulkanDevice)
+{
+	assert(device);
+	assert(vulkanDevice);
+
+	VkImageCreateInfo imageInfo = vks::initializers::imageCreateInfo();
+	imageInfo.imageType = VK_IMAGE_TYPE_2D;
+	imageInfo.format = momentsFormat;
+	imageInfo.extent = { mapSize, mapSize, 1 };
+	imageInfo.mipLevels = 1;
+	imageInfo.arrayLayers = SHADOW_CASCADE_MAX;
+	imageInfo.samples = VK_SAMPLE_COUNT_1_BIT;
+	imageInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
+	imageInfo.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+	imageInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+	imageInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+	VK_CHECK_RESULT(vkCreateImage(device, &imageInfo, nullptr, &momentsBlurImage));
+
+	VkMemoryRequirements memReqs{};
+	vkGetImageMemoryRequirements(device, momentsBlurImage, &memReqs);
+	VkMemoryAllocateInfo memAlloc = vks::initializers::memoryAllocateInfo();
+	memAlloc.allocationSize = memReqs.size;
+	memAlloc.memoryTypeIndex = vulkanDevice->getMemoryType(memReqs.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+	VK_CHECK_RESULT(vkAllocateMemory(device, &memAlloc, nullptr, &momentsBlurMemory));
+	VK_CHECK_RESULT(vkBindImageMemory(device, momentsBlurImage, momentsBlurMemory, 0));
+	return true;
+}
+
+bool ShadowPassResources::createMomentsBlurImageViews(VkDevice device)
+{
+	assert(device);
+	assert(momentsBlurImage);
+
+	VkImageViewCreateInfo viewInfo = vks::initializers::imageViewCreateInfo();
+	viewInfo.image = momentsBlurImage;
+	viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
+	viewInfo.format = momentsFormat;
+	viewInfo.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+	viewInfo.subresourceRange.baseMipLevel = 0;
+	viewInfo.subresourceRange.levelCount = 1;
+	viewInfo.subresourceRange.baseArrayLayer = 0;
+	viewInfo.subresourceRange.layerCount = SHADOW_CASCADE_MAX;
+	VK_CHECK_RESULT(vkCreateImageView(device, &viewInfo, nullptr, &momentsBlurArrayView));
+
+	for (uint32_t i = 0; i < SHADOW_CASCADE_MAX; ++i) {
+		viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
+		viewInfo.subresourceRange.baseArrayLayer = i;
+		viewInfo.subresourceRange.layerCount = 1;
+		VK_CHECK_RESULT(vkCreateImageView(device, &viewInfo, nullptr, &momentsBlurLayerViews[i]));
+	}
+	return true;
+}
+
 bool ShadowPassResources::createDepthSampler(VkDevice device)
 {
 	assert(device);
@@ -195,42 +307,128 @@ bool ShadowPassResources::createDepthSampler(VkDevice device)
 	return true;
 }
 
+bool ShadowPassResources::createBlurSampler(VkDevice device)
+{
+	assert(device);
+
+	VkSamplerCreateInfo samplerCI = vks::initializers::samplerCreateInfo();
+	samplerCI.magFilter = VK_FILTER_LINEAR;
+	samplerCI.minFilter = VK_FILTER_LINEAR;
+	samplerCI.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+	samplerCI.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+	samplerCI.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+	samplerCI.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+	samplerCI.maxAnisotropy = 1.0f;
+	samplerCI.compareEnable = VK_FALSE;
+	samplerCI.minLod = 0.0f;
+	samplerCI.maxLod = 1.0f;
+	samplerCI.borderColor = VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE;
+	VK_CHECK_RESULT(vkCreateSampler(device, &samplerCI, nullptr, &blurSampler));
+	return true;
+}
+
 bool ShadowPassResources::createRenderPass(VkDevice device, VkFormat depthFormat)
 {
 	assert(device);
 
-	VkAttachmentDescription attachment{};
-	attachment.format = depthFormat;
-	attachment.samples = VK_SAMPLE_COUNT_1_BIT;
-	attachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-	attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-	attachment.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-	attachment.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-	attachment.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-	attachment.finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+	std::array<VkAttachmentDescription, 2> attachments{};
+	attachments[0].format = momentsFormat;
+	attachments[0].samples = VK_SAMPLE_COUNT_1_BIT;
+	attachments[0].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+	attachments[0].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+	attachments[0].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+	attachments[0].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+	attachments[0].initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+	attachments[0].finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+
+	attachments[1].format = depthFormat;
+	attachments[1].samples = VK_SAMPLE_COUNT_1_BIT;
+	attachments[1].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+	attachments[1].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+	attachments[1].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+	attachments[1].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+	attachments[1].initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+	attachments[1].finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+
+	VkAttachmentReference colorRef{};
+	colorRef.attachment = 0;
+	colorRef.layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
 
 	VkAttachmentReference depthRef{};
-	depthRef.attachment = 0;
+	depthRef.attachment = 1;
 	depthRef.layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
 
 	VkSubpassDescription subpass{};
 	subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+	subpass.colorAttachmentCount = 1;
+	subpass.pColorAttachments = &colorRef;
 	subpass.pDepthStencilAttachment = &depthRef;
 
 	std::array<VkSubpassDependency, 2> dependencies{};
 	dependencies[0].srcSubpass = VK_SUBPASS_EXTERNAL;
 	dependencies[0].dstSubpass = 0;
-	dependencies[0].srcStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
-	dependencies[0].dstStageMask = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
-	dependencies[0].srcAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
-	dependencies[0].dstAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+	dependencies[0].srcStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+	dependencies[0].dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+	dependencies[0].srcAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+	dependencies[0].dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
 	dependencies[0].dependencyFlags = VK_DEPENDENCY_BY_REGION_BIT;
 
 	dependencies[1].srcSubpass = 0;
 	dependencies[1].dstSubpass = VK_SUBPASS_EXTERNAL;
-	dependencies[1].srcStageMask = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+	dependencies[1].srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
 	dependencies[1].dstStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
-	dependencies[1].srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+	dependencies[1].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+	dependencies[1].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+	dependencies[1].dependencyFlags = VK_DEPENDENCY_BY_REGION_BIT;
+
+	VkRenderPassCreateInfo renderPassInfo = vks::initializers::renderPassCreateInfo();
+	renderPassInfo.attachmentCount = static_cast<uint32_t>(attachments.size());
+	renderPassInfo.pAttachments = attachments.data();
+	renderPassInfo.subpassCount = 1;
+	renderPassInfo.pSubpasses = &subpass;
+	renderPassInfo.dependencyCount = static_cast<uint32_t>(dependencies.size());
+	renderPassInfo.pDependencies = dependencies.data();
+	VK_CHECK_RESULT(vkCreateRenderPass(device, &renderPassInfo, nullptr, &renderPass));
+	return true;
+}
+
+bool ShadowPassResources::createBlurRenderPass(VkDevice device)
+{
+	assert(device);
+
+	VkAttachmentDescription attachment{};
+	attachment.format = momentsFormat;
+	attachment.samples = VK_SAMPLE_COUNT_1_BIT;
+	attachment.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+	attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+	attachment.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+	attachment.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+	attachment.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+	attachment.finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+
+	VkAttachmentReference colorRef{};
+	colorRef.attachment = 0;
+	colorRef.layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+
+	VkSubpassDescription subpass{};
+	subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+	subpass.colorAttachmentCount = 1;
+	subpass.pColorAttachments = &colorRef;
+
+	std::array<VkSubpassDependency, 2> dependencies{};
+	dependencies[0].srcSubpass = VK_SUBPASS_EXTERNAL;
+	dependencies[0].dstSubpass = 0;
+	dependencies[0].srcStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+	dependencies[0].dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+	dependencies[0].srcAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+	dependencies[0].dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+	dependencies[0].dependencyFlags = VK_DEPENDENCY_BY_REGION_BIT;
+
+	dependencies[1].srcSubpass = 0;
+	dependencies[1].dstSubpass = VK_SUBPASS_EXTERNAL;
+	dependencies[1].srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+	dependencies[1].dstStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+	dependencies[1].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
 	dependencies[1].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
 	dependencies[1].dependencyFlags = VK_DEPENDENCY_BY_REGION_BIT;
 
@@ -241,7 +439,7 @@ bool ShadowPassResources::createRenderPass(VkDevice device, VkFormat depthFormat
 	renderPassInfo.pSubpasses = &subpass;
 	renderPassInfo.dependencyCount = static_cast<uint32_t>(dependencies.size());
 	renderPassInfo.pDependencies = dependencies.data();
-	VK_CHECK_RESULT(vkCreateRenderPass(device, &renderPassInfo, nullptr, &renderPass));
+	VK_CHECK_RESULT(vkCreateRenderPass(device, &renderPassInfo, nullptr, &blurRenderPass));
 	return true;
 }
 
@@ -251,14 +449,50 @@ bool ShadowPassResources::createFramebuffers(VkDevice device)
 	assert(renderPass);
 
 	for (uint32_t i = 0; i < SHADOW_CASCADE_MAX; ++i) {
+		std::array<VkImageView, 2> attachments = {
+			momentsLayerViews[i],
+			depthLayerViews[i]
+		};
 		VkFramebufferCreateInfo frameBufferCI = vks::initializers::framebufferCreateInfo();
 		frameBufferCI.renderPass = renderPass;
-		frameBufferCI.attachmentCount = 1;
-		frameBufferCI.pAttachments = &depthLayerViews[i];
+		frameBufferCI.attachmentCount = static_cast<uint32_t>(attachments.size());
+		frameBufferCI.pAttachments = attachments.data();
 		frameBufferCI.width = mapSize;
 		frameBufferCI.height = mapSize;
 		frameBufferCI.layers = 1;
 		VK_CHECK_RESULT(vkCreateFramebuffer(device, &frameBufferCI, nullptr, &framebuffers[i]));
+	}
+	return true;
+}
+
+bool ShadowPassResources::createBlurFramebuffers(VkDevice device)
+{
+	assert(device);
+	assert(blurRenderPass);
+
+	for (uint32_t i = 0; i < SHADOW_CASCADE_MAX; ++i) {
+		{
+			VkImageView attachments[1] = { momentsBlurLayerViews[i] };
+			VkFramebufferCreateInfo frameBufferCI = vks::initializers::framebufferCreateInfo();
+			frameBufferCI.renderPass = blurRenderPass;
+			frameBufferCI.attachmentCount = 1;
+			frameBufferCI.pAttachments = attachments;
+			frameBufferCI.width = mapSize;
+			frameBufferCI.height = mapSize;
+			frameBufferCI.layers = 1;
+			VK_CHECK_RESULT(vkCreateFramebuffer(device, &frameBufferCI, nullptr, &blurXFramebuffers[i]));
+		}
+		{
+			VkImageView attachments[1] = { momentsLayerViews[i] };
+			VkFramebufferCreateInfo frameBufferCI = vks::initializers::framebufferCreateInfo();
+			frameBufferCI.renderPass = blurRenderPass;
+			frameBufferCI.attachmentCount = 1;
+			frameBufferCI.pAttachments = attachments;
+			frameBufferCI.width = mapSize;
+			frameBufferCI.height = mapSize;
+			frameBufferCI.layers = 1;
+			VK_CHECK_RESULT(vkCreateFramebuffer(device, &frameBufferCI, nullptr, &blurYFramebuffers[i]));
+		}
 	}
 	return true;
 }
@@ -289,6 +523,51 @@ bool ShadowPassResources::createCascadeCameraResources(
 			CAMERA_BINDING,
 			&cameraUniformBuffers[i].descriptor);
 		vkUpdateDescriptorSets(device, 1, &write, 0, nullptr);
+	}
+	return true;
+}
+
+bool ShadowPassResources::createBlurDescriptors(VkDevice device, VkDescriptorPool descriptorPoolIn)
+{
+	assert(device);
+	assert(descriptorPoolIn);
+	assert(blurSampler);
+
+	std::vector<VkDescriptorSetLayoutBinding> bindings = {
+		vks::initializers::descriptorSetLayoutBinding(
+			VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+			VK_SHADER_STAGE_FRAGMENT_BIT,
+			0)
+	};
+	VkDescriptorSetLayoutCreateInfo layoutCI = vks::initializers::descriptorSetLayoutCreateInfo(bindings.data(), static_cast<uint32_t>(bindings.size()));
+	VK_CHECK_RESULT(vkCreateDescriptorSetLayout(device, &layoutCI, nullptr, &blurDescriptorSetLayout));
+
+	for (uint32_t i = 0; i < SHADOW_CASCADE_MAX; ++i) {
+		VkDescriptorSetAllocateInfo allocInfo = vks::initializers::descriptorSetAllocateInfo(descriptorPoolIn, &blurDescriptorSetLayout, 1);
+		VK_CHECK_RESULT(vkAllocateDescriptorSets(device, &allocInfo, &blurXDescriptorSets[i]));
+		VK_CHECK_RESULT(vkAllocateDescriptorSets(device, &allocInfo, &blurYDescriptorSets[i]));
+
+		VkDescriptorImageInfo srcMoments{};
+		srcMoments.sampler = blurSampler;
+		srcMoments.imageView = momentsLayerViews[i];
+		srcMoments.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+		VkWriteDescriptorSet writeX = vks::initializers::writeDescriptorSet(
+			blurXDescriptorSets[i],
+			VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+			0,
+			&srcMoments);
+		vkUpdateDescriptorSets(device, 1, &writeX, 0, nullptr);
+
+		VkDescriptorImageInfo srcBlur{};
+		srcBlur.sampler = blurSampler;
+		srcBlur.imageView = momentsBlurLayerViews[i];
+		srcBlur.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+		VkWriteDescriptorSet writeY = vks::initializers::writeDescriptorSet(
+			blurYDescriptorSets[i],
+			VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+			0,
+			&srcBlur);
+		vkUpdateDescriptorSets(device, 1, &writeY, 0, nullptr);
 	}
 	return true;
 }
@@ -341,9 +620,14 @@ bool ShadowPassResources::createPipeline(
 	const std::vector<VkDynamicState> dynamicStateEnables = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR };
 	VkPipelineDynamicStateCreateInfo dynamicStateCI = vks::initializers::pipelineDynamicStateCreateInfo(
 		dynamicStateEnables.data(), static_cast<uint32_t>(dynamicStateEnables.size()), 0);
-	VkPipelineColorBlendStateCreateInfo colorBlendStateCI = vks::initializers::pipelineColorBlendStateCreateInfo(0, nullptr);
+	VkPipelineColorBlendAttachmentState colorBlendAttachment = vks::initializers::pipelineColorBlendAttachmentState(
+		0xf, VK_FALSE);
+	VkPipelineColorBlendStateCreateInfo colorBlendStateCI = vks::initializers::pipelineColorBlendStateCreateInfo(1, &colorBlendAttachment);
 
-	VkPipelineShaderStageCreateInfo shaderStage = shaderMgr->loadShaderStage("shadow_caster.vert", shaderMacros);
+	std::array<VkPipelineShaderStageCreateInfo, 2> shaderStages = {
+		shaderMgr->loadShaderStage("shadow_caster.vert", shaderMacros),
+		shaderMgr->loadShaderStage("shadow_caster.frag", shaderMacros)
+	};
 	std::vector<VkSpecializationMapEntry> constantEntries;
 	constantEntries.reserve(ConstantValue::kCount);
 	for (size_t constantId = 0; constantId < ConstantValue::kCount; ++constantId) {
@@ -353,7 +637,8 @@ bool ShadowPassResources::createPipeline(
 			sizeof(int)));
 	}
 	VkSpecializationInfo specInfo = vks::initializers::specializationInfo(constantEntries, constantValue.byteSize(), constantValue.data());
-	shaderStage.pSpecializationInfo = &specInfo;
+	shaderStages[0].pSpecializationInfo = &specInfo;
+	shaderStages[1].pSpecializationInfo = &specInfo;
 
 	VkGraphicsPipelineCreateInfo pipelineCI = vks::initializers::pipelineCreateInfo(pipelineLayout, renderPass, 0);
 	pipelineCI.pVertexInputState = &vertexInputStateCI;
@@ -364,9 +649,69 @@ bool ShadowPassResources::createPipeline(
 	pipelineCI.pViewportState = &viewportStateCI;
 	pipelineCI.pDepthStencilState = &depthStencilStateCI;
 	pipelineCI.pDynamicState = &dynamicStateCI;
-	pipelineCI.stageCount = 1;
-	pipelineCI.pStages = &shaderStage;
+	pipelineCI.stageCount = static_cast<uint32_t>(shaderStages.size());
+	pipelineCI.pStages = shaderStages.data();
 	VK_CHECK_RESULT(vkCreateGraphicsPipelines(device, pipelineCache, 1, &pipelineCI, nullptr, &pipeline));
+	return true;
+}
+
+bool ShadowPassResources::createBlurPipeline(
+	VkDevice device,
+	VkPipelineCache pipelineCache,
+	GLTFShaderManager* shaderMgr,
+	const ShaderMacros& shaderMacros)
+{
+	assert(device);
+	assert(blurRenderPass);
+	assert(blurDescriptorSetLayout);
+	assert(shaderMgr);
+
+	VkPipelineLayoutCreateInfo pipelineLayoutCI = vks::initializers::pipelineLayoutCreateInfo(&blurDescriptorSetLayout, 1);
+	VkPushConstantRange pushRange = vks::initializers::pushConstantRange(VK_SHADER_STAGE_FRAGMENT_BIT, sizeof(ShadowBlurPushConst), 0);
+	pipelineLayoutCI.pushConstantRangeCount = 1;
+	pipelineLayoutCI.pPushConstantRanges = &pushRange;
+	VK_CHECK_RESULT(vkCreatePipelineLayout(device, &pipelineLayoutCI, nullptr, &blurPipelineLayout));
+
+	VkPipelineVertexInputStateCreateInfo vertexInputStateCI = vks::initializers::pipelineVertexInputStateCreateInfo();
+	VkPipelineInputAssemblyStateCreateInfo inputAssemblyStateCI = vks::initializers::pipelineInputAssemblyStateCreateInfo(VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, 0, VK_FALSE);
+	VkPipelineRasterizationStateCreateInfo rasterizationStateCI = vks::initializers::pipelineRasterizationStateCreateInfo(
+		VK_POLYGON_MODE_FILL, VK_CULL_MODE_NONE, VK_FRONT_FACE_COUNTER_CLOCKWISE, 0);
+	VkPipelineDepthStencilStateCreateInfo depthStencilStateCI = vks::initializers::pipelineDepthStencilStateCreateInfo(
+		VK_FALSE, VK_FALSE, VK_COMPARE_OP_ALWAYS);
+	VkPipelineViewportStateCreateInfo viewportStateCI = vks::initializers::pipelineViewportStateCreateInfo(1, 1, 0);
+	VkPipelineMultisampleStateCreateInfo multisampleStateCI = vks::initializers::pipelineMultisampleStateCreateInfo(VK_SAMPLE_COUNT_1_BIT, 0);
+	const std::vector<VkDynamicState> dynamicStateEnables = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR };
+	VkPipelineDynamicStateCreateInfo dynamicStateCI = vks::initializers::pipelineDynamicStateCreateInfo(
+		dynamicStateEnables.data(), static_cast<uint32_t>(dynamicStateEnables.size()), 0);
+	VkPipelineColorBlendAttachmentState colorBlendAttachment = vks::initializers::pipelineColorBlendAttachmentState(0xf, VK_FALSE);
+	VkPipelineColorBlendStateCreateInfo colorBlendStateCI = vks::initializers::pipelineColorBlendStateCreateInfo(1, &colorBlendAttachment);
+
+	std::array<VkPipelineShaderStageCreateInfo, 2> shaderStages = {
+		shaderMgr->loadShaderStage("shadow_blur.vert", shaderMacros),
+		shaderMgr->loadShaderStage("shadow_blur.frag", shaderMacros)
+	};
+	VkSpecializationMapEntry axisSpecEntry = vks::initializers::specializationMapEntry(0, 0, sizeof(int));
+	int axisX = 0;
+	int axisY = 1;
+	VkSpecializationInfo specX = vks::initializers::specializationInfo(1, &axisSpecEntry, sizeof(int), &axisX);
+	VkSpecializationInfo specY = vks::initializers::specializationInfo(1, &axisSpecEntry, sizeof(int), &axisY);
+
+	VkGraphicsPipelineCreateInfo pipelineCI = vks::initializers::pipelineCreateInfo(blurPipelineLayout, blurRenderPass, 0);
+	pipelineCI.pVertexInputState = &vertexInputStateCI;
+	pipelineCI.pInputAssemblyState = &inputAssemblyStateCI;
+	pipelineCI.pRasterizationState = &rasterizationStateCI;
+	pipelineCI.pColorBlendState = &colorBlendStateCI;
+	pipelineCI.pMultisampleState = &multisampleStateCI;
+	pipelineCI.pViewportState = &viewportStateCI;
+	pipelineCI.pDepthStencilState = &depthStencilStateCI;
+	pipelineCI.pDynamicState = &dynamicStateCI;
+	pipelineCI.stageCount = static_cast<uint32_t>(shaderStages.size());
+	pipelineCI.pStages = shaderStages.data();
+
+	shaderStages[1].pSpecializationInfo = &specX;
+	VK_CHECK_RESULT(vkCreateGraphicsPipelines(device, pipelineCache, 1, &pipelineCI, nullptr, &blurXPipeline));
+	shaderStages[1].pSpecializationInfo = &specY;
+	VK_CHECK_RESULT(vkCreateGraphicsPipelines(device, pipelineCache, 1, &pipelineCI, nullptr, &blurYPipeline));
 	return true;
 }
 
@@ -377,19 +722,38 @@ void ShadowPassResources::applyDebugLabels(GLTFDebugLabelHelper* debugLabel) con
 	debugLabel->setRenderPass(renderPass, "ShadowPass.RenderPass");
 	debugLabel->setImage(depthImage, "ShadowPass.Depth.Image");
 	debugLabel->setImageView(depthArrayView, "ShadowPass.Depth.ArrayView");
+	debugLabel->setImage(momentsImage, "ShadowPass.Moments.Image");
+	debugLabel->setImageView(momentsArrayView, "ShadowPass.Moments.ArrayView");
+	debugLabel->setImage(momentsBlurImage, "ShadowPass.MomentsBlur.Image");
+	debugLabel->setImageView(momentsBlurArrayView, "ShadowPass.MomentsBlur.ArrayView");
 	debugLabel->setSampler(depthSampler, "ShadowPass.Depth.Sampler");
+	debugLabel->setSampler(blurSampler, "ShadowPass.Blur.Sampler");
 	for (uint32_t i = 0; i < SHADOW_CASCADE_MAX; ++i) {
 		debugLabel->setImageView(depthLayerViews[i], "ShadowPass.Depth.LayerView." + std::to_string(i));
+		debugLabel->setImageView(momentsLayerViews[i], "ShadowPass.Moments.LayerView." + std::to_string(i));
+		debugLabel->setImageView(momentsBlurLayerViews[i], "ShadowPass.MomentsBlur.LayerView." + std::to_string(i));
 		debugLabel->setFramebuffer(framebuffers[i], "ShadowPass.Framebuffer." + std::to_string(i));
+		debugLabel->setFramebuffer(blurXFramebuffers[i], "ShadowPass.BlurX.Framebuffer." + std::to_string(i));
+		debugLabel->setFramebuffer(blurYFramebuffers[i], "ShadowPass.BlurY.Framebuffer." + std::to_string(i));
 		debugLabel->setBuffer(cameraUniformBuffers[i].buffer, "ShadowPass.Camera.UBO." + std::to_string(i));
 	}
 	debugLabel->setPipelineLayout(pipelineLayout, "ShadowPass.PipelineLayout");
 	debugLabel->setPipeline(pipeline, "ShadowPass.Pipeline");
+	debugLabel->setRenderPass(blurRenderPass, "ShadowPass.Blur.RenderPass");
+	debugLabel->setPipelineLayout(blurPipelineLayout, "ShadowPass.Blur.PipelineLayout");
+	debugLabel->setPipeline(blurXPipeline, "ShadowPass.BlurX.Pipeline");
+	debugLabel->setPipeline(blurYPipeline, "ShadowPass.BlurY.Pipeline");
 }
 
 void ShadowPassResources::destroy(VkDevice device, VkDescriptorPool descriptorPoolIn)
 {
 	for (auto& ds : cameraDescriptorSets) {
+		vkSafeFreeDescriptorSets(device, descriptorPoolIn, 1, ds);
+	}
+	for (auto& ds : blurXDescriptorSets) {
+		vkSafeFreeDescriptorSets(device, descriptorPoolIn, 1, ds);
+	}
+	for (auto& ds : blurYDescriptorSets) {
 		vkSafeFreeDescriptorSets(device, descriptorPoolIn, 1, ds);
 	}
 	for (auto& cameraUbo : cameraUniformBuffers) {
@@ -398,7 +762,19 @@ void ShadowPassResources::destroy(VkDevice device, VkDescriptorPool descriptorPo
 	for (auto& fb : framebuffers) {
 		vkSafeDestroyFramebuffer(device, fb);
 	}
+	for (auto& fb : blurXFramebuffers) {
+		vkSafeDestroyFramebuffer(device, fb);
+	}
+	for (auto& fb : blurYFramebuffers) {
+		vkSafeDestroyFramebuffer(device, fb);
+	}
 
+	vkSafeDestroyPipeline(device, blurXPipeline);
+	vkSafeDestroyPipeline(device, blurYPipeline);
+	vkSafeDestroyPipelineLayout(device, blurPipelineLayout);
+	vkSafeDestroyRenderPass(device, blurRenderPass);
+	vkSafeDestroyDescriptorSetLayout(device, blurDescriptorSetLayout);
+	vkSafeDestroySampler(device, blurSampler);
 	vkSafeDestroyPipeline(device, pipeline);
 	vkSafeDestroyPipelineLayout(device, pipelineLayout);
 	vkSafeDestroyRenderPass(device, renderPass);
@@ -409,6 +785,18 @@ void ShadowPassResources::destroy(VkDevice device, VkDescriptorPool descriptorPo
 	vkSafeDestroyImageView(device, depthArrayView);
 	vkSafeDestroyImage(device, depthImage);
 	vkSafeFreeMemory(device, depthMemory);
+	for (auto& view : momentsLayerViews) {
+		vkSafeDestroyImageView(device, view);
+	}
+	vkSafeDestroyImageView(device, momentsArrayView);
+	vkSafeDestroyImage(device, momentsImage);
+	vkSafeFreeMemory(device, momentsMemory);
+	for (auto& view : momentsBlurLayerViews) {
+		vkSafeDestroyImageView(device, view);
+	}
+	vkSafeDestroyImageView(device, momentsBlurArrayView);
+	vkSafeDestroyImage(device, momentsBlurImage);
+	vkSafeFreeMemory(device, momentsBlurMemory);
 
 	descriptorPool = VK_NULL_HANDLE;
 	for (auto& v : zHysteresisValidByCascade) v = false;
@@ -426,14 +814,29 @@ bool VulkanGLTFSampleViewer::createShadowPassResources()
 	shadowPass_.cascadeCount = std::clamp(shadowPass_.cascadeCount, 1u, uint32_t(SHADOW_CASCADE_MAX));
 	SAFE_ASSERT(shadowPass_.createDepthImage(device, vulkanDevice, depthFormat));
 	SAFE_ASSERT(shadowPass_.createDepthImageViews(device, depthFormat));
+	SAFE_ASSERT(shadowPass_.createMomentsImage(device, vulkanDevice));
+	SAFE_ASSERT(shadowPass_.createMomentsImageViews(device));
+	SAFE_ASSERT(shadowPass_.createMomentsBlurImage(device, vulkanDevice));
+	SAFE_ASSERT(shadowPass_.createMomentsBlurImageViews(device));
 	SAFE_ASSERT(shadowPass_.createDepthSampler(device));
+	SAFE_ASSERT(shadowPass_.createBlurSampler(device));
 	SAFE_ASSERT(shadowPass_.createRenderPass(device, depthFormat));
+	SAFE_ASSERT(shadowPass_.createBlurRenderPass(device));
 	SAFE_ASSERT(shadowPass_.createFramebuffers(device));
+	SAFE_ASSERT(shadowPass_.createBlurFramebuffers(device));
+	SAFE_ASSERT(shadowPass_.createBlurDescriptors(device, descriptorPool));
 
-	lightMgr_->setShadowMap(
-		shadowPass_.depthArrayView,
-		shadowPass_.depthSampler,
-		VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
+	if (constantValue_.shadowMode() == SHADOW_MODE_VSM) {
+		lightMgr_->setShadowMap(
+			shadowPass_.momentsArrayView,
+			shadowPass_.depthSampler,
+			VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+	} else {
+		lightMgr_->setShadowMap(
+			shadowPass_.depthArrayView,
+			shadowPass_.depthSampler,
+			VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
+	}
 	{
 		std::vector<VkWriteDescriptorSet> writeDescriptorSet;
 		lightMgr_->uploadDescriptorSet2Gpu(writeDescriptorSet);
@@ -451,6 +854,7 @@ bool VulkanGLTFSampleViewer::createShadowPassResources()
 	};
 	SAFE_ASSERT(shadowPass_.createPipelineLayout(device, descriptorSetLayouts));
 	SAFE_ASSERT(shadowPass_.createPipeline(device, pipelineCache, shaderMgr_.get(), model_.get(), modelShaderMacros_, constantValue_));
+	SAFE_ASSERT(shadowPass_.createBlurPipeline(device, pipelineCache, shaderMgr_.get(), modelShaderMacros_));
 	shadowPass_.applyDebugLabels(debugLabel_.get());
 
 	updateShadowCamera();
@@ -623,6 +1027,79 @@ void VulkanGLTFSampleViewer::updateShadowCamera()
 	lightMgr_->uploadParams2Gpu();
 }
 
+void VulkanGLTFSampleViewer::recordVsmBlurPass(VkCommandBuffer cmd)
+{
+	if (constantValue_.shadowMode() != SHADOW_MODE_VSM) return;
+	if (!shadowPass_.blurRenderPass || !shadowPass_.blurPipelineLayout) return;
+	if (!shadowPass_.blurXPipeline || !shadowPass_.blurYPipeline) return;
+
+	const uint32_t cascadeCount = std::clamp(shadowPass_.cascadeCount, 1u, uint32_t(SHADOW_CASCADE_MAX));
+	const VkViewport viewport = vks::initializers::viewport(
+		static_cast<float>(shadowPass_.mapSize),
+		static_cast<float>(shadowPass_.mapSize),
+		0.0f, 1.0f);
+	const VkRect2D scissor = vks::initializers::rect2D(shadowPass_.mapSize, shadowPass_.mapSize, 0, 0);
+
+	ShadowBlurPushConst blurPush{};
+	blurPush.texelSize = glm::vec2(1.0f / float(shadowPass_.mapSize), 1.0f / float(shadowPass_.mapSize));
+	blurPush.misc.x = 2;
+	blurPush.misc.y = 0;
+
+	for (uint32_t cascadeIndex = 0; cascadeIndex < cascadeCount; ++cascadeIndex) {
+		if (!shadowPass_.blurXFramebuffers[cascadeIndex] || !shadowPass_.blurYFramebuffers[cascadeIndex]) continue;
+		if (!shadowPass_.blurXDescriptorSets[cascadeIndex] || !shadowPass_.blurYDescriptorSets[cascadeIndex]) continue;
+
+		VkRenderPassBeginInfo blurBeginInfo = vks::initializers::renderPassBeginInfo();
+		blurBeginInfo.renderPass = shadowPass_.blurRenderPass;
+		blurBeginInfo.renderArea.offset = { 0, 0 };
+		blurBeginInfo.renderArea.extent = { shadowPass_.mapSize, shadowPass_.mapSize };
+		blurBeginInfo.clearValueCount = 0;
+		blurBeginInfo.pClearValues = nullptr;
+
+		if (debugLabel_) debugLabel_->beginCmdLabel(cmd, "ShadowBlurX.Cascade." + std::to_string(cascadeIndex));
+		blurBeginInfo.framebuffer = shadowPass_.blurXFramebuffers[cascadeIndex];
+		vkCmdBeginRenderPass(cmd, &blurBeginInfo, VK_SUBPASS_CONTENTS_INLINE);
+		{
+			vkCmdSetViewport(cmd, 0, 1, &viewport);
+			vkCmdSetScissor(cmd, 0, 1, &scissor);
+			vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, shadowPass_.blurXPipeline);
+			vkCmdBindDescriptorSets(
+				cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+				shadowPass_.blurPipelineLayout,
+				0, 1, &shadowPass_.blurXDescriptorSets[cascadeIndex],
+				0, nullptr);
+			vkCmdPushConstants(
+				cmd, shadowPass_.blurPipelineLayout,
+				VK_SHADER_STAGE_FRAGMENT_BIT,
+				0, sizeof(ShadowBlurPushConst), &blurPush);
+			vkCmdDraw(cmd, 3, 1, 0, 0);
+		}
+		vkCmdEndRenderPass(cmd);
+		if (debugLabel_) debugLabel_->endCmdLabel(cmd);
+
+		if (debugLabel_) debugLabel_->beginCmdLabel(cmd, "ShadowBlurY.Cascade." + std::to_string(cascadeIndex));
+		blurBeginInfo.framebuffer = shadowPass_.blurYFramebuffers[cascadeIndex];
+		vkCmdBeginRenderPass(cmd, &blurBeginInfo, VK_SUBPASS_CONTENTS_INLINE);
+		{
+			vkCmdSetViewport(cmd, 0, 1, &viewport);
+			vkCmdSetScissor(cmd, 0, 1, &scissor);
+			vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, shadowPass_.blurYPipeline);
+			vkCmdBindDescriptorSets(
+				cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+				shadowPass_.blurPipelineLayout,
+				0, 1, &shadowPass_.blurYDescriptorSets[cascadeIndex],
+				0, nullptr);
+			vkCmdPushConstants(
+				cmd, shadowPass_.blurPipelineLayout,
+				VK_SHADER_STAGE_FRAGMENT_BIT,
+				0, sizeof(ShadowBlurPushConst), &blurPush);
+			vkCmdDraw(cmd, 3, 1, 0, 0);
+		}
+		vkCmdEndRenderPass(cmd);
+		if (debugLabel_) debugLabel_->endCmdLabel(cmd);
+	}
+}
+
 void VulkanGLTFSampleViewer::recordShadowCasterPass(VkCommandBuffer cmd, std::vector<SceneDrawBatch>& sceneBatches)
 {
 	if (!shadowPass_.pipeline || !shadowPass_.pipelineLayout || !shadowPass_.renderPass) return;
@@ -640,15 +1117,16 @@ void VulkanGLTFSampleViewer::recordShadowCasterPass(VkCommandBuffer cmd, std::ve
 		if (!shadowPass_.framebuffers[cascadeIndex]) continue;
 		if (!shadowPass_.cameraDescriptorSets[cascadeIndex]) continue;
 
-		VkClearValue clearValue{};
-		clearValue.depthStencil = { 1.0f, 0 };
+		std::array<VkClearValue, 2> clearValues{};
+		clearValues[0].color = { { 1.0f, 1.0f, 0.0f, 0.0f } };
+		clearValues[1].depthStencil = { 1.0f, 0 };
 
 		VkRenderPassBeginInfo renderPassBeginInfo = vks::initializers::renderPassBeginInfo();
 		renderPassBeginInfo.renderPass = shadowPass_.renderPass;
 		renderPassBeginInfo.renderArea.offset = { 0, 0 };
 		renderPassBeginInfo.renderArea.extent = { shadowPass_.mapSize, shadowPass_.mapSize };
-		renderPassBeginInfo.clearValueCount = 1;
-		renderPassBeginInfo.pClearValues = &clearValue;
+		renderPassBeginInfo.clearValueCount = static_cast<uint32_t>(clearValues.size());
+		renderPassBeginInfo.pClearValues = clearValues.data();
 		renderPassBeginInfo.framebuffer = shadowPass_.framebuffers[cascadeIndex];
 
 		if (debugLabel_) debugLabel_->beginCmdLabel(cmd, "ShadowPass.Cascade." + std::to_string(cascadeIndex));
@@ -677,4 +1155,6 @@ void VulkanGLTFSampleViewer::recordShadowCasterPass(VkCommandBuffer cmd, std::ve
 		vkCmdEndRenderPass(cmd);
 		if (debugLabel_) debugLabel_->endCmdLabel(cmd);
 	}
+
+	recordVsmBlurPass(cmd);
 }

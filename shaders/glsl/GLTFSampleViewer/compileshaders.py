@@ -63,6 +63,9 @@ def main() -> int:
         (script_dir / "gltf.vert", []),
         (script_dir / "gltf2.frag", []),
         (script_dir / "shadow_caster.vert", []),
+        (script_dir / "shadow_caster.frag", []),
+        (script_dir / "shadow_blur.vert", []),
+        (script_dir / "shadow_blur.frag", []),
         (script_dir / "sky.vert", []),
         (script_dir / "sky.frag", []),
     ]

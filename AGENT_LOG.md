@@ -1013,3 +1013,37 @@ region æ ‡é¢˜å±äºç¼–è¾‘å™¨å¯¼èˆªè¾…åŠ©ä¿¡æ¯ï¼Œä¸åº”å¼•å…¥æ½œåœ¨ç¼–ç /æ˜¾ç¤º
 
 ### Notes
 - å·²æ‰§è¡Œ `cmake --build build --target GLTFSampleViewer --config Debug`ï¼Œæ„å»ºé€šè¿‡ã€‚
+## 2026-02-11
+
+### Task
+ä¸º GLTFSampleViewer æ¥å…¥å¯ç”¨çš„ VSM é˜´å½±è·¯å¾„ï¼ˆæ›¿æ¢åŸå ä½å®ç°ï¼‰ã€‚
+
+### Changes
+- é˜´å½±èµ„æºä»â€œä»…æ·±åº¦â€æ‰©å±•ä¸ºâ€œDepth + Momentsâ€åŒé™„ä»¶ï¼šæ–°å¢ moments æ•°ç»„å›¾åƒ/è§†å›¾å¹¶æ”¹é€  shadow render passã€framebufferã€pipelineï¼ˆæ–°å¢ `shadow_caster.frag` è¾“å‡º momentsï¼‰ã€‚
+- `LightUniforms` ä¸ GLSL åŒæ­¥æ–°å¢ VSM å‚æ•°ï¼š`u_ShadowVsmMinVariance`ã€`u_ShadowVsmLightBleedReduction`ï¼Œå¹¶åœ¨ UI æš´éœ²è°ƒå‚å…¥å£ã€‚
+- `shadow.glsl` å®ç°çœŸå® VSM é‡‡æ ·ï¼ˆChebyshev ä¸Šç•Œ + light bleeding reductionï¼‰ï¼Œç§»é™¤ placeholderã€‚
+- æ ¹æ® `shadowMode` ç»‘å®šé˜´å½±è´´å›¾ï¼šPCF ç»‘å®š depth arrayï¼ŒVSM ç»‘å®š moments arrayã€‚
+- æ›´æ–° `compileshaders.py`ï¼Œçº³å…¥ `shadow_caster.frag` ç¼–è¯‘ï¼Œå¹¶é‡æ–°ç”Ÿæˆ SPVã€‚
+
+### Rationale
+VSM éœ€è¦ moments çº¹ç†è€Œä¸æ˜¯æ·±åº¦æ¯”è¾ƒçº¹ç†ï¼Œå› æ­¤å¿…é¡»åœ¨é˜´å½± pass äº§å‡º moments å¹¶åœ¨å…‰ç…§ pass é‡‡æ ·åŒä¸€èµ„æºã€‚æŠŠå‚æ•°æ”¾å…¥ `LightUniforms` å¯åœ¨ä¸æ”¹ shader ç»“æ„çš„å‰æä¸‹åšè´¨é‡ä¸æ¼å…‰æƒè¡¡è°ƒä¼˜ã€‚
+
+### Notes
+- å·²æ‰§è¡Œ `cmake --build build --target GLTFSampleViewer --config Debug`ï¼Œæ„å»ºé€šè¿‡ã€‚
+- å·²æ‰§è¡Œ `python shaders/glsl/GLTFSampleViewer/compileshaders.py`ï¼Œç¼–è¯‘é€šè¿‡ã€‚
+
+## 2026-02-11
+
+### Task
+Îª VSM ÒõÓ°½ÓÈëË«Í¨µÀÄ£ºı£¨BlurX + BlurY£©
+
+### Changes
+- ÔÚ `ShadowPassResources` ĞÂÔö VSM Ä£ºı×ÊÔ´£ºÖĞ¼ä moments Í¼Ïñ¡¢blur render pass¡¢blur framebuffers¡¢blur descriptor sets¡¢blur pipelines¡£
+- ĞÂÔö `recordVsmBlurPass()`£¬ÔÚ `recordShadowCasterPass()` ºóÖ´ĞĞÃ¿¼¶ÁªµÄ BlurX Óë BlurY¡£
+- ĞÂÔö `shadow_blur.vert`¡¢`shadow_blur.frag` ²¢½ÓÈë `compileshaders.py`£¬Éú³É¶ÔÓ¦ SPV¡£
+
+### Rationale
+VSM ½öÒÀÀµÔ­Ê¼ moments »áµ¼ÖÂÒõÓ°±ßÔµÔëÉù´óÇÒÎÈ¶¨ĞÔ²î¡£Ë«Í¨µÀ·ÖÀëÄ£ºıÔÚ³É±¾¿É¿ØµÄÇ°ÌáÏÂÏÔÖø¸ÄÉÆÒõÓ°ÖÊÁ¿£¬²¢±£³ÖÏÖÓĞ PCF/VSM ¼Ü¹¹²»±ä¡£
+
+### Notes
+- µ±Ç° blur °ë¾¶¹Ì¶¨Îª 2£¬ºóĞø¿ÉÔÙ±©Â¶µ½ UI µ÷²Î¡£

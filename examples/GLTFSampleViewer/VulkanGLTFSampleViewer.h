@@ -64,6 +64,7 @@ struct ShadowPassResources
 	uint32_t cascadeCount = SHADOW_CASCADE_MAX;
 	float splitLambda = 0.6f;
 	float maxDistance = 100.0f;
+	VkFormat momentsFormat = VK_FORMAT_R32G32_SFLOAT;
 	std::array<CameraUniforms, SHADOW_CASCADE_MAX> cascadeCameraParams{};
 	VkRenderPass renderPass = VK_NULL_HANDLE;
 	VkSampler depthSampler = VK_NULL_HANDLE;
@@ -71,7 +72,25 @@ struct ShadowPassResources
 	VkDeviceMemory depthMemory = VK_NULL_HANDLE;
 	VkImageView depthArrayView = VK_NULL_HANDLE;
 	std::array<VkImageView, SHADOW_CASCADE_MAX> depthLayerViews{};
+	VkImage momentsImage = VK_NULL_HANDLE;
+	VkDeviceMemory momentsMemory = VK_NULL_HANDLE;
+	VkImageView momentsArrayView = VK_NULL_HANDLE;
+	std::array<VkImageView, SHADOW_CASCADE_MAX> momentsLayerViews{};
+	VkImage momentsBlurImage = VK_NULL_HANDLE;
+	VkDeviceMemory momentsBlurMemory = VK_NULL_HANDLE;
+	VkImageView momentsBlurArrayView = VK_NULL_HANDLE;
+	std::array<VkImageView, SHADOW_CASCADE_MAX> momentsBlurLayerViews{};
 	std::array<VkFramebuffer, SHADOW_CASCADE_MAX> framebuffers{};
+	VkRenderPass blurRenderPass = VK_NULL_HANDLE;
+	std::array<VkFramebuffer, SHADOW_CASCADE_MAX> blurXFramebuffers{};
+	std::array<VkFramebuffer, SHADOW_CASCADE_MAX> blurYFramebuffers{};
+	VkSampler blurSampler = VK_NULL_HANDLE;
+	VkDescriptorSetLayout blurDescriptorSetLayout = VK_NULL_HANDLE;
+	std::array<VkDescriptorSet, SHADOW_CASCADE_MAX> blurXDescriptorSets{};
+	std::array<VkDescriptorSet, SHADOW_CASCADE_MAX> blurYDescriptorSets{};
+	VkPipelineLayout blurPipelineLayout = VK_NULL_HANDLE;
+	VkPipeline blurXPipeline = VK_NULL_HANDLE;
+	VkPipeline blurYPipeline = VK_NULL_HANDLE;
 	std::array<vks::Buffer, SHADOW_CASCADE_MAX> cameraUniformBuffers{};
 	VkDescriptorPool descriptorPool = VK_NULL_HANDLE;
 	std::array<VkDescriptorSet, SHADOW_CASCADE_MAX> cameraDescriptorSets{};
@@ -83,14 +102,22 @@ struct ShadowPassResources
 
 	bool createDepthImage(VkDevice device, vks::VulkanDevice* vulkanDevice, VkFormat depthFormat);
 	bool createDepthImageViews(VkDevice device, VkFormat depthFormat);
+	bool createMomentsImage(VkDevice device, vks::VulkanDevice* vulkanDevice);
+	bool createMomentsImageViews(VkDevice device);
+	bool createMomentsBlurImage(VkDevice device, vks::VulkanDevice* vulkanDevice);
+	bool createMomentsBlurImageViews(VkDevice device);
 	bool createDepthSampler(VkDevice device);
+	bool createBlurSampler(VkDevice device);
 	bool createRenderPass(VkDevice device, VkFormat depthFormat);
+	bool createBlurRenderPass(VkDevice device);
 	bool createFramebuffers(VkDevice device);
+	bool createBlurFramebuffers(VkDevice device);
 	bool createCascadeCameraResources(
 		VkDevice device,
 		vks::VulkanDevice* vulkanDevice,
 		VkDescriptorPool descriptorPoolIn,
 		VkDescriptorSetLayout cameraDescriptorSetLayout);
+	bool createBlurDescriptors(VkDevice device, VkDescriptorPool descriptorPoolIn);
 	bool createPipelineLayout(VkDevice device, const std::array<VkDescriptorSetLayout, SET_COUNT>& descriptorSetLayouts);
 	bool createPipeline(
 		VkDevice device,
@@ -99,6 +126,11 @@ struct ShadowPassResources
 		AnimatedModel* model,
 		const ShaderMacros& shaderMacros,
 		const ConstantValue& constantValue);
+	bool createBlurPipeline(
+		VkDevice device,
+		VkPipelineCache pipelineCache,
+		GLTFShaderManager* shaderMgr,
+		const ShaderMacros& shaderMacros);
 	void applyDebugLabels(GLTFDebugLabelHelper* debugLabel) const;
 	void destroy(VkDevice device, VkDescriptorPool descriptorPool);
 };
@@ -192,6 +224,7 @@ public:
 #pragma region render
 	void updateScene();
 	void recordShadowCasterPass(VkCommandBuffer cmd, std::vector<SceneDrawBatch>& sceneBatches);
+	void recordVsmBlurPass(VkCommandBuffer cmd);
 	void recordScenePasses(VkCommandBuffer cmd, int currentBuffer);
 	void drawScene(int currentBuffer);
 	void myRrenderFrame();
