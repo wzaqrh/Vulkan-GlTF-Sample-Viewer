@@ -6,6 +6,25 @@
 #include "RenderGraph/RunnableGraph.hpp"
 #include "RenderGraph/RunnablePass.hpp"
 
+namespace
+{
+std::vector<VkClearValue> buildMainPassClearValues(bool isMSAAEnabled, VkClearColorValue clearColor)
+{
+	std::vector<VkClearValue> clearValues;
+	if (isMSAAEnabled) {
+		clearValues.resize(3);
+		clearValues[0].color = clearColor;
+		clearValues[1].color = clearColor;
+		clearValues[2].depthStencil = { 1.0f, 0 };
+	} else {
+		clearValues.resize(2);
+		clearValues[0].color = clearColor;
+		clearValues[1].depthStencil = { 1.0f, 0 };
+	}
+	return clearValues;
+}
+}
+
 void VulkanGLTFSampleViewer::buildSceneDrawBatches(std::vector<SceneDrawBatch>& sceneBatches) const
 {
 	sceneBatches.clear();
@@ -185,23 +204,6 @@ void VulkanGLTFSampleViewer::drawScene(int currentBuffer)
 	recordScenePasses(drawCmdBuffers[currentBuffer], currentBuffer);
 	VK_CHECK_RESULT(vkEndCommandBuffer(drawCmdBuffers[currentBuffer]));
 }
-void VulkanGLTFSampleViewer::buildCommandBuffers()
-{
-	for (int i = 0; i < drawCmdBuffers.size(); ++i) {
-		drawScene(i);
-	}
-}
-
-void VulkanGLTFSampleViewer::prepare()
-{
-	initSettings();
-	VulkanExampleBase::prepare();
-	if (!initScene()) return;
-	preparePipelines();
-	buildCommandBuffers();
-	prepared = true;
-}
-#pragma endregion
 
 #pragma region render
 void VulkanGLTFSampleViewer::updateScene()
@@ -254,6 +256,169 @@ void VulkanGLTFSampleViewer::render()
 #pragma endregion
 
 #pragma region renderGraph
+void VulkanGLTFSampleViewer::recordRenderGraphShadowPass(VkCommandBuffer cmd)
+{
+	std::vector<SceneDrawBatch> sceneBatches;
+	buildSceneDrawBatches(sceneBatches);
+	recordShadowCasterPass(cmd, sceneBatches);
+}
+
+void VulkanGLTFSampleViewer::recordRenderGraphOpaquePass(VkCommandBuffer cmd)
+{
+	if (!hasTransmission_ || !opaqueFramebuffer_) return;
+
+	defaultClearColor = { { 0.886f, 0.886f, 0.886f, 1.0f } };
+	auto clearValues = buildMainPassClearValues(isMSAAEnabled(), defaultClearColor);
+
+	std::vector<SceneDrawBatch> sceneBatches;
+	buildSceneDrawBatches(sceneBatches);
+	for (auto& batch : sceneBatches) {
+		batch.drawables.sortTransparentQueueByDepth();
+		batch.drawables.sortTransmissionQueueByDepth();
+	}
+	DrawableQueueGroup skyDQG;
+	skyBox_->getDrawableQueueGroup(skyDQG, *userCamera_);
+
+	VkViewport viewport = vks::initializers::viewport((float)width, (float)height, 0.0f, 1.0f);
+	vkCmdSetViewport(cmd, 0, 1, &viewport);
+	const VkRect2D scissor = vks::initializers::rect2D(width, height, 0, 0);
+	vkCmdSetScissor(cmd, 0, 1, &scissor);
+
+	std::array<VkDescriptorSet, 3> descriptorSets = {
+		enviroment_->descriptorSet,
+		userCamera_->descriptorSet,
+		lightMgr_->descriptorSet
+	};
+	auto func_bindVboIbo = [&](AnimatedModel& mdl) {
+		VkDeviceSize offsets[1] = { 0 };
+		vkCmdBindVertexBuffers(cmd, 0, 1, &mdl.vertices.buffer, offsets);
+		vkCmdBindIndexBuffer(cmd, mdl.indices.buffer, 0, VK_INDEX_TYPE_UINT32);
+	};
+	const auto linearConstant = constantValue_.withToneMap(TONEMAP_LINEAR);
+	const auto* mdl_linear_pipe = pipelineMgr_->findModelPipeline(linearConstant, modelShaderMacros_);
+	const auto* sky_linear_pipe = pipelineMgr_->findSkyboxPipeline(linearConstant, skyboxShaderMacros_);
+	if (!mdl_linear_pipe || !sky_linear_pipe) return;
+
+	auto func_bindPipeline = [&](const GLTFPipelineSet& mpipe) {
+		vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, wireframe_ ? mpipe.wireframe : mpipe.solid);
+		vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, mpipe.layout, ENVIROMENT_SET, descriptorSets.size(), descriptorSets.data(), 0, nullptr);
+	};
+	auto func_draw = [&](Drawable& drawable, const GLTFPipelineSet& mpipe) {
+		drawable.draw(cmd, mpipe.layout);
+	};
+	auto func_drawModelQueues = [&](const GLTFPipelineSet& mpipe) {
+		func_bindPipeline(mpipe);
+		for (auto& batch : sceneBatches) {
+			if (!batch.model) continue;
+			func_bindVboIbo(*batch.model);
+			for (auto& drawable : batch.drawables.opaqueQueue_) func_draw(drawable, mpipe);
+			for (auto& drawable : batch.drawables.transparentQueue_) func_draw(drawable, mpipe);
+		}
+	};
+
+	VkRenderPassBeginInfo renderPassBeginInfo = vks::initializers::renderPassBeginInfo();
+	renderPassBeginInfo.renderPass = opaqueFramebuffer_->renderPass;
+	renderPassBeginInfo.renderArea.offset = { 0, 0 };
+	renderPassBeginInfo.renderArea.extent = { opaqueFramebuffer_->width, opaqueFramebuffer_->height };
+	renderPassBeginInfo.clearValueCount = static_cast<uint32_t>(clearValues.size());
+	renderPassBeginInfo.pClearValues = clearValues.data();
+	renderPassBeginInfo.framebuffer = opaqueFramebuffer_->framebuffer;
+
+	if (debugLabel_) debugLabel_->beginCmdLabel(cmd, "RGOpaquePass");
+	vkCmdBeginRenderPass(cmd, &renderPassBeginInfo, VK_SUBPASS_CONTENTS_INLINE);
+	{
+		if (showEnviromentMap_) {
+			func_bindPipeline(*sky_linear_pipe);
+			func_bindVboIbo(*skyBox_);
+			for (auto& drawable : skyDQG.opaqueQueue_) func_draw(drawable, *sky_linear_pipe);
+		}
+		func_drawModelQueues(*mdl_linear_pipe);
+	}
+	vkCmdEndRenderPass(cmd);
+	if (debugLabel_) debugLabel_->endCmdLabel(cmd);
+
+	vks::tools::insertImageMemoryBarrier(
+		cmd,
+		opaqueFramebuffer_->attachments[isMSAAEnabled() ? 1 : 0].image,
+		VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+		VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+		VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+		VkImageSubresourceRange{ VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 }
+	);
+}
+
+void VulkanGLTFSampleViewer::recordRenderGraphMainPass(VkCommandBuffer cmd, int currentBufferIn)
+{
+	defaultClearColor = { { 0.886f, 0.886f, 0.886f, 1.0f } };
+	auto clearValues = buildMainPassClearValues(isMSAAEnabled(), defaultClearColor);
+
+	std::vector<SceneDrawBatch> sceneBatches;
+	buildSceneDrawBatches(sceneBatches);
+	for (auto& batch : sceneBatches) {
+		batch.drawables.sortTransparentQueueByDepth();
+		batch.drawables.sortTransmissionQueueByDepth();
+	}
+	DrawableQueueGroup skyDQG;
+	skyBox_->getDrawableQueueGroup(skyDQG, *userCamera_);
+
+	const VkViewport viewport = vks::initializers::viewport((float)width, (float)height, 0.0f, 1.0f);
+	vkCmdSetViewport(cmd, 0, 1, &viewport);
+	const VkRect2D scissor = vks::initializers::rect2D(width, height, 0, 0);
+	vkCmdSetScissor(cmd, 0, 1, &scissor);
+
+	std::array<VkDescriptorSet, 3> descriptorSets = {
+		enviroment_->descriptorSet,
+		userCamera_->descriptorSet,
+		lightMgr_->descriptorSet
+	};
+	auto func_bindVboIbo = [&](AnimatedModel& mdl) {
+		VkDeviceSize offsets[1] = { 0 };
+		vkCmdBindVertexBuffers(cmd, 0, 1, &mdl.vertices.buffer, offsets);
+		vkCmdBindIndexBuffer(cmd, mdl.indices.buffer, 0, VK_INDEX_TYPE_UINT32);
+	};
+	const auto* mdl_pipe = pipelineMgr_->findModelPipeline(constantValue_, modelShaderMacros_);
+	const auto* sky_pipe = pipelineMgr_->findSkyboxPipeline(constantValue_, skyboxShaderMacros_);
+	if (!mdl_pipe || !sky_pipe) return;
+
+	auto func_bindPipeline = [&](const GLTFPipelineSet& mpipe) {
+		vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, wireframe_ ? mpipe.wireframe : mpipe.solid);
+		vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, mpipe.layout, ENVIROMENT_SET, descriptorSets.size(), descriptorSets.data(), 0, nullptr);
+	};
+	auto func_draw = [&](Drawable& drawable, const GLTFPipelineSet& mpipe) {
+		drawable.draw(cmd, mpipe.layout);
+	};
+
+	VkRenderPassBeginInfo renderPassBeginInfo = vks::initializers::renderPassBeginInfo();
+	renderPassBeginInfo.renderPass = renderPass;
+	renderPassBeginInfo.renderArea.offset = { 0, 0 };
+	renderPassBeginInfo.renderArea.extent = { width, height };
+	renderPassBeginInfo.clearValueCount = static_cast<uint32_t>(clearValues.size());
+	renderPassBeginInfo.pClearValues = clearValues.data();
+	renderPassBeginInfo.framebuffer = frameBuffers[currentBufferIn];
+
+	if (debugLabel_) debugLabel_->beginCmdLabel(cmd, "RGMainPass");
+	vkCmdBeginRenderPass(cmd, &renderPassBeginInfo, VK_SUBPASS_CONTENTS_INLINE);
+	{
+		if (showEnviromentMap_) {
+			func_bindPipeline(*sky_pipe);
+			func_bindVboIbo(*skyBox_);
+			for (auto& drawable : skyDQG.opaqueQueue_) func_draw(drawable, *sky_pipe);
+		}
+
+		func_bindPipeline(*mdl_pipe);
+		for (auto& batch : sceneBatches) {
+			if (!batch.model) continue;
+			func_bindVboIbo(*batch.model);
+			for (auto& drawable : batch.drawables.opaqueQueue_) func_draw(drawable, *mdl_pipe);
+			for (auto& drawable : batch.drawables.transmissionQueue_) func_draw(drawable, *mdl_pipe);
+			for (auto& drawable : batch.drawables.transparentQueue_) func_draw(drawable, *mdl_pipe);
+		}
+		drawUI(cmd);
+	}
+	vkCmdEndRenderPass(cmd);
+	if (debugLabel_) debugLabel_->endCmdLabel(cmd);
+}
+
 void VulkanGLTFSampleViewer::initRenderGraph()
 {
 	if (rgGraph_) return;
@@ -269,8 +434,48 @@ void VulkanGLTFSampleViewer::initRenderGraph()
 	);
 	rgGraph_ = std::make_unique<crg::FrameGraph>(*rgResources_, "GLTFSampleViewer");
 
-	// GraphBuilder end-points come from pass attachments, not FrameGraph::addOutput.
-	// Add one explicit output attachment so MainRenderPass is always part of the graph.
+	// 过渡期：先将 Shadow/Opaque/Main 三段拆成独立 RG pass，
+	// 非 RG 路径的 recordScenePasses 保持不变，逐步迁移。
+	// --- RG Image/Views
+	auto rgShadowTokenImage = rgGraph_->createImage(crg::ImageData{
+		"RGShadowToken",
+		crg::ImageCreateFlags::eNone,
+		crg::ImageType::e2D,
+		crg::PixelFormat::eR8_UNORM,
+		{ 1u, 1u, 1u },
+		crg::ImageUsageFlags::eTransferSrc | crg::ImageUsageFlags::eTransferDst | crg::ImageUsageFlags::eColorAttachment,
+		1u, 1u, crg::SampleCount::e1,
+		crg::ImageTiling::eOptimal,
+		crg::MemoryPropertyFlags::eDeviceLocal
+	});
+	auto rgShadowTokenView = rgGraph_->createView(crg::ImageViewData{
+		"RGShadowTokenView",
+		rgShadowTokenImage,
+		crg::ImageViewCreateFlags::eNone,
+		crg::ImageViewType::e2D,
+		crg::PixelFormat::eR8_UNORM,
+		{ crg::ImageAspectFlags::eColor, 0u, 1u, 0u, 1u }
+	});
+	auto rgOpaqueTokenImage = rgGraph_->createImage(crg::ImageData{
+		"RGOpaqueToken",
+		crg::ImageCreateFlags::eNone,
+		crg::ImageType::e2D,
+		crg::PixelFormat::eR8_UNORM,
+		{ 1u, 1u, 1u },
+		crg::ImageUsageFlags::eTransferSrc | crg::ImageUsageFlags::eTransferDst | crg::ImageUsageFlags::eColorAttachment,
+		1u, 1u, crg::SampleCount::e1,
+		crg::ImageTiling::eOptimal,
+		crg::MemoryPropertyFlags::eDeviceLocal
+	});
+	auto rgOpaqueTokenView = rgGraph_->createView(crg::ImageViewData{
+		"RGOpaqueTokenView",
+		rgOpaqueTokenImage,
+		crg::ImageViewCreateFlags::eNone,
+		crg::ImageViewType::e2D,
+		crg::PixelFormat::eR8_UNORM,
+		{ crg::ImageAspectFlags::eColor, 0u, 1u, 0u, 1u }
+	});
+
 	auto rgOutputImage = rgGraph_->createImage(crg::ImageData{
 		"RGGraphOutput",
 		crg::ImageCreateFlags::eNone,
@@ -293,7 +498,8 @@ void VulkanGLTFSampleViewer::initRenderGraph()
 		{ crg::ImageAspectFlags::eColor, 0u, 1u, 0u, 1u }
 	});
 
-	auto& pass = rgGraph_->createPass("MainRenderPass", [this](crg::FramePass const& pass, crg::GraphContext& context, crg::RunnableGraph& graph)
+	// --- RG Pass
+	auto& shadowPass = rgGraph_->createPass("ShadowPass", [this](crg::FramePass const& pass, crg::GraphContext& context, crg::RunnableGraph& graph)
 	{
 		auto pipeCallbacks = []()->crg::PipelineState { 
 			return crg::getPipelineState(crg::PipelineStageFlags::eColorAttachmentOutput); 
@@ -304,14 +510,56 @@ void VulkanGLTFSampleViewer::initRenderGraph()
 			crg::RunnablePass::GetPipelineStateCallback(pipeCallbacks),
 			[this](crg::RecordContext& rec, VkCommandBuffer cmd, uint32_t)
 			{
-				recordRenderGraphScene(rec, cmd);
+				(void)rec;
+				recordRenderGraphShadowPass(cmd);
 			}
 		};
 		return std::make_unique<crg::RunnablePass>(pass, context, graph, callbacks);
 	});
-	pass.addOutputColourTarget(rgOutputView);
-	(void)pass;
+	auto* shadowDone = shadowPass.addOutputTransferImage(rgShadowTokenView);
 
+	auto& opaquePass = rgGraph_->createPass("OpaquePass", [this](crg::FramePass const& pass, crg::GraphContext& context, crg::RunnableGraph& graph)
+	{
+		auto pipeCallbacks = []()->crg::PipelineState {
+			return crg::getPipelineState(crg::PipelineStageFlags::eColorAttachmentOutput);
+		};
+
+		crg::RunnablePass::Callbacks callbacks{
+			[](uint32_t) {},
+			crg::RunnablePass::GetPipelineStateCallback(pipeCallbacks),
+			[this](crg::RecordContext& rec, VkCommandBuffer cmd, uint32_t)
+			{
+				(void)rec;
+				recordRenderGraphOpaquePass(cmd);
+			}
+		};
+		return std::make_unique<crg::RunnablePass>(pass, context, graph, callbacks);
+	});
+	opaquePass.addInputTransfer(*shadowDone);
+	auto* opaqueDone = opaquePass.addOutputTransferImage(rgOpaqueTokenView);
+
+	auto& mainPass = rgGraph_->createPass("MainRenderPass", [this](crg::FramePass const& pass, crg::GraphContext& context, crg::RunnableGraph& graph)
+	{
+		auto pipeCallbacks = []()->crg::PipelineState {
+			return crg::getPipelineState(crg::PipelineStageFlags::eColorAttachmentOutput);
+		};
+
+		crg::RunnablePass::Callbacks callbacks{
+			[](uint32_t) {},
+			crg::RunnablePass::GetPipelineStateCallback(pipeCallbacks),
+			[this](crg::RecordContext& rec, VkCommandBuffer cmd, uint32_t)
+			{
+				(void)rec;
+				recordRenderGraphMainPass(cmd, currentBuffer);
+			}
+		};
+		return std::make_unique<crg::RunnablePass>(pass, context, graph, callbacks);
+	});
+	mainPass.addInputTransfer(*opaqueDone);
+	mainPass.addOutputColourTarget(rgOutputView);
+	(void)mainPass;
+
+	// --- Compile RG
 	rgRunnable_ = rgGraph_->compile(*rgContext_);
 	if (rgRunnable_) rgRunnable_->record();
 }
@@ -350,5 +598,6 @@ void VulkanGLTFSampleViewer::recordRenderGraphScene(crg::RecordContext& context,
 	(void)context;
 	recordScenePasses(cmd, currentBuffer);
 }
+
 #pragma endregion
 

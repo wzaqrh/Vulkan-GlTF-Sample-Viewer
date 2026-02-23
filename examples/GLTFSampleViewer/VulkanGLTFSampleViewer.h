@@ -200,6 +200,9 @@ public:
 	void destroyRenderGraph();
 	void renderWithRenderGraph();
 	void recordRenderGraphScene(crg::RecordContext& context, VkCommandBuffer cmd);
+	void recordRenderGraphShadowPass(VkCommandBuffer cmd);
+	void recordRenderGraphOpaquePass(VkCommandBuffer cmd);
+	void recordRenderGraphMainPass(VkCommandBuffer cmd, int currentBuffer);
 #pragma endregion
 
 	bool reloadEnviroment();

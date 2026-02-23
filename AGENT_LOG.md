@@ -953,3 +953,47 @@ AABB 八角点属于边界盒本体能力，放在 `BoundingBox` 上更利于复
 
 ### Notes
 - 已执行 `cmake -S . -B build` 与 `cmake --build build --target GLTFSampleViewer --config Debug`，构建通过。
+## 2026-02-11
+
+### Task
+在不改动非 RG 路径 `recordScenePasses` 的前提下，新增 RenderGraph 过渡路径的 Shadow/Opaque/Main 三段 pass。
+
+### Changes
+- 在 `VulkanGLTFSampleViewer` 新增 `recordRenderGraphShadowPass`、`recordRenderGraphOpaquePass`、`recordRenderGraphMainPass` 三个函数声明与实现。
+- 在 `initRenderGraph` 中新增 `ShadowPass -> OpaquePass -> MainRenderPass` 三段式 pass 连接，并用 transfer token attachment 显式建立依赖顺序。
+- 保留 `recordScenePasses` 原实现不动；RG 路径通过新增回调复用现有 shadow/opaque/main 绘制逻辑。
+
+### Rationale
+当前阶段目标是“增量迁移”而非一次性替换。先把 pass 顺序、职责与依赖在 RG 中显式化，能够降低后续把 barrier/资源状态进一步内收进 RG 的风险，同时不影响非 RG 路径稳定性。
+
+### Notes
+- 已执行 `cmake --build build --target GLTFSampleViewer --config Debug`，构建通过。
+## 2026-02-11
+
+### Task
+整理 `VulkanGLTFSampleViewer.cpp` 结构，按职责分区提升可读性。
+
+### Changes
+- 为该文件新增 `#pragma region` 分区：生命周期、初始化与设备能力、渲染准备、场景加载辅助函数、场景管理、管线与阴影、窗口与输入。
+- 保持原有函数实现与调用关系不变，仅做结构重排与分组。
+- 补回 `RenderGraph` 必要头文件（用于 `unique_ptr` 完整类型销毁），确保构建稳定。
+
+### Rationale
+当前文件函数数量较多、职责混杂，先做“无行为变化”的结构化整理，后续继续拆分时能更清晰地定位模块边界并降低维护成本。
+
+### Notes
+- 已执行 `cmake --build build --target GLTFSampleViewer --config Debug`，构建通过。
+## 2026-02-11
+
+### Task
+统一 `#pragma region` 标题为英文，避免 VS 在中文标题下出现兼容性问题。
+
+### Changes
+- 将 `examples/GLTFSampleViewer/VulkanGLTFSampleViewer.cpp` 内所有中文 region 标题改为英文。
+- 保持函数实现与逻辑不变，仅调整区域标题文本。
+
+### Rationale
+region 标题属于编辑器导航辅助信息，不应引入潜在编码/显示差异；统一英文可降低 IDE 解析与显示异常风险。
+
+### Notes
+- 已执行 `cmake --build build --target GLTFSampleViewer --config Debug`，构建通过。

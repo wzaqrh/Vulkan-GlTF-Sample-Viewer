@@ -1,15 +1,14 @@
 ﻿#include "VulkanGLTFSampleViewer.h"
 #include "RenderGraph/FrameGraph.hpp"
-#include "RenderGraph/FrameGraphFunctions.hpp"
 #include "RenderGraph/GraphContext.hpp"
 #include "RenderGraph/ResourceHandler.hpp"
 #include "RenderGraph/RunnableGraph.hpp"
-#include "RenderGraph/RunnablePass.hpp"
 #include <filesystem>
 #if defined(_WIN32)
 #include <windows.h>
 #endif
 
+#pragma region Lifecycle
 VulkanGLTFSampleViewer::VulkanGLTFSampleViewer() 
 {
 	title = "homework1";
@@ -73,6 +72,9 @@ VulkanGLTFSampleViewer::~VulkanGLTFSampleViewer()
 	if (mtlFac_) mtlFac_->destroy();
 	if (userCamera_) userCamera_->destroy();
 }
+#pragma endregion
+
+#pragma region InitAndDeviceFeatures
 void VulkanGLTFSampleViewer::getEnabledFeatures()
 {
 	// Fill mode non solid is required for wireframe display
@@ -105,7 +107,9 @@ void VulkanGLTFSampleViewer::initSettings()
 	//sampleCount_ = VK_SAMPLE_COUNT_1_BIT;
 	ui.rasterizationSamples = sampleCount_;
 }
+#pragma endregion
 
+#pragma region RenderSetup
 void VulkanGLTFSampleViewer::setupRenderPass()
 {
 	attachmentSize_ = { width, height };
@@ -391,6 +395,40 @@ void VulkanGLTFSampleViewer::setupFrameBuffer()
 	}
 }
 
+void VulkanGLTFSampleViewer::buildCommandBuffers()
+{
+	for (int i = 0; i < drawCmdBuffers.size(); ++i) {
+		drawScene(i);
+	}
+}
+
+void VulkanGLTFSampleViewer::prepare()
+{
+	initSettings();
+	VulkanExampleBase::prepare();
+	if (!initScene()) return;
+	preparePipelines();
+	buildCommandBuffers();
+	prepared = true;
+}
+#pragma endregion
+
+#pragma region SceneLoadHelpers
+static EnviromentImagesPath MakeEnvImgsPath(std::string envDir, std::string envName)
+{
+	if (!envDir.empty() && envDir.back() != '/') envDir.push_back('/');
+	EnviromentImagesPath eip;
+	eip.lambertEnvPath = envDir + envName + "/lambertian/diffuse.ktx2";
+
+	eip.ggxEnvPath = envDir + envName + "/ggx/specular.ktx2";
+	eip.ggxLutPath = envDir + "lut_ggx.png";
+
+	eip.charlieEnvPath = envDir + envName + "/charlie/sheen.ktx2";
+	eip.charlieLutPath = envDir + "lut_charlie.png";
+
+	eip.sheenLutPath = envDir + "lut_sheen_E.png";
+	return eip;
+};
 static bool LoadGltfModelFromFile(tinygltf::Model& gltfMdl, const std::string& filename)
 {
 	gltfMdl = tinygltf::Model();
@@ -409,22 +447,6 @@ static bool LoadGltfModelFromFile(tinygltf::Model& gltfMdl, const std::string& f
 	}
 	return result;
 }
-static EnviromentImagesPath MakeEnvImgsPath(std::string envDir, std::string envName) 
-{
-	if (!envDir.empty() && envDir.back() != '/') envDir.push_back('/');
-	EnviromentImagesPath eip;
-	eip.lambertEnvPath = envDir + envName + "/lambertian/diffuse.ktx2";
-
-	eip.ggxEnvPath = envDir + envName + "/ggx/specular.ktx2";
-	eip.ggxLutPath = envDir + "lut_ggx.png";
-
-	eip.charlieEnvPath = envDir + envName + "/charlie/sheen.ktx2";
-	eip.charlieLutPath = envDir + "lut_charlie.png";
-
-	eip.sheenLutPath = envDir + "lut_sheen_E.png";
-	return eip;
-};
-
 static std::string ResolveModelFilePath(const std::string& modelNameOrPath, bool modelGlb, const std::string& modelAssetPath)
 {
 	if (!vks::tools::getFileNameExtension(modelNameOrPath).empty()) return modelNameOrPath;
@@ -439,20 +461,20 @@ static std::string ResolveModelFilePath(const std::string& modelNameOrPath, bool
 	}
 	return path.generic_string();
 }
-
 static std::string BuildModelDebugName(const std::string& modelNameOrPath)
 {
 	if (vks::tools::getFileNameExtension(modelNameOrPath).empty()) return modelNameOrPath;
 	return std::filesystem::path(modelNameOrPath).stem().string();
 }
-
 static bool LoadModelByNameOrPath(tinygltf::Model& model, const std::string& modelNameOrPath, bool modelGlb, const std::string& modelAssetPath, std::string* resolvedPath = nullptr)
 {
 	const std::string path = ResolveModelFilePath(modelNameOrPath, modelGlb, modelAssetPath);
 	if (resolvedPath) *resolvedPath = path;
 	return LoadGltfModelFromFile(model, path);
 }
+#pragma endregion
 
+#pragma region SceneManagement
 bool VulkanGLTFSampleViewer::rebuildSceneModels(tinygltf::Model& gltfCamera)
 {
 	tinygltf::Model floorGltf, mainGltf;
@@ -510,7 +532,6 @@ bool VulkanGLTFSampleViewer::rebuildSceneModels(tinygltf::Model& gltfCamera)
 	}
 	return true;
 }
-
 void VulkanGLTFSampleViewer::refreshSceneAfterModelReload(tinygltf::Model& gltfCamera, bool rebuildPipelines, bool forceReloadEnvironment)
 {
 	if (rebuildPipelines) preparePipelines();
@@ -712,7 +733,9 @@ bool VulkanGLTFSampleViewer::reloadModel()
 	refreshSceneAfterModelReload(gltfCamera, true, false);
 	return true;
 }
+#pragma endregion
 
+#pragma region PipelinesAndShadows
 void VulkanGLTFSampleViewer::preparePipelines()
 {
 	GLTFPipelineConfig cfg;
@@ -779,7 +802,9 @@ void VulkanGLTFSampleViewer::preparePipelines()
 	}
 	SAFE_ASSERT(createShadowPassResources());
 }
+#pragma endregion
 
+#pragma region WindowAndInput
 void VulkanGLTFSampleViewer::windowResized()
 {
 	destroyRenderGraph();
@@ -871,6 +896,8 @@ void VulkanGLTFSampleViewer::OnHandleMessage(HWND, UINT uMsg, WPARAM wParam, LPA
 	}
 }
 #endif
+
+#pragma endregion
 
 
 
