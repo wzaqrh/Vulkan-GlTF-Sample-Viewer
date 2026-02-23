@@ -128,7 +128,7 @@ void AnimatedModel::loadTextures(tinygltf::Model& input)
 
 		images_[i].fromBuffer(buffer, bufferSize, VK_FORMAT_R8G8B8A8_UNORM, glTFImage.width, glTFImage.height,
 			vulkanDevice_, queue_, VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 
-			true, samplerOpt
+			true, samplerOpt, true
 		);
 
 		if (deleteBuffer) delete[] buffer;

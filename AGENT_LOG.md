@@ -1047,3 +1047,19 @@ VSM ½öÒÀÀµÔ­Ê¼ moments »áµ¼ÖÂÒõÓ°±ßÔµÔëÉù´óÇÒÎÈ¶¨ĞÔ²î¡£Ë«Í¨µÀ·ÖÀëÄ£ºıÔÚ³É±¾¿É¿Øµ
 
 ### Notes
 - µ±Ç° blur °ë¾¶¹Ì¶¨Îª 2£¬ºóĞø¿ÉÔÙ±©Â¶µ½ UI µ÷²Î¡£
+
+## 2026-02-11
+
+### Task
+ĞŞ¸´ GLTFSampleViewer ³¡¾°ÎÆÀíÎ´Éú³É mipmap µÄÎÊÌâ
+
+### Changes
+- À©Õ¹ `Texture2D::fromBuffer`£¬ĞÂÔö¿ÉÑ¡²ÎÊı `generateMipmaps`£¬Ö§³ÖÔÚÉÏ´« level0 ºóÍ¨¹ı blit Éú³ÉÕûÌõ mip Á´¡£
+- ¸ù¾İ `generateMipmaps` Óë¸ñÊ½¿ÉÏßĞÔ¹ıÂËÄÜÁ¦¶¯Ì¬¾ö¶¨ `mipLevels`£¬²¢Í¬²½¸üĞÂ image usage¡¢sampler `maxLod`¡¢image view `levelCount`¡£
+- ÔÚ `AnimatedModel::loadTextures` µ÷ÓÃ `fromBuffer` Ê±¿ªÆô mipmap Éú³É£¨½ö³¡¾° glTF ÎÆÀíÂ·¾¶£©¡£
+
+### Rationale
+µ±Ç°³¡¾°ÎÆÀí½öÓĞ level0£¬Ô¶¾àÀë²ÉÑùÈİÒ×³öÏÖÉÁË¸ºÍ¾â³İ¡£Îª glTF ÎÆÀí²¹Æë mip Á´¿ÉÒÔÏÔÖø¸ÄÉÆÎÈ¶¨ĞÔºÍ»­ÖÊ£¬Í¬Ê±±£³ÖÆäËüÎÆÀí¼ÓÔØÂ·¾¶Ä¬ÈÏĞĞÎª²»±ä¡£
+
+### Notes
+- ¹¹½¨ÑéÖ¤£º`cmake --build build --target GLTFSampleViewer --config Debug` Í¨¹ı¡£

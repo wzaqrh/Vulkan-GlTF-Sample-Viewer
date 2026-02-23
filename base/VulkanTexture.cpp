@@ -8,6 +8,7 @@
 
 #include <VulkanTexture.h>
 #include "stb_image.h"
+#include <cmath>
 
 namespace vks
 {
@@ -456,7 +457,8 @@ namespace vks
 		vks::VulkanDevice *device, VkQueue copyQueue, 
 		VkImageUsageFlags imageUsageFlags, VkImageLayout imageLayout, 
 		bool mutableFormat, 
-		SamplerOption samplerOpt)
+		SamplerOption samplerOpt,
+		bool generateMipmaps)
 	{
 		assert(buffer);
 
@@ -464,7 +466,10 @@ namespace vks
 		this->device = device;
 		width = texWidth;
 		height = texHeight;
-		mipLevels = 1;
+		bool canGenerateMipmaps = generateMipmaps
+			&& (width > 1 || height > 1)
+			&& vks::tools::formatIsFilterable(device->physicalDevice, format, VK_IMAGE_TILING_OPTIMAL);
+		mipLevels = canGenerateMipmaps ? static_cast<uint32_t>(std::floor(std::log2(std::max(width, height)))) + 1 : 1;
 
 		VkMemoryAllocateInfo memAllocInfo = vks::initializers::memoryAllocateInfo();
 		VkMemoryRequirements memReqs;
@@ -527,6 +532,10 @@ namespace vks
 		{
 			imageCreateInfo.usage |= VK_IMAGE_USAGE_TRANSFER_DST_BIT;
 		}
+		if (canGenerateMipmaps && !(imageCreateInfo.usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT))
+		{
+			imageCreateInfo.usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+		}
 		imageCreateInfo.flags = mutableFormat ? VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT : 0;
 		VK_CHECK_RESULT(vkCreateImage(device->logicalDevice, &imageCreateInfo, nullptr, &image));
 
@@ -563,14 +572,85 @@ namespace vks
 			&bufferCopyRegion
 		);
 
-		// Change texture image layout to shader read after all mip levels have been copied
+		// 为场景纹理生成 mip，减少远距离闪烁与走样。
+		if (canGenerateMipmaps) {
+			int32_t mipWidth = static_cast<int32_t>(width);
+			int32_t mipHeight = static_cast<int32_t>(height);
+			for (uint32_t i = 1; i < mipLevels; i++) {
+				VkImageSubresourceRange srcRange = {};
+				srcRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+				srcRange.baseMipLevel = i - 1;
+				srcRange.levelCount = 1;
+				srcRange.baseArrayLayer = 0;
+				srcRange.layerCount = 1;
+
+				vks::tools::setImageLayout(
+					copyCmd,
+					image,
+					VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+					VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+					srcRange,
+					VK_PIPELINE_STAGE_TRANSFER_BIT,
+					VK_PIPELINE_STAGE_TRANSFER_BIT);
+
+				VkImageBlit imageBlit = {};
+				imageBlit.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+				imageBlit.srcSubresource.mipLevel = i - 1;
+				imageBlit.srcSubresource.baseArrayLayer = 0;
+				imageBlit.srcSubresource.layerCount = 1;
+				imageBlit.srcOffsets[0] = { 0, 0, 0 };
+				imageBlit.srcOffsets[1] = { mipWidth, mipHeight, 1 };
+				imageBlit.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+				imageBlit.dstSubresource.mipLevel = i;
+				imageBlit.dstSubresource.baseArrayLayer = 0;
+				imageBlit.dstSubresource.layerCount = 1;
+				imageBlit.dstOffsets[0] = { 0, 0, 0 };
+				imageBlit.dstOffsets[1] = { std::max(1, mipWidth / 2), std::max(1, mipHeight / 2), 1 };
+
+				vkCmdBlitImage(
+					copyCmd,
+					image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+					image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+					1, &imageBlit,
+					VK_FILTER_LINEAR);
+
+				vks::tools::setImageLayout(
+					copyCmd,
+					image,
+					VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+					imageLayout,
+					srcRange,
+					VK_PIPELINE_STAGE_TRANSFER_BIT,
+					VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+
+				if (mipWidth > 1) mipWidth /= 2;
+				if (mipHeight > 1) mipHeight /= 2;
+			}
+
+			VkImageSubresourceRange lastRange = {};
+			lastRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+			lastRange.baseMipLevel = mipLevels - 1;
+			lastRange.levelCount = 1;
+			lastRange.baseArrayLayer = 0;
+			lastRange.layerCount = 1;
+			vks::tools::setImageLayout(
+				copyCmd,
+				image,
+				VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+				imageLayout,
+				lastRange,
+				VK_PIPELINE_STAGE_TRANSFER_BIT,
+				VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+		}
+		else {
+			vks::tools::setImageLayout(
+				copyCmd,
+				image,
+				VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+				imageLayout,
+				subresourceRange);
+		}
 		this->imageLayout = imageLayout;
-		vks::tools::setImageLayout(
-			copyCmd,
-			image,
-			VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-			imageLayout,
-			subresourceRange);
 
 		device->flushCommandBuffer(copyCmd, copyQueue);
 
@@ -599,7 +679,7 @@ namespace vks
 		}
 		samplerCreateInfo.mipLodBias = 0.0f;
 		samplerCreateInfo.minLod = 0.0f;
-		samplerCreateInfo.maxLod = 0.0f;
+		samplerCreateInfo.maxLod = canGenerateMipmaps ? static_cast<float>(mipLevels - 1) : 0.0f;
 		VK_CHECK_RESULT(vkCreateSampler(device->logicalDevice, &samplerCreateInfo, nullptr, &sampler));
 
 		// Create image view
@@ -609,7 +689,7 @@ namespace vks
 		viewCreateInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
 		viewCreateInfo.format = format;
 		viewCreateInfo.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
-		viewCreateInfo.subresourceRange.levelCount = 1;
+		viewCreateInfo.subresourceRange.levelCount = mipLevels;
 		viewCreateInfo.image = image;
 		VK_CHECK_RESULT(vkCreateImageView(device->logicalDevice, &viewCreateInfo, nullptr, &view));
 

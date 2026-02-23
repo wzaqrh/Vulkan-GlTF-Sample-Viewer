@@ -88,7 +88,8 @@ public:
 		VkImageUsageFlags  imageUsageFlags = VK_IMAGE_USAGE_SAMPLED_BIT,
 		VkImageLayout      imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
 		bool			   mutableFormat = false,
-		SamplerOption	   samplerOpt = SamplerOption());
+		SamplerOption	   samplerOpt = SamplerOption(),
+		bool               generateMipmaps = false);
 private:
 	bool loadFromKtxFile(
 		std::string        filename,
