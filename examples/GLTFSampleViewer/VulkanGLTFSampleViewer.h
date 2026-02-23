@@ -59,6 +59,11 @@ struct SceneDrawBatch
 	DrawableQueueGroup drawables;
 };
 
+struct MainPassResources
+{
+	VkRenderPass renderPass = VK_NULL_HANDLE;
+};
+
 struct ShadowPassResources
 {
 	uint32_t mapSize = 1024;
@@ -212,6 +217,7 @@ public:
 	std::string shaderMacroError_;
 
 	MultiSampleTarget multisampleTarget_;
+	MainPassResources mainPass_;
 	VkExtent2D attachmentSize_{};
 	bool useSampleShading_ = false;
 	VkSampleCountFlagBits sampleCount_ = VK_SAMPLE_COUNT_1_BIT;

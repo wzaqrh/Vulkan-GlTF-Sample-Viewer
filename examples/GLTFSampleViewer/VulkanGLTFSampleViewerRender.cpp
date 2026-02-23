@@ -189,7 +189,7 @@ void VulkanGLTFSampleViewer::recordScenePasses(VkCommandBuffer cmd, int currentB
 		}
 		else
 		{
-			func_beginPass(renderPass, width, height, frameBuffers[currentBuffer], "MainPass");
+			func_beginPass(mainPass_.renderPass, width, height, frameBuffers[currentBuffer], "MainPass");
 			{
 				if (showEnviromentMap_) {
 					func_bindPipeline(*sky_pipe);
@@ -230,7 +230,7 @@ void VulkanGLTFSampleViewer::recordScenePasses(VkCommandBuffer cmd, int currentB
 		}
 		else
 		{
-			func_beginPass(renderPass, width, height, frameBuffers[currentBuffer], "MainPass");
+			func_beginPass(mainPass_.renderPass, width, height, frameBuffers[currentBuffer], "MainPass");
 			{
 				if (showEnviromentMap_) {
 					func_bindPipeline(*sky_pipe);
@@ -464,7 +464,7 @@ void VulkanGLTFSampleViewer::recordRenderGraphMainScenePass(VkCommandBuffer cmd,
 			false);
 		return;
 	}
-	recordMainScene(renderPass, frameBuffers[currentBufferIn], "RGMainPass", true);
+	recordMainScene(mainPass_.renderPass, frameBuffers[currentBufferIn], "RGMainPass", true);
 }
 
 void VulkanGLTFSampleViewer::recordRenderGraphSmaaEdgePass(VkCommandBuffer cmd)

@@ -338,8 +338,8 @@ bool VulkanGLTFSampleViewer::createSmaaPassResources()
 
 	SAFE_ASSERT(createPipeline("SMAAEdgeDetection.vert", "SMAAEdgeDetection.frag", smaaPass_.edgeFramebuffer->renderPass, VK_SAMPLE_COUNT_1_BIT, smaaPass_.edgePipeline));
 	SAFE_ASSERT(createPipeline("SMAABlendWeight.vert", "SMAABlendWeight.frag", smaaPass_.blendFramebuffer->renderPass, VK_SAMPLE_COUNT_1_BIT, smaaPass_.blendPipeline));
-	SAFE_ASSERT(createPipeline("SMAANeighborhoodBlending.vert", "SMAANeighborhoodBlending.frag", renderPass, sampleCount_, smaaPass_.neighborhoodPipeline));
-	SAFE_ASSERT(createPipeline("SMAADebugDisplay.vert", "SMAADebugDisplay.frag", renderPass, sampleCount_, smaaPass_.debugDisplayPipeline));
+	SAFE_ASSERT(createPipeline("SMAANeighborhoodBlending.vert", "SMAANeighborhoodBlending.frag", mainPass_.renderPass, sampleCount_, smaaPass_.neighborhoodPipeline));
+	SAFE_ASSERT(createPipeline("SMAADebugDisplay.vert", "SMAADebugDisplay.frag", mainPass_.renderPass, sampleCount_, smaaPass_.debugDisplayPipeline));
 
 	if (debugLabel_) {
 		debugLabel_->setImage(smaaPass_.sceneFramebuffer->attachments[0].image, "SMAA.Scene.Color.Image");
@@ -500,7 +500,7 @@ void VulkanGLTFSampleViewer::recordSmaaResolvePass(
 	pushConstants.toneMapParams.y = static_cast<float>(constantValue_.toneMap());
 
 	VkRenderPassBeginInfo beginInfo = vks::initializers::renderPassBeginInfo();
-	beginInfo.renderPass = renderPass;
+	beginInfo.renderPass = mainPass_.renderPass;
 	beginInfo.framebuffer = outputFramebuffer;
 	beginInfo.renderArea.offset = { 0, 0 };
 	beginInfo.renderArea.extent = { passWidth, passHeight };

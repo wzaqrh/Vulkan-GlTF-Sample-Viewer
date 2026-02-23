@@ -248,10 +248,15 @@ void VulkanGLTFSampleViewer::setupRenderPass()
 	renderPassInfo.pSubpasses = &subpass;
 	renderPassInfo.dependencyCount = dependencies.size();
 	renderPassInfo.pDependencies = dependencies.data();
-	VK_CHECK_RESULT(vkCreateRenderPass(device, &renderPassInfo, nullptr, &renderPass));
+	if (mainPass_.renderPass) vkDestroyRenderPass(device, mainPass_.renderPass, nullptr);
+	mainPass_.renderPass = VK_NULL_HANDLE;
+	uiRenderPass = VK_NULL_HANDLE;
+	VK_CHECK_RESULT(vkCreateRenderPass(device, &renderPassInfo, nullptr, &mainPass_.renderPass));
+	// UI 管线沿用主通道 RenderPass，避免引入额外 UI 独立通道。
+	uiRenderPass = mainPass_.renderPass;
 	if (debugLabel_) {
 		debugLabel_->setDevice(device);
-		debugLabel_->setRenderPass(renderPass, "MainScene.RenderPass");
+		debugLabel_->setRenderPass(mainPass_.renderPass, "MainScene.RenderPass");
 	}
 }
 void VulkanGLTFSampleViewer::setupMultisampleTarget()
@@ -366,7 +371,7 @@ void VulkanGLTFSampleViewer::setupFrameBuffer()
 	VkFramebufferCreateInfo frameBufferCreateInfo = {};
 	frameBufferCreateInfo.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
 	frameBufferCreateInfo.pNext = NULL;
-	frameBufferCreateInfo.renderPass = renderPass;
+	frameBufferCreateInfo.renderPass = mainPass_.renderPass;
 	frameBufferCreateInfo.width = width;
 	frameBufferCreateInfo.height = height;
 	frameBufferCreateInfo.layers = 1;
@@ -862,7 +867,7 @@ void VulkanGLTFSampleViewer::preparePipelines()
 {
 	GLTFPipelineConfig cfg;
 	cfg.device = device;
-	cfg.renderPass = renderPass;
+	cfg.renderPass = mainPass_.renderPass;
 	cfg.pipelineCache = pipelineCache;
 	cfg.sampleCount = sampleCount_;
 	cfg.fillModeNonSolid = (deviceFeatures.fillModeNonSolid == VK_TRUE);
