@@ -83,7 +83,6 @@ std::string VulkanGLTFSampleViewer::getSampleShadersPath() const
 	return VulkanExampleBase::getShadersPath() + "GLTFSampleViewer/";
 }
 
-#pragma region prepare
 static VkSampleCountFlagBits getMaxUsableSampleCount(VkPhysicalDevice physicalDevice, VkSampleCountFlagBits preferSample = VK_SAMPLE_COUNT_16_BIT)
 {
 	VkPhysicalDeviceProperties physicalDeviceProperties;
@@ -695,20 +694,6 @@ BoundingBox VulkanGLTFSampleViewer::getSceneBoundingBox() const
 		bbox.merge(inst.model->getWorldBBox().transform(inst.rootTransform));
 	}
 	return bbox;
-}
-
-void VulkanGLTFSampleViewer::buildSceneDrawBatches(std::vector<SceneDrawBatch>& sceneBatches) const
-{
-	sceneBatches.clear();
-	sceneBatches.reserve(sceneModels_.size());
-	for (const auto& inst : sceneModels_) {
-		if (!inst.model) continue;
-
-		SceneDrawBatch batch;
-		batch.model = inst.model.get();
-		inst.model->getDrawableQueueGroup(batch.drawables, *userCamera_, inst.rootTransform);
-		sceneBatches.push_back(batch);
-	}
 }
 
 bool VulkanGLTFSampleViewer::reloadEnviroment()

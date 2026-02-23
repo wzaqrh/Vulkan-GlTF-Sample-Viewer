@@ -1,4 +1,5 @@
 #include "VulkanGLTFSampleViewer.h"
+#include "frustum.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -6,69 +7,6 @@
 
 namespace
 {
-struct FrustumPlane
-{
-	glm::vec3 normal = glm::vec3(0.0f, 0.0f, 1.0f);
-	float d = 0.0f;
-};
-
-std::array<glm::vec3, 8> getBBoxCorners(const BoundingBox& bbox)
-{
-	return {
-		glm::vec3(bbox.min.x, bbox.min.y, bbox.min.z),
-		glm::vec3(bbox.max.x, bbox.min.y, bbox.min.z),
-		glm::vec3(bbox.min.x, bbox.max.y, bbox.min.z),
-		glm::vec3(bbox.max.x, bbox.max.y, bbox.min.z),
-		glm::vec3(bbox.min.x, bbox.min.y, bbox.max.z),
-		glm::vec3(bbox.max.x, bbox.min.y, bbox.max.z),
-		glm::vec3(bbox.min.x, bbox.max.y, bbox.max.z),
-		glm::vec3(bbox.max.x, bbox.max.y, bbox.max.z),
-	};
-}
-
-std::array<FrustumPlane, 6> buildFrustumPlanes(const glm::mat4& vp)
-{
-	std::array<FrustumPlane, 6> planes = {};
-	auto writePlane = [&planes](int idx, const glm::vec4& p) {
-		const glm::vec3 n(p.x, p.y, p.z);
-		const float len = glm::length(n);
-		if (len < 1e-6f) return;
-		planes[idx].normal = n / len;
-		planes[idx].d = p.w / len;
-	};
-
-	writePlane(0, glm::vec4(vp[0][3] + vp[0][0], vp[1][3] + vp[1][0], vp[2][3] + vp[2][0], vp[3][3] + vp[3][0]));
-	writePlane(1, glm::vec4(vp[0][3] - vp[0][0], vp[1][3] - vp[1][0], vp[2][3] - vp[2][0], vp[3][3] - vp[3][0]));
-	writePlane(2, glm::vec4(vp[0][3] - vp[0][1], vp[1][3] - vp[1][1], vp[2][3] - vp[2][1], vp[3][3] - vp[3][1]));
-	writePlane(3, glm::vec4(vp[0][3] + vp[0][1], vp[1][3] + vp[1][1], vp[2][3] + vp[2][1], vp[3][3] + vp[3][1]));
-#if GLM_DEPTH_CLIP_SPACE == GLM_DEPTH_ZERO_TO_ONE
-	writePlane(4, glm::vec4(vp[0][2], vp[1][2], vp[2][2], vp[3][2]));
-#else
-	writePlane(4, glm::vec4(vp[0][3] + vp[0][2], vp[1][3] + vp[1][2], vp[2][3] + vp[2][2], vp[3][3] + vp[3][2]));
-#endif
-	writePlane(5, glm::vec4(vp[0][3] - vp[0][2], vp[1][3] - vp[1][2], vp[2][3] - vp[2][2], vp[3][3] - vp[3][2]));
-	return planes;
-}
-
-float signedDistance(const FrustumPlane& plane, const glm::vec3& point)
-{
-	return glm::dot(plane.normal, point) + plane.d;
-}
-
-bool intersectsFrustumAndBBox(const std::array<FrustumPlane, 6>& planes, const BoundingBox& bbox)
-{
-	if (!bbox) return false;
-	for (const auto& plane : planes) {
-		const glm::vec3 p(
-			plane.normal.x >= 0.0f ? bbox.max.x : bbox.min.x,
-			plane.normal.y >= 0.0f ? bbox.max.y : bbox.min.y,
-			plane.normal.z >= 0.0f ? bbox.max.z : bbox.min.z
-		);
-		if (signedDistance(plane, p) < 0.0f) return false;
-	}
-	return true;
-}
-
 float roundToStep(float value, float step)
 {
 	if (step <= 0.0f) return value;
@@ -162,7 +100,7 @@ bool computeViewDepthRange(const BoundingBox& bbox, const glm::mat4& viewMatrix,
 
 	float minDepth = std::numeric_limits<float>::max();
 	float maxDepth = -std::numeric_limits<float>::max();
-	const auto corners = getBBoxCorners(bbox);
+	const auto corners = bbox.corners();
 	for (const auto& p : corners) {
 		const glm::vec4 v = viewMatrix * glm::vec4(p, 1.0f);
 		const float depth = -v.z;
@@ -554,14 +492,15 @@ void VulkanGLTFSampleViewer::updateShadowCamera()
 	}
 	if (glm::length(lightDir) < 1e-5f) lightDir = glm::normalize(glm::vec3(-0.6f, -1.0f, -0.2f));
 
-	const auto frustumPlanes = buildFrustumPlanes(userCamera_->getViewProjectionMatrix());
+	vks::Frustum cameraFrustum;
+	cameraFrustum.update(userCamera_->getViewProjectionMatrix());
 	std::vector<BoundingBox> visibleObjectBoxes;
 	visibleObjectBoxes.reserve(sceneModels_.size());
 	for (const auto& inst : sceneModels_) {
 		if (!inst.model) continue;
 		const BoundingBox worldBBox = inst.model->getWorldBBox().transform(inst.rootTransform);
 		if (!worldBBox) continue;
-		if (!intersectsFrustumAndBBox(frustumPlanes, worldBBox)) continue;
+		if (!cameraFrustum.checkAABB(worldBBox.min, worldBBox.max)) continue;
 		visibleObjectBoxes.push_back(worldBBox);
 	}
 	if (visibleObjectBoxes.empty()) {
@@ -583,12 +522,12 @@ void VulkanGLTFSampleViewer::updateShadowCamera()
 		receiverPoints.reserve(visibleObjectBoxes.size() * 8);
 		for (const auto& box : visibleObjectBoxes) {
 			if (!intersectsViewDepthRange(box, viewMatrix, cascadeNear, cascadeFar)) continue;
-			const auto corners = getBBoxCorners(box);
+			const auto corners = box.corners();
 			receiverPoints.insert(receiverPoints.end(), corners.begin(), corners.end());
 		}
 		if (receiverPoints.empty()) {
 			for (const auto& box : visibleObjectBoxes) {
-				const auto corners = getBBoxCorners(box);
+				const auto corners = box.corners();
 				receiverPoints.insert(receiverPoints.end(), corners.begin(), corners.end());
 			}
 		}

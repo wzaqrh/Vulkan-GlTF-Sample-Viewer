@@ -921,3 +921,35 @@ The floor should automatically fit object size while keeping manual XZ stretch c
 
 ### Notes
 - 已执行 `cmake --build build --target GLTFSampleViewer --config Debug`，构建通过。
+
+## 2026-02-11
+
+### Task
+将阴影可见性裁剪从局部 frustum 实现切换为 `base/frustum.hpp`，并补齐该基础库对 Vulkan NDC 与 AABB 的支持。
+
+### Changes
+- 改造 `base/frustum.hpp`：新增 `#pragma once`、按 `GLM_DEPTH_CLIP_SPACE` 区分近平面提取、增加 `checkAABB(min, max)`、法线归一化增加零长度保护。
+- `VulkanGLTFSampleViewerShadow.cpp` 引入 `vks::Frustum`，移除本地 `FrustumPlane/buildFrustumPlanes/intersectsFrustumAndBBox` 实现。
+- `updateShadowCamera()` 中改为使用 `cameraFrustum.update(vp)` + `checkAABB(worldBBox.min, worldBBox.max)` 进行 CPU 可见性筛选。
+
+### Rationale
+统一使用 base 层 frustum 可以减少重复实现，并避免同一工程内出现两套近平面/NDC 语义。此次改造明确对齐 Vulkan 常用 `z=[0,1]`，同时保留 `z=[-1,1]` 分支，便于后续复用。
+
+### Notes
+- 已执行 `cmake --build build --target GLTFSampleViewer --config Debug`，构建通过。
+
+## 2026-02-11
+
+### Task
+将阴影代码中的 `getBBoxCorners` 工具函数收敛为 `BoundingBox` 成员能力。
+
+### Changes
+- 在 `BoundingBox` 新增 `corners()` 声明与实现（`BoundingBox.cpp`）。
+- `VulkanGLTFSampleViewerShadow.cpp` 删除局部 `getBBoxCorners`，改为调用 `bbox.corners()`。
+- 新增源文件后重新执行 CMake 生成，确保编译系统纳入 `BoundingBox.cpp`。
+
+### Rationale
+AABB 八角点属于边界盒本体能力，放在 `BoundingBox` 上更利于复用，也能减少阴影模块内局部几何工具函数堆积。
+
+### Notes
+- 已执行 `cmake -S . -B build` 与 `cmake --build build --target GLTFSampleViewer --config Debug`，构建通过。

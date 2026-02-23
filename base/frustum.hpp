@@ -5,6 +5,7 @@
 *
 * This code is licensed under the MIT license (MIT) (http://opensource.org/licenses/MIT)
 */
+#pragma once
 
 #include <array>
 #include <math.h>
@@ -40,10 +41,17 @@ namespace vks
 			planes[BOTTOM].z = matrix[2].w + matrix[2].y;
 			planes[BOTTOM].w = matrix[3].w + matrix[3].y;
 
+		#if GLM_DEPTH_CLIP_SPACE == GLM_DEPTH_ZERO_TO_ONE
+			planes[BACK].x = matrix[0].z;
+			planes[BACK].y = matrix[1].z;
+			planes[BACK].z = matrix[2].z;
+			planes[BACK].w = matrix[3].z;
+		#else
 			planes[BACK].x = matrix[0].w + matrix[0].z;
 			planes[BACK].y = matrix[1].w + matrix[1].z;
 			planes[BACK].z = matrix[2].w + matrix[2].z;
 			planes[BACK].w = matrix[3].w + matrix[3].z;
+		#endif
 
 			planes[FRONT].x = matrix[0].w - matrix[0].z;
 			planes[FRONT].y = matrix[1].w - matrix[1].z;
@@ -53,6 +61,7 @@ namespace vks
 			for (auto i = 0; i < planes.size(); i++)
 			{
 				float length = sqrtf(planes[i].x * planes[i].x + planes[i].y * planes[i].y + planes[i].z * planes[i].z);
+				if (length <= 1e-6f) continue;
 				planes[i] /= length;
 			}
 		}
@@ -65,6 +74,19 @@ namespace vks
 				{
 					return false;
 				}
+			}
+			return true;
+		}
+
+		bool checkAABB(glm::vec3 min, glm::vec3 max)
+		{
+			for (auto i = 0; i < planes.size(); i++)
+			{
+				const glm::vec3 p(
+					planes[i].x >= 0.0f ? max.x : min.x,
+					planes[i].y >= 0.0f ? max.y : min.y,
+					planes[i].z >= 0.0f ? max.z : min.z);
+				if ((planes[i].x * p.x) + (planes[i].y * p.y) + (planes[i].z * p.z) + planes[i].w < 0.0f) return false;
 			}
 			return true;
 		}

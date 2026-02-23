@@ -1,5 +1,6 @@
 #pragma once
 #include "gltfShaderStruct.h"
+#include <array>
 
 class BoundingBox {
 public:
@@ -55,6 +56,8 @@ public:
 	glm::vec3 center() const {
 		return isValid() ? (min + max) * 0.5f : glm::vec3(0.0f);
 	}
+
+	std::array<glm::vec3, 8> corners() const;
 
 	// Transforms the bounding box by a matrix
 	BoundingBox transform(const glm::mat4& worldMat) const {

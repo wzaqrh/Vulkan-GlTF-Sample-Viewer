@@ -6,6 +6,20 @@
 #include "RenderGraph/RunnableGraph.hpp"
 #include "RenderGraph/RunnablePass.hpp"
 
+void VulkanGLTFSampleViewer::buildSceneDrawBatches(std::vector<SceneDrawBatch>& sceneBatches) const
+{
+	sceneBatches.clear();
+	sceneBatches.reserve(sceneModels_.size());
+	for (const auto& inst : sceneModels_) {
+		if (!inst.model) continue;
+
+		SceneDrawBatch batch;
+		batch.model = inst.model.get();
+		inst.model->getDrawableQueueGroup(batch.drawables, *userCamera_, inst.rootTransform);
+		sceneBatches.push_back(batch);
+	}
+}
+
 void VulkanGLTFSampleViewer::recordScenePasses(VkCommandBuffer cmd, int currentBuffer)
 {
 	std::vector<VkClearValue> clearValues;

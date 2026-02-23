@@ -250,7 +250,7 @@ void Camera1::uploadDescriptorSet2Gpu(std::vector<VkWriteDescriptorSet>& writeDe
 
 void Camera1::setCurrentIndex(int currentIndex)
 {
-	if (cameraIndex_ != currentIndex) {
+	if (currentIndex < cameraList_.size() && cameraIndex_ != currentIndex) {
 		cameraIndex_ = currentIndex;
 		uploadParams2Gpu();
 	}
