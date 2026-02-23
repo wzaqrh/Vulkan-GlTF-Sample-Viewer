@@ -57,16 +57,25 @@ struct SceneDrawBatch
 struct ShadowPassResources
 {
 	uint32_t mapSize = 1024;
-	CameraUniforms cameraParams{};
-	std::shared_ptr<vks::Framebuffer> framebuffer;
-	vks::Buffer cameraUniformBuffer;
+	uint32_t cascadeCount = SHADOW_CASCADE_MAX;
+	float splitLambda = 0.6f;
+	float maxDistance = 100.0f;
+	std::array<CameraUniforms, SHADOW_CASCADE_MAX> cascadeCameraParams{};
+	VkRenderPass renderPass = VK_NULL_HANDLE;
+	VkSampler depthSampler = VK_NULL_HANDLE;
+	VkImage depthImage = VK_NULL_HANDLE;
+	VkDeviceMemory depthMemory = VK_NULL_HANDLE;
+	VkImageView depthArrayView = VK_NULL_HANDLE;
+	std::array<VkImageView, SHADOW_CASCADE_MAX> depthLayerViews{};
+	std::array<VkFramebuffer, SHADOW_CASCADE_MAX> framebuffers{};
+	std::array<vks::Buffer, SHADOW_CASCADE_MAX> cameraUniformBuffers{};
 	VkDescriptorPool descriptorPool = VK_NULL_HANDLE;
-	VkDescriptorSet cameraDescriptorSet = VK_NULL_HANDLE;
+	std::array<VkDescriptorSet, SHADOW_CASCADE_MAX> cameraDescriptorSets{};
 	VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
 	VkPipeline pipeline = VK_NULL_HANDLE;
-	bool zHysteresisValid = false;
-	float zNearDepth = 0.0f;
-	float zFarDepth = 0.0f;
+	std::array<bool, SHADOW_CASCADE_MAX> zHysteresisValidByCascade{};
+	std::array<float, SHADOW_CASCADE_MAX> zNearDepthByCascade{};
+	std::array<float, SHADOW_CASCADE_MAX> zFarDepthByCascade{};
 
 	void destroy(VkDevice device, VkDescriptorPool descriptorPool);
 };

@@ -204,16 +204,21 @@ layout(std140, set = LIGHT_SET, binding = LIGHT_BINDING) uniform LightUniforms
 	Light u_Lights[LIGHT_COUNT];
 	int u_LightCount;
 	int u_ShadowEnabled;
+	int u_ShadowCascadeCount;
+	float u_ShadowCascadeBlend;
 	float u_ShadowBias;
 	float u_ShadowNormalBias;
 
 	float u_ShadowRpdb;
 	float u_ShadowPcfRadius;
-	float u_lgt_padding_0;
-	float u_lgt_padding_1;
-	mat4 u_ShadowViewProjection;
+	float u_ShadowMaxDistance;
+	float u_ShadowSplitLambda;
+	float u_ShadowPadding_0;
+	float u_ShadowPadding_1;
+	vec4 u_ShadowCascadeSplits;
+	mat4 u_ShadowViewProjection[SHADOW_CASCADE_MAX];
 };
-layout(set = LIGHT_SET, binding = LIGHT_SHADOWMAP_BINDING) uniform sampler2D u_ShadowSampler;
+layout(set = LIGHT_SET, binding = LIGHT_SHADOWMAP_BINDING) uniform sampler2DArray u_ShadowSampler;
 
 layout(std140, set = ENVIROMENT_SET, binding = ENVIROMENT_BINDING) uniform EnviromentUniforms 
 {

@@ -41,6 +41,5 @@ void main()
 	}
 	vec4 worldPos = modelMatrix * inPos;
 	gl_Position = u_ProjectionMatrix * u_ViewMatrix * worldPos;
-	// 阴影 pancaking：将近平面外的几何压到近平面，减少裁剪导致的漏阴影。
 	gl_Position.z = max(gl_Position.z, 0.0);
 }

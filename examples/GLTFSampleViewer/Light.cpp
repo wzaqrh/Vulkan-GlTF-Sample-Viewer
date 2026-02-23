@@ -28,11 +28,18 @@ LightManager::LightManager(vks::VulkanDevice* vulkanDevice, VkDescriptorPool des
 
 	params.u_LightCount = 0;
 	params.u_ShadowEnabled = 0;
+	params.u_ShadowCascadeCount = 1;
+	params.u_ShadowCascadeBlend = 0.0f;
 	params.u_ShadowBias = 0.0008f;
 	params.u_ShadowNormalBias = 0.0020f;
 	params.u_ShadowRpdb = 1.0f;
 	params.u_ShadowPcfRadius = 1.0f;
-	params.u_ShadowViewProjection = glm::mat4(1.0f);
+	params.u_ShadowMaxDistance = 100.0f;
+	params.u_ShadowSplitLambda = 0.6f;
+	params.u_ShadowCascadeSplits = glm::vec4(100.0f);
+	for (uint32_t i = 0; i < SHADOW_CASCADE_MAX; ++i) {
+		params.u_ShadowViewProjection[i] = glm::mat4(1.0f);
+	}
 	shadowMapDesc_.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
 	{
 		std::vector<VkDescriptorSetLayoutBinding> setLayoutBinding_Light;

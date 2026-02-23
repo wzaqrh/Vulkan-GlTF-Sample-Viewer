@@ -263,6 +263,28 @@ std::vector<std::string> Camera1::getCameraNames() const
 	return nameList;
 }
 
+float Camera1::getNearClip() const
+{
+	if (cameraList_.empty()) return 0.1f;
+	return cameraList_[cameraIndex_].getNearClip();
+}
+
+float Camera1::getFarClip() const
+{
+	if (cameraList_.empty()) return 256.0f;
+	return cameraList_[cameraIndex_].getFarClip();
+}
+
+mat4 Camera1::getViewMatrix() const
+{
+	return params.u_ViewMatrix;
+}
+
+mat4 Camera1::getProjectionMatrix() const
+{
+	return params.u_ProjectionMatrix;
+}
+
 mat4 Camera1::getViewProjectionMatrix() const
 {
 	return params.u_ProjectionMatrix * params.u_ViewMatrix;

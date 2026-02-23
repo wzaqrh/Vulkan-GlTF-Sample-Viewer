@@ -202,6 +202,7 @@ vec3 rgb_mix(vec3 base, vec3 layer, vec3 rgb_alpha)
 #define SHADOW_MODE_NONE 0
 #define SHADOW_MODE_PCF 1
 #define SHADOW_MODE_VSM 2
+#define SHADOW_CASCADE_MAX 4
 
 #define FIRST_SET 0
 #define ENVIROMENT_SET 0

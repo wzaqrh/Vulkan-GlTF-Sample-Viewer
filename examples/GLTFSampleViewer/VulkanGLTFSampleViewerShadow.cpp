@@ -1,5 +1,7 @@
-﻿#include "VulkanGLTFSampleViewer.h"
+#include "VulkanGLTFSampleViewer.h"
+#include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <limits>
 
 namespace
@@ -139,68 +141,208 @@ void applyShadowZHysteresis(
 	outNearDepth = stabilizedNear;
 	outFarDepth = stabilizedFar;
 }
+
+void buildCascadeSplits(float nearClip, float farClip, uint32_t cascadeCount, float lambda, std::array<float, SHADOW_CASCADE_MAX>& outSplits)
+{
+	lambda = std::clamp(lambda, 0.0f, 1.0f);
+	for (uint32_t i = 0; i < SHADOW_CASCADE_MAX; ++i) {
+		outSplits[i] = farClip;
+	}
+	for (uint32_t i = 0; i < cascadeCount; ++i) {
+		const float p = float(i + 1) / float(cascadeCount);
+		const float logSplit = nearClip * std::pow(farClip / nearClip, p);
+		const float uniSplit = nearClip + (farClip - nearClip) * p;
+		outSplits[i] = std::clamp(glm::mix(uniSplit, logSplit, lambda), nearClip, farClip);
+	}
+}
+
+bool computeViewDepthRange(const BoundingBox& bbox, const glm::mat4& viewMatrix, float& outMinDepth, float& outMaxDepth)
+{
+	if (!bbox) return false;
+
+	float minDepth = std::numeric_limits<float>::max();
+	float maxDepth = -std::numeric_limits<float>::max();
+	const auto corners = getBBoxCorners(bbox);
+	for (const auto& p : corners) {
+		const glm::vec4 v = viewMatrix * glm::vec4(p, 1.0f);
+		const float depth = -v.z;
+		minDepth = std::min(minDepth, depth);
+		maxDepth = std::max(maxDepth, depth);
+	}
+
+	outMinDepth = minDepth;
+	outMaxDepth = maxDepth;
+	return true;
+}
+
+bool intersectsViewDepthRange(const BoundingBox& bbox, const glm::mat4& viewMatrix, float rangeNear, float rangeFar)
+{
+	float minDepth = 0.0f;
+	float maxDepth = 0.0f;
+	if (!computeViewDepthRange(bbox, viewMatrix, minDepth, maxDepth)) return false;
+	return !(maxDepth < rangeNear || minDepth > rangeFar);
+}
 }
 
 void ShadowPassResources::destroy(VkDevice device, VkDescriptorPool descriptorPoolIn)
 {
-	vkSafeFreeDescriptorSets(device, descriptorPoolIn, 1, cameraDescriptorSet);
-	cameraUniformBuffer.destroy();
-	if (framebuffer) framebuffer->destroy();
+	for (auto& ds : cameraDescriptorSets) {
+		vkSafeFreeDescriptorSets(device, descriptorPoolIn, 1, ds);
+	}
+	for (auto& cameraUbo : cameraUniformBuffers) {
+		cameraUbo.destroy();
+	}
+	for (auto& fb : framebuffers) {
+		vkSafeDestroyFramebuffer(device, fb);
+	}
+
 	vkSafeDestroyPipeline(device, pipeline);
 	vkSafeDestroyPipelineLayout(device, pipelineLayout);
-	pipeline = VK_NULL_HANDLE;
-	pipelineLayout = VK_NULL_HANDLE;
-	cameraDescriptorSet = VK_NULL_HANDLE;
+	vkSafeDestroyRenderPass(device, renderPass);
+	vkSafeDestroySampler(device, depthSampler);
+	for (auto& view : depthLayerViews) {
+		vkSafeDestroyImageView(device, view);
+	}
+	vkSafeDestroyImageView(device, depthArrayView);
+	vkSafeDestroyImage(device, depthImage);
+	vkSafeFreeMemory(device, depthMemory);
+
 	descriptorPool = VK_NULL_HANDLE;
-	zHysteresisValid = false;
-	zNearDepth = 0.0f;
-	zFarDepth = 0.0f;
-	framebuffer.reset();
-	cameraParams = {};
+	for (auto& v : zHysteresisValidByCascade) v = false;
+	for (auto& v : zNearDepthByCascade) v = 0.0f;
+	for (auto& v : zFarDepthByCascade) v = 0.0f;
+	for (auto& v : cascadeCameraParams) v = {};
 }
 
 bool VulkanGLTFSampleViewer::createShadowPassResources()
 {
 	shadowPass_.destroy(device, descriptorPool);
 	shadowPass_.descriptorPool = descriptorPool;
-	if (!model_ || !cameraFac_ || !mtlFac_ || !enviroment_ || !lightMgr_) return false;
+	if (!model_ || !cameraFac_ || !mtlFac_ || !enviroment_ || !lightMgr_ || !shaderMgr_) return false;
 
-	shadowPass_.framebuffer = std::make_shared<vks::Framebuffer>(vulkanDevice);
-	shadowPass_.framebuffer->width = shadowPass_.mapSize;
-	shadowPass_.framebuffer->height = shadowPass_.mapSize;
-	shadowPass_.framebuffer->addAttachment(vks::makeAttachmentCreateInfo(
-		shadowPass_.mapSize, shadowPass_.mapSize,
-		depthFormat,
-		VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
-		VK_SAMPLE_COUNT_1_BIT,
-		VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_STORE_OP_STORE,
-		VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL
-	));
-	std::vector<VkSubpassDependency> dependencies(2);
+	shadowPass_.cascadeCount = std::clamp(shadowPass_.cascadeCount, 1u, uint32_t(SHADOW_CASCADE_MAX));
+
 	{
-		auto& dep0 = dependencies[0];
-		dep0.srcSubpass = VK_SUBPASS_EXTERNAL;
-		dep0.dstSubpass = 0;
-		dep0.srcStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
-		dep0.dstStageMask = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
-		dep0.srcAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
-		dep0.dstAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
-		dep0.dependencyFlags = VK_DEPENDENCY_BY_REGION_BIT;
+		VkImageCreateInfo imageInfo = vks::initializers::imageCreateInfo();
+		imageInfo.imageType = VK_IMAGE_TYPE_2D;
+		imageInfo.format = depthFormat;
+		imageInfo.extent = { shadowPass_.mapSize, shadowPass_.mapSize, 1 };
+		imageInfo.mipLevels = 1;
+		imageInfo.arrayLayers = SHADOW_CASCADE_MAX;
+		imageInfo.samples = VK_SAMPLE_COUNT_1_BIT;
+		imageInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
+		imageInfo.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+		imageInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+		imageInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+		VK_CHECK_RESULT(vkCreateImage(device, &imageInfo, nullptr, &shadowPass_.depthImage));
 
-		auto& dep1 = dependencies[1];
-		dep1.srcSubpass = 0;
-		dep1.dstSubpass = VK_SUBPASS_EXTERNAL;
-		dep1.srcStageMask = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
-		dep1.dstStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
-		dep1.srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
-		dep1.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-		dep1.dependencyFlags = VK_DEPENDENCY_BY_REGION_BIT;
+		VkMemoryRequirements memReqs{};
+		vkGetImageMemoryRequirements(device, shadowPass_.depthImage, &memReqs);
+		VkMemoryAllocateInfo memAlloc = vks::initializers::memoryAllocateInfo();
+		memAlloc.allocationSize = memReqs.size;
+		memAlloc.memoryTypeIndex = vulkanDevice->getMemoryType(memReqs.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+		VK_CHECK_RESULT(vkAllocateMemory(device, &memAlloc, nullptr, &shadowPass_.depthMemory));
+		VK_CHECK_RESULT(vkBindImageMemory(device, shadowPass_.depthImage, shadowPass_.depthMemory, 0));
 	}
-	VK_CHECK_RESULT(shadowPass_.framebuffer->createRenderPass(dependencies));
-	VK_CHECK_RESULT(shadowPass_.framebuffer->createSampler(VK_FILTER_LINEAR, VK_FILTER_LINEAR, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER));
+
+	{
+		VkImageViewCreateInfo viewInfo = vks::initializers::imageViewCreateInfo();
+		viewInfo.image = shadowPass_.depthImage;
+		viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
+		viewInfo.format = depthFormat;
+		viewInfo.subresourceRange.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
+		viewInfo.subresourceRange.baseMipLevel = 0;
+		viewInfo.subresourceRange.levelCount = 1;
+		viewInfo.subresourceRange.baseArrayLayer = 0;
+		viewInfo.subresourceRange.layerCount = SHADOW_CASCADE_MAX;
+		VK_CHECK_RESULT(vkCreateImageView(device, &viewInfo, nullptr, &shadowPass_.depthArrayView));
+
+		for (uint32_t i = 0; i < SHADOW_CASCADE_MAX; ++i) {
+			viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
+			viewInfo.subresourceRange.baseArrayLayer = i;
+			viewInfo.subresourceRange.layerCount = 1;
+			VK_CHECK_RESULT(vkCreateImageView(device, &viewInfo, nullptr, &shadowPass_.depthLayerViews[i]));
+		}
+	}
+
+	{
+		VkSamplerCreateInfo samplerCI = vks::initializers::samplerCreateInfo();
+		samplerCI.magFilter = VK_FILTER_LINEAR;
+		samplerCI.minFilter = VK_FILTER_LINEAR;
+		samplerCI.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+		samplerCI.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
+		samplerCI.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
+		samplerCI.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
+		samplerCI.maxAnisotropy = 1.0f;
+		samplerCI.compareEnable = VK_FALSE;
+		samplerCI.minLod = 0.0f;
+		samplerCI.maxLod = 1.0f;
+		samplerCI.borderColor = VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE;
+		VK_CHECK_RESULT(vkCreateSampler(device, &samplerCI, nullptr, &shadowPass_.depthSampler));
+	}
+
+	{
+		VkAttachmentDescription attachment{};
+		attachment.format = depthFormat;
+		attachment.samples = VK_SAMPLE_COUNT_1_BIT;
+		attachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+		attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+		attachment.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+		attachment.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+		attachment.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+		attachment.finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+
+		VkAttachmentReference depthRef{};
+		depthRef.attachment = 0;
+		depthRef.layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+
+		VkSubpassDescription subpass{};
+		subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+		subpass.pDepthStencilAttachment = &depthRef;
+
+		std::array<VkSubpassDependency, 2> dependencies{};
+		dependencies[0].srcSubpass = VK_SUBPASS_EXTERNAL;
+		dependencies[0].dstSubpass = 0;
+		dependencies[0].srcStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+		dependencies[0].dstStageMask = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+		dependencies[0].srcAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+		dependencies[0].dstAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+		dependencies[0].dependencyFlags = VK_DEPENDENCY_BY_REGION_BIT;
+
+		dependencies[1].srcSubpass = 0;
+		dependencies[1].dstSubpass = VK_SUBPASS_EXTERNAL;
+		dependencies[1].srcStageMask = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+		dependencies[1].dstStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+		dependencies[1].srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+		dependencies[1].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+		dependencies[1].dependencyFlags = VK_DEPENDENCY_BY_REGION_BIT;
+
+		VkRenderPassCreateInfo renderPassInfo = vks::initializers::renderPassCreateInfo();
+		renderPassInfo.attachmentCount = 1;
+		renderPassInfo.pAttachments = &attachment;
+		renderPassInfo.subpassCount = 1;
+		renderPassInfo.pSubpasses = &subpass;
+		renderPassInfo.dependencyCount = static_cast<uint32_t>(dependencies.size());
+		renderPassInfo.pDependencies = dependencies.data();
+		VK_CHECK_RESULT(vkCreateRenderPass(device, &renderPassInfo, nullptr, &shadowPass_.renderPass));
+	}
+
+	{
+		for (uint32_t i = 0; i < SHADOW_CASCADE_MAX; ++i) {
+			VkFramebufferCreateInfo frameBufferCI = vks::initializers::framebufferCreateInfo();
+			frameBufferCI.renderPass = shadowPass_.renderPass;
+			frameBufferCI.attachmentCount = 1;
+			frameBufferCI.pAttachments = &shadowPass_.depthLayerViews[i];
+			frameBufferCI.width = shadowPass_.mapSize;
+			frameBufferCI.height = shadowPass_.mapSize;
+			frameBufferCI.layers = 1;
+			VK_CHECK_RESULT(vkCreateFramebuffer(device, &frameBufferCI, nullptr, &shadowPass_.framebuffers[i]));
+		}
+	}
+
 	lightMgr_->setShadowMap(
-		shadowPass_.framebuffer->attachments[0].view,
-		shadowPass_.framebuffer->sampler,
+		shadowPass_.depthArrayView,
+		shadowPass_.depthSampler,
 		VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
 	{
 		std::vector<VkWriteDescriptorSet> writeDescriptorSet;
@@ -208,20 +350,22 @@ bool VulkanGLTFSampleViewer::createShadowPassResources()
 		vkUpdateDescriptorSets(device, static_cast<uint32_t>(writeDescriptorSet.size()), writeDescriptorSet.data(), 0, nullptr);
 	}
 
-	VkDescriptorSetAllocateInfo allocInfo = vks::initializers::descriptorSetAllocateInfo(descriptorPool, &cameraFac_->descriptorSetLayout, 1);
-	VK_CHECK_RESULT(vkAllocateDescriptorSets(device, &allocInfo, &shadowPass_.cameraDescriptorSet));
-	VK_CHECK_RESULT(vulkanDevice->createBuffer(
-		VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
-		VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-		&shadowPass_.cameraUniformBuffer,
-		sizeof(CameraUniforms)));
-	std::vector<VkWriteDescriptorSet> writeDescriptorSet;
-	writeDescriptorSet.push_back(vks::initializers::writeDescriptorSet(
-		shadowPass_.cameraDescriptorSet,
-		VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
-		CAMERA_BINDING,
-		&shadowPass_.cameraUniformBuffer.descriptor));
-	vkUpdateDescriptorSets(device, static_cast<uint32_t>(writeDescriptorSet.size()), writeDescriptorSet.data(), 0, nullptr);
+	for (uint32_t i = 0; i < SHADOW_CASCADE_MAX; ++i) {
+		VkDescriptorSetAllocateInfo allocInfo = vks::initializers::descriptorSetAllocateInfo(descriptorPool, &cameraFac_->descriptorSetLayout, 1);
+		VK_CHECK_RESULT(vkAllocateDescriptorSets(device, &allocInfo, &shadowPass_.cameraDescriptorSets[i]));
+		VK_CHECK_RESULT(vulkanDevice->createBuffer(
+			VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
+			VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+			&shadowPass_.cameraUniformBuffers[i],
+			sizeof(CameraUniforms)));
+
+		VkWriteDescriptorSet write = vks::initializers::writeDescriptorSet(
+			shadowPass_.cameraDescriptorSets[i],
+			VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+			CAMERA_BINDING,
+			&shadowPass_.cameraUniformBuffers[i].descriptor);
+		vkUpdateDescriptorSets(device, 1, &write, 0, nullptr);
+	}
 
 	std::array<VkDescriptorSetLayout, SET_COUNT> descriptorSetLayouts = {
 		enviroment_->descriptorSetLayout,
@@ -230,66 +374,75 @@ bool VulkanGLTFSampleViewer::createShadowPassResources()
 		mtlFac_->getDescriptorSetLayout(),
 		model_->skeletonDSLayout
 	};
-	VkPipelineLayoutCreateInfo pipelineLayoutCI = vks::initializers::pipelineLayoutCreateInfo(descriptorSetLayouts.data(), descriptorSetLayouts.size());
-	std::vector<VkPushConstantRange> pushConstantRanges = {
-		vks::initializers::pushConstantRange(VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, sizeof(PushConsts), 0),
-	};
-	pipelineLayoutCI.pushConstantRangeCount = static_cast<uint32_t>(pushConstantRanges.size());
-	pipelineLayoutCI.pPushConstantRanges = pushConstantRanges.data();
-	VK_CHECK_RESULT(vkCreatePipelineLayout(device, &pipelineLayoutCI, nullptr, &shadowPass_.pipelineLayout));
-
-	VkPipelineVertexInputStateCreateInfo vertexInputStateCI = vks::initializers::pipelineVertexInputStateCreateInfo();
-	const std::vector<VkVertexInputBindingDescription> vertexInputBindings = {
-		vks::initializers::vertexInputBindingDescription(0, sizeof(AnimatedModel::Vertex), VK_VERTEX_INPUT_RATE_VERTEX),
-	};
-	auto vertexAttributes = model_->getVertexAttributesDesc();
-	vertexInputStateCI.vertexBindingDescriptionCount = static_cast<uint32_t>(vertexInputBindings.size());
-	vertexInputStateCI.pVertexBindingDescriptions = vertexInputBindings.data();
-	vertexInputStateCI.vertexAttributeDescriptionCount = static_cast<uint32_t>(vertexAttributes.size());
-	vertexInputStateCI.pVertexAttributeDescriptions = vertexAttributes.data();
-
-	VkPipelineInputAssemblyStateCreateInfo inputAssemblyStateCI = vks::initializers::pipelineInputAssemblyStateCreateInfo(VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, 0, VK_FALSE);
-	VkPipelineRasterizationStateCreateInfo rasterizationStateCI = vks::initializers::pipelineRasterizationStateCreateInfo(
-		VK_POLYGON_MODE_FILL, VK_CULL_MODE_BACK_BIT, VK_FRONT_FACE_COUNTER_CLOCKWISE, 0);
-	VkPipelineDepthStencilStateCreateInfo depthStencilStateCI = vks::initializers::pipelineDepthStencilStateCreateInfo(
-		VK_TRUE, VK_TRUE, VK_COMPARE_OP_LESS_OR_EQUAL);
-	VkPipelineViewportStateCreateInfo viewportStateCI = vks::initializers::pipelineViewportStateCreateInfo(1, 1, 0);
-	VkPipelineMultisampleStateCreateInfo multisampleStateCI = vks::initializers::pipelineMultisampleStateCreateInfo(VK_SAMPLE_COUNT_1_BIT, 0);
-	const std::vector<VkDynamicState> dynamicStateEnables = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR };
-	VkPipelineDynamicStateCreateInfo dynamicStateCI = vks::initializers::pipelineDynamicStateCreateInfo(
-		dynamicStateEnables.data(), static_cast<uint32_t>(dynamicStateEnables.size()), 0);
-	VkPipelineColorBlendStateCreateInfo colorBlendStateCI = vks::initializers::pipelineColorBlendStateCreateInfo(0, nullptr);
-
-	VkPipelineShaderStageCreateInfo shaderStage = shaderMgr_->loadShaderStage("shadow_caster.vert", modelShaderMacros_);
-	std::vector<VkSpecializationMapEntry> constantEntries;
-	constantEntries.reserve(ConstantValue::kCount);
-	for (size_t constantId = 0; constantId < ConstantValue::kCount; ++constantId) {
-		constantEntries.push_back(vks::initializers::specializationMapEntry(
-			static_cast<uint32_t>(constantId),
-			static_cast<uint32_t>(sizeof(int) * constantId),
-			sizeof(int)));
+	{
+		VkPipelineLayoutCreateInfo pipelineLayoutCI = vks::initializers::pipelineLayoutCreateInfo(descriptorSetLayouts.data(), descriptorSetLayouts.size());
+		std::vector<VkPushConstantRange> pushConstantRanges = {
+			vks::initializers::pushConstantRange(VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, sizeof(PushConsts), 0),
+		};
+		pipelineLayoutCI.pushConstantRangeCount = static_cast<uint32_t>(pushConstantRanges.size());
+		pipelineLayoutCI.pPushConstantRanges = pushConstantRanges.data();
+		VK_CHECK_RESULT(vkCreatePipelineLayout(device, &pipelineLayoutCI, nullptr, &shadowPass_.pipelineLayout));
 	}
-	VkSpecializationInfo specInfo = vks::initializers::specializationInfo(constantEntries, constantValue_.byteSize(), constantValue_.data());
-	shaderStage.pSpecializationInfo = &specInfo;
 
-	VkGraphicsPipelineCreateInfo pipelineCI = vks::initializers::pipelineCreateInfo(shadowPass_.pipelineLayout, shadowPass_.framebuffer->renderPass, 0);
-	pipelineCI.pVertexInputState = &vertexInputStateCI;
-	pipelineCI.pInputAssemblyState = &inputAssemblyStateCI;
-	pipelineCI.pRasterizationState = &rasterizationStateCI;
-	pipelineCI.pColorBlendState = &colorBlendStateCI;
-	pipelineCI.pMultisampleState = &multisampleStateCI;
-	pipelineCI.pViewportState = &viewportStateCI;
-	pipelineCI.pDepthStencilState = &depthStencilStateCI;
-	pipelineCI.pDynamicState = &dynamicStateCI;
-	pipelineCI.stageCount = 1;
-	pipelineCI.pStages = &shaderStage;
-	VK_CHECK_RESULT(vkCreateGraphicsPipelines(device, pipelineCache, 1, &pipelineCI, nullptr, &shadowPass_.pipeline));
+	{
+		VkPipelineVertexInputStateCreateInfo vertexInputStateCI = vks::initializers::pipelineVertexInputStateCreateInfo();
+		const std::vector<VkVertexInputBindingDescription> vertexInputBindings = {
+			vks::initializers::vertexInputBindingDescription(0, sizeof(AnimatedModel::Vertex), VK_VERTEX_INPUT_RATE_VERTEX),
+		};
+		auto vertexAttributes = model_->getVertexAttributesDesc();
+		vertexInputStateCI.vertexBindingDescriptionCount = static_cast<uint32_t>(vertexInputBindings.size());
+		vertexInputStateCI.pVertexBindingDescriptions = vertexInputBindings.data();
+		vertexInputStateCI.vertexAttributeDescriptionCount = static_cast<uint32_t>(vertexAttributes.size());
+		vertexInputStateCI.pVertexAttributeDescriptions = vertexAttributes.data();
+
+		VkPipelineInputAssemblyStateCreateInfo inputAssemblyStateCI = vks::initializers::pipelineInputAssemblyStateCreateInfo(VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, 0, VK_FALSE);
+		VkPipelineRasterizationStateCreateInfo rasterizationStateCI = vks::initializers::pipelineRasterizationStateCreateInfo(
+			VK_POLYGON_MODE_FILL, VK_CULL_MODE_BACK_BIT, VK_FRONT_FACE_COUNTER_CLOCKWISE, 0);
+		VkPipelineDepthStencilStateCreateInfo depthStencilStateCI = vks::initializers::pipelineDepthStencilStateCreateInfo(
+			VK_TRUE, VK_TRUE, VK_COMPARE_OP_LESS_OR_EQUAL);
+		VkPipelineViewportStateCreateInfo viewportStateCI = vks::initializers::pipelineViewportStateCreateInfo(1, 1, 0);
+		VkPipelineMultisampleStateCreateInfo multisampleStateCI = vks::initializers::pipelineMultisampleStateCreateInfo(VK_SAMPLE_COUNT_1_BIT, 0);
+		const std::vector<VkDynamicState> dynamicStateEnables = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR };
+		VkPipelineDynamicStateCreateInfo dynamicStateCI = vks::initializers::pipelineDynamicStateCreateInfo(
+			dynamicStateEnables.data(), static_cast<uint32_t>(dynamicStateEnables.size()), 0);
+		VkPipelineColorBlendStateCreateInfo colorBlendStateCI = vks::initializers::pipelineColorBlendStateCreateInfo(0, nullptr);
+
+		VkPipelineShaderStageCreateInfo shaderStage = shaderMgr_->loadShaderStage("shadow_caster.vert", modelShaderMacros_);
+		std::vector<VkSpecializationMapEntry> constantEntries;
+		constantEntries.reserve(ConstantValue::kCount);
+		for (size_t constantId = 0; constantId < ConstantValue::kCount; ++constantId) {
+			constantEntries.push_back(vks::initializers::specializationMapEntry(
+				static_cast<uint32_t>(constantId),
+				static_cast<uint32_t>(sizeof(int) * constantId),
+				sizeof(int)));
+		}
+		VkSpecializationInfo specInfo = vks::initializers::specializationInfo(constantEntries, constantValue_.byteSize(), constantValue_.data());
+		shaderStage.pSpecializationInfo = &specInfo;
+
+		VkGraphicsPipelineCreateInfo pipelineCI = vks::initializers::pipelineCreateInfo(shadowPass_.pipelineLayout, shadowPass_.renderPass, 0);
+		pipelineCI.pVertexInputState = &vertexInputStateCI;
+		pipelineCI.pInputAssemblyState = &inputAssemblyStateCI;
+		pipelineCI.pRasterizationState = &rasterizationStateCI;
+		pipelineCI.pColorBlendState = &colorBlendStateCI;
+		pipelineCI.pMultisampleState = &multisampleStateCI;
+		pipelineCI.pViewportState = &viewportStateCI;
+		pipelineCI.pDepthStencilState = &depthStencilStateCI;
+		pipelineCI.pDynamicState = &dynamicStateCI;
+		pipelineCI.stageCount = 1;
+		pipelineCI.pStages = &shaderStage;
+		VK_CHECK_RESULT(vkCreateGraphicsPipelines(device, pipelineCache, 1, &pipelineCI, nullptr, &shadowPass_.pipeline));
+	}
+
 	if (debugLabel_) {
-		debugLabel_->setRenderPass(shadowPass_.framebuffer->renderPass, "ShadowPass.RenderPass");
-		debugLabel_->setFramebuffer(shadowPass_.framebuffer->framebuffer, "ShadowPass.Framebuffer");
-		debugLabel_->setImage(shadowPass_.framebuffer->attachments[0].image, "ShadowPass.Depth.Image");
-		debugLabel_->setImageView(shadowPass_.framebuffer->attachments[0].view, "ShadowPass.Depth.View");
-		debugLabel_->setBuffer(shadowPass_.cameraUniformBuffer.buffer, "ShadowPass.Camera.UBO");
+		debugLabel_->setRenderPass(shadowPass_.renderPass, "ShadowPass.RenderPass");
+		debugLabel_->setImage(shadowPass_.depthImage, "ShadowPass.Depth.Image");
+		debugLabel_->setImageView(shadowPass_.depthArrayView, "ShadowPass.Depth.ArrayView");
+		debugLabel_->setSampler(shadowPass_.depthSampler, "ShadowPass.Depth.Sampler");
+		for (uint32_t i = 0; i < SHADOW_CASCADE_MAX; ++i) {
+			debugLabel_->setImageView(shadowPass_.depthLayerViews[i], "ShadowPass.Depth.LayerView." + std::to_string(i));
+			debugLabel_->setFramebuffer(shadowPass_.framebuffers[i], "ShadowPass.Framebuffer." + std::to_string(i));
+			debugLabel_->setBuffer(shadowPass_.cameraUniformBuffers[i].buffer, "ShadowPass.Camera.UBO." + std::to_string(i));
+		}
 		debugLabel_->setPipelineLayout(shadowPass_.pipelineLayout, "ShadowPass.PipelineLayout");
 		debugLabel_->setPipeline(shadowPass_.pipeline, "ShadowPass.Pipeline");
 	}
@@ -300,7 +453,28 @@ bool VulkanGLTFSampleViewer::createShadowPassResources()
 
 void VulkanGLTFSampleViewer::updateShadowCamera()
 {
-	if (!model_ || !lightMgr_ || !shadowPass_.cameraUniformBuffer.buffer || !userCamera_) return;
+	if (!lightMgr_ || !userCamera_) return;
+
+	const uint32_t cascadeCount = std::clamp(shadowPass_.cascadeCount, 1u, uint32_t(SHADOW_CASCADE_MAX));
+	shadowPass_.cascadeCount = cascadeCount;
+	for (uint32_t i = 0; i < SHADOW_CASCADE_MAX; ++i) {
+		lightMgr_->params.u_ShadowViewProjection[i] = glm::mat4(1.0f);
+	}
+
+	const float nearClip = std::max(0.01f, userCamera_->getNearClip());
+	float farClip = userCamera_->getFarClip();
+	farClip = std::max(nearClip + 0.01f, std::min(farClip, std::max(nearClip + 1.0f, shadowPass_.maxDistance)));
+
+	std::array<float, SHADOW_CASCADE_MAX> cascadeSplits = {};
+	buildCascadeSplits(nearClip, farClip, cascadeCount, shadowPass_.splitLambda, cascadeSplits);
+	lightMgr_->params.u_ShadowCascadeCount = static_cast<int>(cascadeCount);
+	lightMgr_->params.u_ShadowCascadeBlend = 0.0f;
+	lightMgr_->params.u_ShadowMaxDistance = farClip;
+	lightMgr_->params.u_ShadowSplitLambda = shadowPass_.splitLambda;
+	lightMgr_->params.u_ShadowCascadeSplits = glm::vec4(farClip);
+	for (uint32_t i = 0; i < cascadeCount; ++i) {
+		lightMgr_->params.u_ShadowCascadeSplits[i] = cascadeSplits[i];
+	}
 
 	glm::vec3 lightDir = glm::normalize(glm::vec3(-0.6f, -1.0f, -0.2f));
 	for (int i = 0; i < lightMgr_->params.u_LightCount; ++i) {
@@ -328,143 +502,172 @@ void VulkanGLTFSampleViewer::updateShadowCamera()
 	}
 	if (visibleObjectBoxes.empty()) return;
 
-	std::vector<glm::vec3> receiverPoints;
-	receiverPoints.reserve(visibleObjectBoxes.size() * 8);
-	for (const auto& box : visibleObjectBoxes) {
-		const auto corners = getBBoxCorners(box);
-		receiverPoints.insert(receiverPoints.end(), corners.begin(), corners.end());
-	}
-
-	BoundingBox receiverBBox;
-	for (const auto& p : receiverPoints) receiverBBox.merge(p);
-	const glm::vec3 receiverCenter = receiverBBox.center();
-	float receiverRadius = 0.0f;
-	for (const auto& p : receiverPoints) {
-		receiverRadius = std::max(receiverRadius, glm::length(p - receiverCenter));
-	}
-	receiverRadius = std::max(receiverRadius, 1.0f);
-
-	glm::vec3 eye = receiverCenter - lightDir * (receiverRadius * 2.0f + 1.0f);
-	const glm::vec3 up = (std::abs(glm::dot(lightDir, glm::vec3(0.0f, 1.0f, 0.0f))) > 0.99f)
+	const glm::mat4 viewMatrix = userCamera_->getViewMatrix();
+	const glm::vec3 upRef = (std::abs(glm::dot(lightDir, glm::vec3(0.0f, 1.0f, 0.0f))) > 0.99f)
 		? glm::vec3(1.0f, 0.0f, 0.0f)
 		: glm::vec3(0.0f, 1.0f, 0.0f);
-	glm::mat4 lightView = glm::lookAt(eye, receiverCenter, up);
 
-	glm::vec3 lsMin(std::numeric_limits<float>::max());
-	glm::vec3 lsMax(-std::numeric_limits<float>::max());
-	for (const auto& point : receiverPoints) {
-		glm::vec3 p = glm::vec3(lightView * glm::vec4(point, 1.0f));
-		lsMin = glm::min(lsMin, p);
-		lsMax = glm::max(lsMax, p);
+	for (uint32_t cascadeIndex = 0; cascadeIndex < cascadeCount; ++cascadeIndex) {
+		const float cascadeNear = (cascadeIndex == 0) ? nearClip : cascadeSplits[cascadeIndex - 1];
+		const float cascadeFar = cascadeSplits[cascadeIndex];
+
+		std::vector<glm::vec3> receiverPoints;
+		receiverPoints.reserve(visibleObjectBoxes.size() * 8);
+		for (const auto& box : visibleObjectBoxes) {
+			if (!intersectsViewDepthRange(box, viewMatrix, cascadeNear, cascadeFar)) continue;
+			const auto corners = getBBoxCorners(box);
+			receiverPoints.insert(receiverPoints.end(), corners.begin(), corners.end());
+		}
+		if (receiverPoints.empty()) {
+			for (const auto& box : visibleObjectBoxes) {
+				const auto corners = getBBoxCorners(box);
+				receiverPoints.insert(receiverPoints.end(), corners.begin(), corners.end());
+			}
+		}
+		if (receiverPoints.empty()) continue;
+
+		BoundingBox receiverBBox;
+		for (const auto& p : receiverPoints) receiverBBox.merge(p);
+		const glm::vec3 receiverCenter = receiverBBox.center();
+		float receiverRadius = 0.0f;
+		for (const auto& p : receiverPoints) {
+			receiverRadius = std::max(receiverRadius, glm::length(p - receiverCenter));
+		}
+		receiverRadius = std::max(receiverRadius, 1.0f);
+
+		glm::vec3 eye = receiverCenter - lightDir * (receiverRadius * 2.0f + 1.0f);
+		glm::mat4 lightView = glm::lookAt(eye, receiverCenter, upRef);
+
+		glm::vec3 lsMin(std::numeric_limits<float>::max());
+		glm::vec3 lsMax(-std::numeric_limits<float>::max());
+		for (const auto& point : receiverPoints) {
+			const glm::vec3 p = glm::vec3(lightView * glm::vec4(point, 1.0f));
+			lsMin = glm::min(lsMin, p);
+			lsMax = glm::max(lsMax, p);
+		}
+
+		const float candidateNearDepth = std::max(0.0f, -lsMax.z);
+		const float candidateReceiverFarDepth = std::max(candidateNearDepth + 0.001f, -lsMin.z);
+		const float casterExtrusion = std::max(2.0f, cascadeFar - cascadeNear);
+		const float candidateFarDepth = candidateReceiverFarDepth + casterExtrusion;
+
+		float stabilizedNearDepth = candidateNearDepth;
+		float stabilizedFarDepth = candidateFarDepth;
+		if (shadowZHysteresis_) {
+			applyShadowZHysteresis(
+				candidateNearDepth, candidateFarDepth,
+				shadowZDeadZoneRatio_,
+				shadowZNearTightenRatio_,
+				shadowZFarTightenRatio_,
+				shadowZNearTightenMinStep_,
+				shadowZFarTightenMinStep_,
+				shadowPass_.zHysteresisValidByCascade[cascadeIndex],
+				shadowPass_.zNearDepthByCascade[cascadeIndex],
+				shadowPass_.zFarDepthByCascade[cascadeIndex],
+				stabilizedNearDepth, stabilizedFarDepth);
+		} else {
+			shadowPass_.zHysteresisValidByCascade[cascadeIndex] = false;
+			shadowPass_.zNearDepthByCascade[cascadeIndex] = candidateNearDepth;
+			shadowPass_.zFarDepthByCascade[cascadeIndex] = candidateFarDepth;
+		}
+
+		eye += lightDir * stabilizedNearDepth;
+		const glm::vec3 lookAtTarget = receiverCenter + lightDir * stabilizedNearDepth;
+		lightView = glm::lookAt(eye, lookAtTarget, upRef);
+
+		lsMin = glm::vec3(std::numeric_limits<float>::max());
+		lsMax = glm::vec3(-std::numeric_limits<float>::max());
+		for (const auto& point : receiverPoints) {
+			const glm::vec3 p = glm::vec3(lightView * glm::vec4(point, 1.0f));
+			lsMin = glm::min(lsMin, p);
+			lsMax = glm::max(lsMax, p);
+		}
+
+		const float extentX = std::max(0.001f, lsMax.x - lsMin.x);
+		const float extentY = std::max(0.001f, lsMax.y - lsMin.y);
+		const float xyPadding = std::max(extentX, extentY) * 0.02f;
+		float left = lsMin.x - xyPadding;
+		float right = lsMax.x + xyPadding;
+		float bottom = lsMin.y - xyPadding;
+		float top = lsMax.y + xyPadding;
+		if (shadowTexelSnapping_) applyTexelSnapping(left, right, bottom, top, shadowPass_.mapSize);
+
+		const float nearPlane = 0.001f;
+		const float farPlane = std::max(nearPlane + 1.0f, stabilizedFarDepth - stabilizedNearDepth);
+		glm::mat4 lightProj = glm::ortho(left, right, bottom, top, nearPlane, farPlane);
+		lightProj[1][1] *= -1.0f;
+
+		auto& cameraParams = shadowPass_.cascadeCameraParams[cascadeIndex];
+		cameraParams.u_ViewMatrix = lightView;
+		cameraParams.u_ProjectionMatrix = lightProj;
+		cameraParams.u_Camera = eye;
+		cameraParams.u_Exposure = 1.0f;
+		lightMgr_->params.u_ShadowViewProjection[cascadeIndex] = lightProj * lightView;
+
+		auto& cameraUbo = shadowPass_.cameraUniformBuffers[cascadeIndex];
+		if (cameraUbo.buffer) {
+			VK_CHECK_RESULT(cameraUbo.map());
+			std::memcpy(cameraUbo.mapped, &cameraParams, sizeof(cameraParams));
+			cameraUbo.unmap();
+		}
 	}
 
-	const float candidateNearDepth = std::max(0.0f, -lsMax.z);
-	const float candidateReceiverFarDepth = std::max(candidateNearDepth + 0.001f, -lsMin.z);
-	const float casterExtrusion = std::max(2.0f, candidateReceiverFarDepth - candidateNearDepth);
-	const float candidateFarDepth = candidateReceiverFarDepth + casterExtrusion;
-
-	float stabilizedNearDepth = candidateNearDepth;
-	float stabilizedFarDepth = candidateFarDepth;
-	if (shadowZHysteresis_) {
-		applyShadowZHysteresis(
-			candidateNearDepth, candidateFarDepth,
-			shadowZDeadZoneRatio_,
-			shadowZNearTightenRatio_,
-			shadowZFarTightenRatio_,
-			shadowZNearTightenMinStep_,
-			shadowZFarTightenMinStep_,
-			shadowPass_.zHysteresisValid,
-			shadowPass_.zNearDepth, shadowPass_.zFarDepth,
-			stabilizedNearDepth, stabilizedFarDepth);
-	} else {
-		shadowPass_.zHysteresisValid = false;
-		shadowPass_.zNearDepth = candidateNearDepth;
-		shadowPass_.zFarDepth = candidateFarDepth;
-	}
-
-	eye += lightDir * stabilizedNearDepth;
-	const glm::vec3 lookAtTarget = receiverCenter + lightDir * stabilizedNearDepth;
-	lightView = glm::lookAt(eye, lookAtTarget, up);
-
-	lsMin = glm::vec3(std::numeric_limits<float>::max());
-	lsMax = glm::vec3(-std::numeric_limits<float>::max());
-	for (const auto& point : receiverPoints) {
-		glm::vec3 p = glm::vec3(lightView * glm::vec4(point, 1.0f));
-		lsMin = glm::min(lsMin, p);
-		lsMax = glm::max(lsMax, p);
-	}
-
-	const float extentX = std::max(0.001f, lsMax.x - lsMin.x);
-	const float extentY = std::max(0.001f, lsMax.y - lsMin.y);
-	const float xyPadding = std::max(extentX, extentY) * 0.02f;
-	float left = lsMin.x - xyPadding;
-	float right = lsMax.x + xyPadding;
-	float bottom = lsMin.y - xyPadding;
-	float top = lsMax.y + xyPadding;
-	if (shadowTexelSnapping_) applyTexelSnapping(left, right, bottom, top, shadowPass_.mapSize);
-
-	const float nearPlane = 0.001f;
-	const float farPlane = std::max(nearPlane + 1.0f, stabilizedFarDepth - stabilizedNearDepth);
-	glm::mat4 lightProj = glm::ortho(left, right, bottom, top, nearPlane, farPlane);
-	lightProj[1][1] *= -1.0f;
-
-	shadowPass_.cameraParams.u_ViewMatrix = lightView;
-	shadowPass_.cameraParams.u_ProjectionMatrix = lightProj;
-	shadowPass_.cameraParams.u_Camera = eye;
-	shadowPass_.cameraParams.u_Exposure = 1.0f;
-	lightMgr_->params.u_ShadowViewProjection = lightProj * lightView;
 	lightMgr_->params.u_ShadowEnabled = 1;
 	lightMgr_->uploadParams2Gpu();
-
-	VK_CHECK_RESULT(shadowPass_.cameraUniformBuffer.map());
-	memcpy(shadowPass_.cameraUniformBuffer.mapped, &shadowPass_.cameraParams, sizeof(shadowPass_.cameraParams));
-	shadowPass_.cameraUniformBuffer.unmap();
 }
 
 void VulkanGLTFSampleViewer::recordShadowCasterPass(VkCommandBuffer cmd, std::vector<SceneDrawBatch>& sceneBatches)
 {
-	if (!shadowPass_.pipeline || !shadowPass_.pipelineLayout || !shadowPass_.framebuffer) return;
+	if (!shadowPass_.pipeline || !shadowPass_.pipelineLayout || !shadowPass_.renderPass) return;
 
 	updateShadowCamera();
 
-	VkClearValue clearValue{};
-	clearValue.depthStencil = { 1.0f, 0 };
+	const uint32_t cascadeCount = std::clamp(shadowPass_.cascadeCount, 1u, uint32_t(SHADOW_CASCADE_MAX));
+	const VkViewport viewport = vks::initializers::viewport(
+		static_cast<float>(shadowPass_.mapSize),
+		static_cast<float>(shadowPass_.mapSize),
+		0.0f, 1.0f);
+	const VkRect2D scissor = vks::initializers::rect2D(shadowPass_.mapSize, shadowPass_.mapSize, 0, 0);
 
-	VkRenderPassBeginInfo renderPassBeginInfo = vks::initializers::renderPassBeginInfo();
-	renderPassBeginInfo.renderPass = shadowPass_.framebuffer->renderPass;
-	renderPassBeginInfo.renderArea.offset = { 0, 0 };
-	renderPassBeginInfo.renderArea.extent = { shadowPass_.mapSize, shadowPass_.mapSize };
-	renderPassBeginInfo.clearValueCount = 1;
-	renderPassBeginInfo.pClearValues = &clearValue;
-	renderPassBeginInfo.framebuffer = shadowPass_.framebuffer->framebuffer;
+	for (uint32_t cascadeIndex = 0; cascadeIndex < cascadeCount; ++cascadeIndex) {
+		if (!shadowPass_.framebuffers[cascadeIndex]) continue;
+		if (!shadowPass_.cameraDescriptorSets[cascadeIndex]) continue;
 
-	vkCmdBeginRenderPass(cmd, &renderPassBeginInfo, VK_SUBPASS_CONTENTS_INLINE);
-	{
-		const VkViewport viewport = vks::initializers::viewport(
-			static_cast<float>(shadowPass_.mapSize),
-			static_cast<float>(shadowPass_.mapSize),
-			0.0f, 1.0f);
-		vkCmdSetViewport(cmd, 0, 1, &viewport);
+		VkClearValue clearValue{};
+		clearValue.depthStencil = { 1.0f, 0 };
 
-		const VkRect2D scissor = vks::initializers::rect2D(shadowPass_.mapSize, shadowPass_.mapSize, 0, 0);
-		vkCmdSetScissor(cmd, 0, 1, &scissor);
+		VkRenderPassBeginInfo renderPassBeginInfo = vks::initializers::renderPassBeginInfo();
+		renderPassBeginInfo.renderPass = shadowPass_.renderPass;
+		renderPassBeginInfo.renderArea.offset = { 0, 0 };
+		renderPassBeginInfo.renderArea.extent = { shadowPass_.mapSize, shadowPass_.mapSize };
+		renderPassBeginInfo.clearValueCount = 1;
+		renderPassBeginInfo.pClearValues = &clearValue;
+		renderPassBeginInfo.framebuffer = shadowPass_.framebuffers[cascadeIndex];
 
-		vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, shadowPass_.pipeline);
-		vkCmdBindDescriptorSets(
-			cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-			shadowPass_.pipelineLayout,
-			CAMERA_SET, 1, &shadowPass_.cameraDescriptorSet,
-			0, nullptr);
+		if (debugLabel_) debugLabel_->beginCmdLabel(cmd, "ShadowPass.Cascade." + std::to_string(cascadeIndex));
+		vkCmdBeginRenderPass(cmd, &renderPassBeginInfo, VK_SUBPASS_CONTENTS_INLINE);
+		{
+			vkCmdSetViewport(cmd, 0, 1, &viewport);
+			vkCmdSetScissor(cmd, 0, 1, &scissor);
 
-		for (auto& batch : sceneBatches) {
-			if (!batch.model) continue;
-			VkDeviceSize offsets[1] = { 0 };
-			vkCmdBindVertexBuffers(cmd, 0, 1, &batch.model->vertices.buffer, offsets);
-			vkCmdBindIndexBuffer(cmd, batch.model->indices.buffer, 0, VK_INDEX_TYPE_UINT32);
-			for (auto& drawable : batch.drawables.opaqueQueue_) drawable.draw(cmd, shadowPass_.pipelineLayout);
-			for (auto& drawable : batch.drawables.transmissionQueue_) drawable.draw(cmd, shadowPass_.pipelineLayout);
-			for (auto& drawable : batch.drawables.transparentQueue_) drawable.draw(cmd, shadowPass_.pipelineLayout);
+			vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, shadowPass_.pipeline);
+			vkCmdBindDescriptorSets(
+				cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+				shadowPass_.pipelineLayout,
+				CAMERA_SET, 1, &shadowPass_.cameraDescriptorSets[cascadeIndex],
+				0, nullptr);
+
+			for (auto& batch : sceneBatches) {
+				if (!batch.model) continue;
+				VkDeviceSize offsets[1] = { 0 };
+				vkCmdBindVertexBuffers(cmd, 0, 1, &batch.model->vertices.buffer, offsets);
+				vkCmdBindIndexBuffer(cmd, batch.model->indices.buffer, 0, VK_INDEX_TYPE_UINT32);
+				for (auto& drawable : batch.drawables.opaqueQueue_) drawable.draw(cmd, shadowPass_.pipelineLayout);
+				for (auto& drawable : batch.drawables.transmissionQueue_) drawable.draw(cmd, shadowPass_.pipelineLayout);
+				for (auto& drawable : batch.drawables.transparentQueue_) drawable.draw(cmd, shadowPass_.pipelineLayout);
+			}
 		}
+		vkCmdEndRenderPass(cmd);
+		if (debugLabel_) debugLabel_->endCmdLabel(cmd);
 	}
-	vkCmdEndRenderPass(cmd);
 }

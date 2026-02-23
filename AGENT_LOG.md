@@ -835,3 +835,22 @@ The floor should automatically fit object size while keeping manual XZ stretch c
 
 ### Notes
 - 已执行 `cmake --build build --target GLTFSampleViewer --config Debug`，构建通过。
+
+## 2026-02-10
+
+### Task
+完成 CSM 阴影主链路接入（不做级联过渡），打通 C++ 资源路径与 GLSL 采样路径。
+
+### Changes
+- 重写 `VulkanGLTFSampleViewerShadow.cpp`：改为深度数组贴图、每级 framebuffer/相机 UBO、逐级录制 shadow caster pass。
+- `updateShadowCamera()` 改为按级联计算 split、可见物体 AABB 驱动 receiver、支持 texel snapping 与每级 Z hysteresis。
+- 对齐 C++/GLSL `LightUniforms` 的 CSM 字段，并补齐 16 字节对齐填充。
+- UI `Shadow` 栏新增级联参数（`Shadow Cascades`、`Shadow Split Lambda`、`Shadow Max Distance`），并改为重置级联滞回状态数组。
+- 清理 `shadow_caster.vert` 中乱码注释，重新编译 `GLTFSampleViewer` shader。
+
+### Rationale
+先把 CSM 的资源生命周期、矩阵更新和采样路径全部闭环，保证后续再叠加 PCF/VSM 细节和稳定化策略时不需要返工底层结构。
+
+### Notes
+- 已执行 `cmake --build build --target GLTFSampleViewer --config Debug`，构建通过。
+- 已执行 `python shaders/glsl/GLTFSampleViewer/compileshaders.py`，编译通过。

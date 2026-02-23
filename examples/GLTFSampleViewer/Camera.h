@@ -57,6 +57,10 @@ public:
 	void setCurrentIndex(int currentIndex);
 	int getCurrentIndex() const { return cameraIndex_; }
 	std::vector<std::string> getCameraNames() const;
+	float getNearClip() const;
+	float getFarClip() const;
+	mat4 getViewMatrix() const;
+	mat4 getProjectionMatrix() const;
 	mat4 getViewProjectionMatrix() const;
 
 	void zoomBy(float value);

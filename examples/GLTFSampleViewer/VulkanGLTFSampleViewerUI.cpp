@@ -297,6 +297,9 @@ void VulkanGLTFSampleViewer::OnUpdateUIOverlay(vks::UIOverlay* overlay)
 	const float floorYOffsetOld = floorYOffset_;
 	const bool oldShadowTexelSnapping = shadowTexelSnapping_;
 	const bool oldShadowZHysteresis = shadowZHysteresis_;
+	const uint32_t oldShadowCascadeCount = shadowPass_.cascadeCount;
+	const float oldShadowSplitLambda = shadowPass_.splitLambda;
+	const float oldShadowMaxDistance = shadowPass_.maxDistance;
 	const float oldShadowZDeadZoneRatio = shadowZDeadZoneRatio_;
 	const float oldShadowZNearTightenRatio = shadowZNearTightenRatio_;
 	const float oldShadowZFarTightenRatio = shadowZFarTightenRatio_;
@@ -366,6 +369,11 @@ void VulkanGLTFSampleViewer::OnUpdateUIOverlay(vks::UIOverlay* overlay)
 	if (overlay->header("Shadow"))
 	{
 		ImGui_Combo("Shadow Mode", sShadowModes, constantValue_.shadowMode());
+		int shadowCascadeCount = static_cast<int>(shadowPass_.cascadeCount);
+		ImGui::SliderInt("Shadow Cascades", &shadowCascadeCount, 1, SHADOW_CASCADE_MAX);
+		shadowPass_.cascadeCount = static_cast<uint32_t>(shadowCascadeCount);
+		ImGui::SliderFloat("Shadow Split Lambda", &shadowPass_.splitLambda, 0.0f, 1.0f, "%.2f", 10);
+		ImGui::SliderFloat("Shadow Max Distance", &shadowPass_.maxDistance, 1.0f, 1000.0f, "%.1f", 10);
 		ImGui::SliderFloat("Shadow Bias", &lightMgr_->params.u_ShadowBias, 0.0f, 0.01f, "%.5f", 10);
 		ImGui::SliderFloat("Shadow NormalBias", &lightMgr_->params.u_ShadowNormalBias, 0.0f, 0.05f, "%.4f", 10);
 		ImGui::SliderFloat("Shadow RPDB", &lightMgr_->params.u_ShadowRpdb, 0.0f, 4.0f, "%.3f", 10);
@@ -435,12 +443,15 @@ void VulkanGLTFSampleViewer::OnUpdateUIOverlay(vks::UIOverlay* overlay)
 	}
 	if (oldShadowTexelSnapping != shadowTexelSnapping_ ||
 		oldShadowZHysteresis != shadowZHysteresis_ ||
+		oldShadowCascadeCount != shadowPass_.cascadeCount ||
+		oldShadowSplitLambda != shadowPass_.splitLambda ||
+		oldShadowMaxDistance != shadowPass_.maxDistance ||
 		oldShadowZDeadZoneRatio != shadowZDeadZoneRatio_ ||
 		oldShadowZNearTightenRatio != shadowZNearTightenRatio_ ||
 		oldShadowZFarTightenRatio != shadowZFarTightenRatio_ ||
 		oldShadowZNearTightenMinStep != shadowZNearTightenMinStep_ ||
 		oldShadowZFarTightenMinStep != shadowZFarTightenMinStep_) {
-		shadowPass_.zHysteresisValid = false;
+		for (auto& valid : shadowPass_.zHysteresisValidByCascade) valid = false;
 	}
 	if (enviromentIndex != enviromentIndexOld)
 	{
