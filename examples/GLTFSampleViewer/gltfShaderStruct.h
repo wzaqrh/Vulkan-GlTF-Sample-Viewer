@@ -87,6 +87,10 @@ static_assert(sizeof(PushConsts) == 16 * 4, "");
 #define DEBUG_VECTOR_V 130
 #define DEBUG_VECTOR_L 131
 #define DEBUG_SHADOW_CASCADE 132
+#define DEBUG_SMAA_SCENE 140
+#define DEBUG_SMAA_EDGE 141
+#define DEBUG_SMAA_BLEND 142
+#define DEBUG_SMAA_FINAL 143
 
 #define SHADOW_MODE_NONE 0
 #define SHADOW_MODE_PCF 1

@@ -216,6 +216,14 @@ void Camera1::pan(float x, float y)
 {
 	cameraList_[cameraIndex_].pan(x, y);
 }
+void Camera1::updateAspectRatio(float aspect)
+{
+	if (cameraList_.empty()) return;
+	for (auto& cam : cameraList_) {
+		cam.updateAspectRatio(aspect);
+	}
+	uploadParams2Gpu();
+}
 
 void Camera1::uploadParams2Gpu()
 {

@@ -6,6 +6,7 @@
 #include "Light.h"
 #include "Enviroment.h"
 #include "VulkanFrameBuffer.hpp"
+#include "VulkanTexture.h"
 #include "GLTFPipelineManager.h"
 #include "GLTFShaderManager.h"
 #include "GLTFDebugLabelHelper.h"
@@ -135,6 +136,33 @@ struct ShadowPassResources
 	void destroy(VkDevice device, VkDescriptorPool descriptorPool);
 };
 
+struct SMAAPassResources
+{
+	std::shared_ptr<vks::Framebuffer> sceneFramebuffer;
+	std::shared_ptr<vks::Framebuffer> edgeFramebuffer;
+	std::shared_ptr<vks::Framebuffer> blendFramebuffer;
+	vks::Texture2D areaTexture;
+	vks::Texture2D searchTexture;
+
+	VkDescriptorSetLayout descriptorSetLayout = VK_NULL_HANDLE;
+	VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
+	VkDescriptorSet edgeDescriptorSet = VK_NULL_HANDLE;
+	VkDescriptorSet blendDescriptorSet = VK_NULL_HANDLE;
+	VkDescriptorSet neighborhoodDescriptorSet = VK_NULL_HANDLE;
+	VkDescriptorSet debugSceneDescriptorSet = VK_NULL_HANDLE;
+	VkDescriptorSet debugEdgeDescriptorSet = VK_NULL_HANDLE;
+	VkDescriptorSet debugBlendDescriptorSet = VK_NULL_HANDLE;
+
+	VkPipeline edgePipeline = VK_NULL_HANDLE;
+	VkPipeline blendPipeline = VK_NULL_HANDLE;
+	VkPipeline neighborhoodPipeline = VK_NULL_HANDLE;
+	VkPipeline debugDisplayPipeline = VK_NULL_HANDLE;
+
+	bool isReady = false;
+
+	void destroy(VkDevice device, VkDescriptorPool descriptorPool);
+};
+
 class VulkanGLTFSampleViewer : public VulkanExampleBase
 {
 public:
@@ -188,6 +216,8 @@ public:
 	bool useSampleShading_ = false;
 	VkSampleCountFlagBits sampleCount_ = VK_SAMPLE_COUNT_1_BIT;
 	ShadowPassResources shadowPass_;
+	SMAAPassResources smaaPass_;
+	bool smaaEnabled_ = false;
 
 	std::shared_ptr<vks::Framebuffer> opaqueFramebuffer_;
 	bool hasTransmission_ = false;
@@ -214,6 +244,7 @@ public:
 	bool rebuildSceneModels(tinygltf::Model& gltfCamera);
 	void refreshSceneAfterModelReload(tinygltf::Model& gltfCamera, bool rebuildPipelines, bool forceReloadEnvironment);
 	bool createShadowPassResources();
+	bool createSmaaPassResources();
 	void updateShadowCamera();
 	bool initScene();
 	void preparePipelines();
@@ -225,6 +256,10 @@ public:
 	void updateScene();
 	void recordShadowCasterPass(VkCommandBuffer cmd, std::vector<SceneDrawBatch>& sceneBatches);
 	void recordVsmBlurPass(VkCommandBuffer cmd);
+	void recordSmaaEdgePass(VkCommandBuffer cmd, uint32_t passWidth, uint32_t passHeight);
+	void recordSmaaBlendPass(VkCommandBuffer cmd, uint32_t passWidth, uint32_t passHeight);
+	void recordSmaaResolvePass(VkCommandBuffer cmd, VkFramebuffer outputFramebuffer, uint32_t passWidth, uint32_t passHeight, bool drawOverlay);
+	void recordSmaaPasses(VkCommandBuffer cmd, VkFramebuffer outputFramebuffer, uint32_t passWidth, uint32_t passHeight, bool drawOverlay);
 	void recordScenePasses(VkCommandBuffer cmd, int currentBuffer);
 	void drawScene(int currentBuffer);
 	void myRrenderFrame();
@@ -232,10 +267,12 @@ public:
 	void initRenderGraph();
 	void destroyRenderGraph();
 	void renderWithRenderGraph();
-	void recordRenderGraphScene(crg::RecordContext& context, VkCommandBuffer cmd);
 	void recordRenderGraphShadowPass(VkCommandBuffer cmd);
 	void recordRenderGraphOpaquePass(VkCommandBuffer cmd);
-	void recordRenderGraphMainPass(VkCommandBuffer cmd, int currentBuffer);
+	void recordRenderGraphMainScenePass(VkCommandBuffer cmd, int currentBufferIn);
+	void recordRenderGraphSmaaEdgePass(VkCommandBuffer cmd);
+	void recordRenderGraphSmaaBlendPass(VkCommandBuffer cmd);
+	void recordRenderGraphSmaaResolvePass(VkCommandBuffer cmd, int currentBufferIn);
 #pragma endregion
 
 	bool reloadEnviroment();

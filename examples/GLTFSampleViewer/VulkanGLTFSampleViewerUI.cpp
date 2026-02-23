@@ -225,6 +225,10 @@ static std::map<int, std::string> sDebugChannels =
 	{DEBUG_VECTOR_V, "Vector V"},
 	{DEBUG_VECTOR_L, "Vector L"},
 	{DEBUG_SHADOW_CASCADE, "Shadow Cascade"},
+	{DEBUG_SMAA_SCENE, "SMAA Scene"},
+	{DEBUG_SMAA_EDGE, "SMAA Edge"},
+	{DEBUG_SMAA_BLEND, "SMAA Blend"},
+	{DEBUG_SMAA_FINAL, "SMAA Final"},
 };
 static std::map<int, std::string> sToneMappings =
 {
@@ -312,6 +316,7 @@ void VulkanGLTFSampleViewer::OnUpdateUIOverlay(vks::UIOverlay* overlay)
 	const float oldShadowZFarTightenRatio = shadowZFarTightenRatio_;
 	const float oldShadowZNearTightenMinStep = shadowZNearTightenMinStep_;
 	const float oldShadowZFarTightenMinStep = shadowZFarTightenMinStep_;
+	const bool oldSmaaEnabled = smaaEnabled_;
 	int animationIndex = model_->getAnimationIndex();
 	int cameraIndex = userCamera_->getCurrentIndex();
 	ConstantValue oldConstantValue = constantValue_;
@@ -320,7 +325,7 @@ void VulkanGLTFSampleViewer::OnUpdateUIOverlay(vks::UIOverlay* overlay)
 	{
 		ImGui_Combo("Model", vector2map(sModelAssets), modelIndex);
 		overlay->checkBox("glTF-Binary", &isGlb);
-#ifdef _WIN32
+	#ifdef _WIN32
 		if (ImGui::Button("Open Model File...")) {
 			std::string initPath;
 			ImGuiIOHelper::readValueApp("GLTFSampleViewer", "LastModelFile", initPath);
@@ -335,7 +340,7 @@ void VulkanGLTFSampleViewer::OnUpdateUIOverlay(vks::UIOverlay* overlay)
 				}
 			}
 		}
-#endif
+	#endif
 		if (!modelFilleName_.empty()) ImGui::TextWrapped("Model: %s", modelFilleName_.c_str());
 		ImGui::DragFloat2("Floor Scale XZ", &floorScaleXZ_.x, 0.01f, 0.1f, 64.0f, "%.2f");
 		ImGui::DragFloat("Floor Y Offset", &floorYOffset_, 0.001f, -1.0f, 1.0f, "%.3f");
@@ -357,6 +362,7 @@ void VulkanGLTFSampleViewer::OnUpdateUIOverlay(vks::UIOverlay* overlay)
 		ImGui_Combo("Cameras", vector2map(userCamera_->getCameraNames()), cameraIndex);
 		ImGui::SliderFloat("Exposure", &userCamera_->Exposure, 0.001f, 64.0f, "%.2f", 2);
 		ImGui_Combo("Tone Map", sToneMappings, constantValue_.toneMap());
+		overlay->checkBox("Enable SMAA", &smaaEnabled_);
 		ImGui::InputText("Shader Macros", shaderMacroInput_.data(), shaderMacroInput_.size());
 		ImGui::SameLine();
 		if (ImGui::Button("Apply Macros")) {
@@ -446,6 +452,10 @@ void VulkanGLTFSampleViewer::OnUpdateUIOverlay(vks::UIOverlay* overlay)
 	if (oldConstantValue != constantValue_)
 	{
 		preparePipelines();
+	}
+	if (oldSmaaEnabled != smaaEnabled_) {
+		if (smaaEnabled_) createSmaaPassResources();
+		else smaaPass_.destroy(device, descriptorPool);
 	}
 	if (userCamera_->getCurrentIndex() != cameraIndex)
 	{

@@ -328,7 +328,11 @@ if (USE_PUNCTUAL != 0)
 	else g_finalColor = vec4(toneMap(color * u_Exposure), baseColor.a);
 	
     // Debug views:
-    if (DEBUG != DEBUG_NONE)
+    if (DEBUG != DEBUG_NONE &&
+        DEBUG != DEBUG_SMAA_SCENE &&
+        DEBUG != DEBUG_SMAA_EDGE &&
+        DEBUG != DEBUG_SMAA_BLEND &&
+        DEBUG != DEBUG_SMAA_FINAL)
     {
         g_finalColor = vec4(1.0);
      

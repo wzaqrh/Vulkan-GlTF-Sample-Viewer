@@ -92,6 +92,7 @@ void VulkanGLTFSampleViewer::recordScenePasses(VkCommandBuffer cmd, int currentB
 	const auto* sky_pipe = pipelineMgr_->findSkyboxPipeline(constantValue_, skyboxShaderMacros_);
 	const auto* sky_linear_pipe = pipelineMgr_->findSkyboxPipeline(linearConstant, skyboxShaderMacros_);
 	SAFE_ASSERT(mdl_pipe && mdl_linear_pipe && sky_pipe && sky_linear_pipe);
+	const bool useSmaaPass = smaaEnabled_ && smaaPass_.isReady;
 
 	auto func_bindPipeline = [&](const GLTFPipelineSet& mpipe) {
 		// bind pipeline
@@ -164,39 +165,88 @@ void VulkanGLTFSampleViewer::recordScenePasses(VkCommandBuffer cmd, int currentB
 			VkImageSubresourceRange{ VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 }
 		);
 
-		func_beginPass(renderPass, width, height, frameBuffers[currentBuffer], "MainPass");
+		if (useSmaaPass)
 		{
-			if (showEnviromentMap_) {
-				func_bindPipeline(*sky_pipe);
-				func_bindVboIbo(*skyBox_);
-				for (auto& drawable : skyDQG.opaqueQueue_)
-					func_draw(drawable, *sky_pipe);
+			func_beginPass(
+				smaaPass_.sceneFramebuffer->renderPass,
+				width,
+				height,
+				smaaPass_.sceneFramebuffer->framebuffer,
+				"SMAA.ScenePass");
+			{
+				if (showEnviromentMap_) {
+					func_bindPipeline(*sky_linear_pipe);
+					func_bindVboIbo(*skyBox_);
+					for (auto& drawable : skyDQG.opaqueQueue_)
+						func_draw(drawable, *sky_linear_pipe);
+				}
+
+				func_drawModelQueues(*mdl_linear_pipe, true, true, true);
 			}
-
-			func_drawModelQueues(*mdl_pipe, true, true, true);
-
-			drawUI(cmd);
+			func_endPass();
+			recordSmaaPasses(cmd, frameBuffers[currentBuffer], width, height, true);
 		}
-		func_endPass();
+		else
+		{
+			func_beginPass(renderPass, width, height, frameBuffers[currentBuffer], "MainPass");
+			{
+				if (showEnviromentMap_) {
+					func_bindPipeline(*sky_pipe);
+					func_bindVboIbo(*skyBox_);
+					for (auto& drawable : skyDQG.opaqueQueue_)
+						func_draw(drawable, *sky_pipe);
+				}
+
+				func_drawModelQueues(*mdl_pipe, true, true, true);
+
+				drawUI(cmd);
+			}
+			func_endPass();
+		}
 	}
 	else
 	{
-		func_beginPass(renderPass, width, height, frameBuffers[currentBuffer], "MainPass");
+		if (useSmaaPass)
 		{
-			if (showEnviromentMap_) {
-				func_bindPipeline(*sky_pipe);
-				func_bindVboIbo(*skyBox_);
-				for (auto& drawable : skyDQG.opaqueQueue_)
-					func_draw(drawable, *sky_pipe);
-			}
+			func_beginPass(
+				smaaPass_.sceneFramebuffer->renderPass,
+				width,
+				height,
+				smaaPass_.sceneFramebuffer->framebuffer,
+				"SMAA.ScenePass");
+			{
+				if (showEnviromentMap_) {
+					func_bindPipeline(*sky_linear_pipe);
+					func_bindVboIbo(*skyBox_);
+					for (auto& drawable : skyDQG.opaqueQueue_)
+						func_draw(drawable, *sky_linear_pipe);
+				}
 
-			func_drawModelQueues(*mdl_pipe, true, true, true);
-			drawUI(cmd);
+				func_drawModelQueues(*mdl_linear_pipe, true, true, true);
+			}
+			func_endPass();
+			recordSmaaPasses(cmd, frameBuffers[currentBuffer], width, height, true);
 		}
-		func_endPass();
+		else
+		{
+			func_beginPass(renderPass, width, height, frameBuffers[currentBuffer], "MainPass");
+			{
+				if (showEnviromentMap_) {
+					func_bindPipeline(*sky_pipe);
+					func_bindVboIbo(*skyBox_);
+					for (auto& drawable : skyDQG.opaqueQueue_)
+						func_draw(drawable, *sky_pipe);
+				}
+
+				func_drawModelQueues(*mdl_pipe, true, true, true);
+				drawUI(cmd);
+			}
+			func_endPass();
+		}
 	}
 }
 
+#if !GLTF_USE_RENDERGRAPH
 void VulkanGLTFSampleViewer::drawScene(int currentBuffer)
 {
 	VkCommandBufferBeginInfo cmdBufInfo = vks::initializers::commandBufferBeginInfo();
@@ -204,6 +254,7 @@ void VulkanGLTFSampleViewer::drawScene(int currentBuffer)
 	recordScenePasses(drawCmdBuffers[currentBuffer], currentBuffer);
 	VK_CHECK_RESULT(vkEndCommandBuffer(drawCmdBuffers[currentBuffer]));
 }
+#endif
 
 #pragma region render
 void VulkanGLTFSampleViewer::updateScene()
@@ -341,7 +392,7 @@ void VulkanGLTFSampleViewer::recordRenderGraphOpaquePass(VkCommandBuffer cmd)
 	if (debugLabel_) debugLabel_->endCmdLabel(cmd);
 }
 
-void VulkanGLTFSampleViewer::recordRenderGraphMainPass(VkCommandBuffer cmd, int currentBufferIn)
+void VulkanGLTFSampleViewer::recordRenderGraphMainScenePass(VkCommandBuffer cmd, int currentBufferIn)
 {
 	defaultClearColor = { { 0.886f, 0.886f, 0.886f, 1.0f } };
 	auto clearValues = buildMainPassClearValues(isMSAAEnabled(), defaultClearColor);
@@ -371,8 +422,14 @@ void VulkanGLTFSampleViewer::recordRenderGraphMainPass(VkCommandBuffer cmd, int 
 		vkCmdBindIndexBuffer(cmd, mdl.indices.buffer, 0, VK_INDEX_TYPE_UINT32);
 	};
 	const auto* mdl_pipe = pipelineMgr_->findModelPipeline(constantValue_, modelShaderMacros_);
+	const auto linearConstant = constantValue_.withToneMap(TONEMAP_LINEAR);
+	const auto* mdl_linear_pipe = pipelineMgr_->findModelPipeline(linearConstant, modelShaderMacros_);
 	const auto* sky_pipe = pipelineMgr_->findSkyboxPipeline(constantValue_, skyboxShaderMacros_);
-	if (!mdl_pipe || !sky_pipe) return;
+	const auto* sky_linear_pipe = pipelineMgr_->findSkyboxPipeline(linearConstant, skyboxShaderMacros_);
+	if (!mdl_pipe || !mdl_linear_pipe || !sky_pipe || !sky_linear_pipe) return;
+	const bool useSmaaPass = smaaEnabled_ && smaaPass_.isReady;
+	const GLTFPipelineSet* activeMdlPipe = useSmaaPass ? mdl_linear_pipe : mdl_pipe;
+	const GLTFPipelineSet* activeSkyPipe = useSmaaPass ? sky_linear_pipe : sky_pipe;
 
 	auto func_bindPipeline = [&](const GLTFPipelineSet& mpipe) {
 		vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, wireframe_ ? mpipe.wireframe : mpipe.solid);
@@ -382,35 +439,68 @@ void VulkanGLTFSampleViewer::recordRenderGraphMainPass(VkCommandBuffer cmd, int 
 		drawable.draw(cmd, mpipe.layout);
 	};
 
-	VkRenderPassBeginInfo renderPassBeginInfo = vks::initializers::renderPassBeginInfo();
-	renderPassBeginInfo.renderPass = renderPass;
-	renderPassBeginInfo.renderArea.offset = { 0, 0 };
-	renderPassBeginInfo.renderArea.extent = { width, height };
-	renderPassBeginInfo.clearValueCount = static_cast<uint32_t>(clearValues.size());
-	renderPassBeginInfo.pClearValues = clearValues.data();
-	renderPassBeginInfo.framebuffer = frameBuffers[currentBufferIn];
+	auto recordMainScene = [&](VkRenderPass targetPass, VkFramebuffer targetFb, const std::string& caption, bool withOverlay) {
+		VkRenderPassBeginInfo renderPassBeginInfo = vks::initializers::renderPassBeginInfo();
+		renderPassBeginInfo.renderPass = targetPass;
+		renderPassBeginInfo.renderArea.offset = { 0, 0 };
+		renderPassBeginInfo.renderArea.extent = { width, height };
+		renderPassBeginInfo.clearValueCount = static_cast<uint32_t>(clearValues.size());
+		renderPassBeginInfo.pClearValues = clearValues.data();
+		renderPassBeginInfo.framebuffer = targetFb;
 
-	if (debugLabel_) debugLabel_->beginCmdLabel(cmd, "RGMainPass");
-	vkCmdBeginRenderPass(cmd, &renderPassBeginInfo, VK_SUBPASS_CONTENTS_INLINE);
-	{
-		if (showEnviromentMap_) {
-			func_bindPipeline(*sky_pipe);
-			func_bindVboIbo(*skyBox_);
-			for (auto& drawable : skyDQG.opaqueQueue_) func_draw(drawable, *sky_pipe);
-		}
+		if (debugLabel_) debugLabel_->beginCmdLabel(cmd, caption);
+		vkCmdBeginRenderPass(cmd, &renderPassBeginInfo, VK_SUBPASS_CONTENTS_INLINE);
+		{
+			if (showEnviromentMap_) {
+				func_bindPipeline(*activeSkyPipe);
+				func_bindVboIbo(*skyBox_);
+				for (auto& drawable : skyDQG.opaqueQueue_) func_draw(drawable, *activeSkyPipe);
+			}
 
-		func_bindPipeline(*mdl_pipe);
-		for (auto& batch : sceneBatches) {
-			if (!batch.model) continue;
-			func_bindVboIbo(*batch.model);
-			for (auto& drawable : batch.drawables.opaqueQueue_) func_draw(drawable, *mdl_pipe);
-			for (auto& drawable : batch.drawables.transmissionQueue_) func_draw(drawable, *mdl_pipe);
-			for (auto& drawable : batch.drawables.transparentQueue_) func_draw(drawable, *mdl_pipe);
+			func_bindPipeline(*activeMdlPipe);
+			for (auto& batch : sceneBatches) {
+				if (!batch.model) continue;
+				func_bindVboIbo(*batch.model);
+				for (auto& drawable : batch.drawables.opaqueQueue_) func_draw(drawable, *activeMdlPipe);
+				for (auto& drawable : batch.drawables.transmissionQueue_) func_draw(drawable, *activeMdlPipe);
+				for (auto& drawable : batch.drawables.transparentQueue_) func_draw(drawable, *activeMdlPipe);
+			}
+			if (withOverlay) drawUI(cmd);
 		}
-		drawUI(cmd);
+		vkCmdEndRenderPass(cmd);
+		if (debugLabel_) debugLabel_->endCmdLabel(cmd);
+	};
+
+	if (useSmaaPass) {
+		recordMainScene(
+			smaaPass_.sceneFramebuffer->renderPass,
+			smaaPass_.sceneFramebuffer->framebuffer,
+			"RGMainSceneToSMAA",
+			false);
+		return;
 	}
-	vkCmdEndRenderPass(cmd);
-	if (debugLabel_) debugLabel_->endCmdLabel(cmd);
+	recordMainScene(renderPass, frameBuffers[currentBufferIn], "RGMainPass", true);
+}
+
+void VulkanGLTFSampleViewer::recordRenderGraphSmaaEdgePass(VkCommandBuffer cmd)
+{
+	const bool useSmaaPass = smaaEnabled_ && smaaPass_.isReady;
+	if (!useSmaaPass) return;
+	recordSmaaEdgePass(cmd, width, height);
+}
+
+void VulkanGLTFSampleViewer::recordRenderGraphSmaaBlendPass(VkCommandBuffer cmd)
+{
+	const bool useSmaaPass = smaaEnabled_ && smaaPass_.isReady;
+	if (!useSmaaPass) return;
+	recordSmaaBlendPass(cmd, width, height);
+}
+
+void VulkanGLTFSampleViewer::recordRenderGraphSmaaResolvePass(VkCommandBuffer cmd, int currentBufferIn)
+{
+	const bool useSmaaPass = smaaEnabled_ && smaaPass_.isReady;
+	if (!useSmaaPass) return;
+	recordSmaaResolvePass(cmd, frameBuffers[currentBufferIn], width, height, true);
 }
 
 void VulkanGLTFSampleViewer::initRenderGraph()
@@ -464,6 +554,63 @@ void VulkanGLTFSampleViewer::initRenderGraph()
 	auto rgOpaqueTokenView = rgGraph_->createView(crg::ImageViewData{
 		"RGOpaqueTokenView",
 		rgOpaqueTokenImage,
+		crg::ImageViewCreateFlags::eNone,
+		crg::ImageViewType::e2D,
+		crg::PixelFormat::eR8_UNORM,
+		{ crg::ImageAspectFlags::eColor, 0u, 1u, 0u, 1u }
+	});
+	auto rgMainSceneTokenImage = rgGraph_->createImage(crg::ImageData{
+		"RGMainSceneToken",
+		crg::ImageCreateFlags::eNone,
+		crg::ImageType::e2D,
+		crg::PixelFormat::eR8_UNORM,
+		{ 1u, 1u, 1u },
+		crg::ImageUsageFlags::eTransferSrc | crg::ImageUsageFlags::eTransferDst | crg::ImageUsageFlags::eColorAttachment,
+		1u, 1u, crg::SampleCount::e1,
+		crg::ImageTiling::eOptimal,
+		crg::MemoryPropertyFlags::eDeviceLocal
+	});
+	auto rgMainSceneTokenView = rgGraph_->createView(crg::ImageViewData{
+		"RGMainSceneTokenView",
+		rgMainSceneTokenImage,
+		crg::ImageViewCreateFlags::eNone,
+		crg::ImageViewType::e2D,
+		crg::PixelFormat::eR8_UNORM,
+		{ crg::ImageAspectFlags::eColor, 0u, 1u, 0u, 1u }
+	});
+	auto rgSmaaEdgeTokenImage = rgGraph_->createImage(crg::ImageData{
+		"RGSmaaEdgeToken",
+		crg::ImageCreateFlags::eNone,
+		crg::ImageType::e2D,
+		crg::PixelFormat::eR8_UNORM,
+		{ 1u, 1u, 1u },
+		crg::ImageUsageFlags::eTransferSrc | crg::ImageUsageFlags::eTransferDst | crg::ImageUsageFlags::eColorAttachment,
+		1u, 1u, crg::SampleCount::e1,
+		crg::ImageTiling::eOptimal,
+		crg::MemoryPropertyFlags::eDeviceLocal
+	});
+	auto rgSmaaEdgeTokenView = rgGraph_->createView(crg::ImageViewData{
+		"RGSmaaEdgeTokenView",
+		rgSmaaEdgeTokenImage,
+		crg::ImageViewCreateFlags::eNone,
+		crg::ImageViewType::e2D,
+		crg::PixelFormat::eR8_UNORM,
+		{ crg::ImageAspectFlags::eColor, 0u, 1u, 0u, 1u }
+	});
+	auto rgSmaaBlendTokenImage = rgGraph_->createImage(crg::ImageData{
+		"RGSmaaBlendToken",
+		crg::ImageCreateFlags::eNone,
+		crg::ImageType::e2D,
+		crg::PixelFormat::eR8_UNORM,
+		{ 1u, 1u, 1u },
+		crg::ImageUsageFlags::eTransferSrc | crg::ImageUsageFlags::eTransferDst | crg::ImageUsageFlags::eColorAttachment,
+		1u, 1u, crg::SampleCount::e1,
+		crg::ImageTiling::eOptimal,
+		crg::MemoryPropertyFlags::eDeviceLocal
+	});
+	auto rgSmaaBlendTokenView = rgGraph_->createView(crg::ImageViewData{
+		"RGSmaaBlendTokenView",
+		rgSmaaBlendTokenImage,
 		crg::ImageViewCreateFlags::eNone,
 		crg::ImageViewType::e2D,
 		crg::PixelFormat::eR8_UNORM,
@@ -559,7 +706,7 @@ void VulkanGLTFSampleViewer::initRenderGraph()
 	if (rgTransmissionView.data) opaquePass.addOutputColourTarget(rgTransmissionView);
 	auto* opaqueDone = opaquePass.addOutputTransferImage(rgOpaqueTokenView);
 
-	auto& mainPass = rgGraph_->createPass("MainRenderPass", [this](crg::FramePass const& pass, crg::GraphContext& context, crg::RunnableGraph& graph)
+	auto& mainScenePass = rgGraph_->createPass("MainScenePass", [this](crg::FramePass const& pass, crg::GraphContext& context, crg::RunnableGraph& graph)
 	{
 		auto pipeCallbacks = []()->crg::PipelineState {
 			return crg::getPipelineState(crg::PipelineStageFlags::eColorAttachmentOutput);
@@ -571,15 +718,72 @@ void VulkanGLTFSampleViewer::initRenderGraph()
 			[this](crg::RecordContext& rec, VkCommandBuffer cmd, uint32_t)
 			{
 				(void)rec;
-				recordRenderGraphMainPass(cmd, currentBuffer);
+				recordRenderGraphMainScenePass(cmd, currentBuffer);
 			}
 		};
 		return std::make_unique<crg::RunnablePass>(pass, context, graph, callbacks);
 	});
-	mainPass.addInputTransfer(*opaqueDone);
-	if (rgTransmissionView.data) mainPass.addInputSampledImage(rgTransmissionView, 0u);
-	mainPass.addOutputColourTarget(rgOutputView);
-	(void)mainPass;
+	mainScenePass.addInputTransfer(*opaqueDone);
+	if (rgTransmissionView.data) mainScenePass.addInputSampledImage(rgTransmissionView, 0u);
+	auto* mainSceneDone = mainScenePass.addOutputTransferImage(rgMainSceneTokenView);
+
+	auto& smaaEdgePass = rgGraph_->createPass("SmaaEdgePass", [this](crg::FramePass const& pass, crg::GraphContext& context, crg::RunnableGraph& graph)
+	{
+		auto pipeCallbacks = []()->crg::PipelineState {
+			return crg::getPipelineState(crg::PipelineStageFlags::eColorAttachmentOutput);
+		};
+		crg::RunnablePass::Callbacks callbacks{
+			[](uint32_t) {},
+			crg::RunnablePass::GetPipelineStateCallback(pipeCallbacks),
+			[this](crg::RecordContext& rec, VkCommandBuffer cmd, uint32_t)
+			{
+				(void)rec;
+				recordRenderGraphSmaaEdgePass(cmd);
+			}
+		};
+		return std::make_unique<crg::RunnablePass>(pass, context, graph, callbacks);
+	});
+	smaaEdgePass.addInputTransfer(*mainSceneDone);
+	auto* smaaEdgeDone = smaaEdgePass.addOutputTransferImage(rgSmaaEdgeTokenView);
+
+	auto& smaaBlendPass = rgGraph_->createPass("SmaaBlendPass", [this](crg::FramePass const& pass, crg::GraphContext& context, crg::RunnableGraph& graph)
+	{
+		auto pipeCallbacks = []()->crg::PipelineState {
+			return crg::getPipelineState(crg::PipelineStageFlags::eColorAttachmentOutput);
+		};
+		crg::RunnablePass::Callbacks callbacks{
+			[](uint32_t) {},
+			crg::RunnablePass::GetPipelineStateCallback(pipeCallbacks),
+			[this](crg::RecordContext& rec, VkCommandBuffer cmd, uint32_t)
+			{
+				(void)rec;
+				recordRenderGraphSmaaBlendPass(cmd);
+			}
+		};
+		return std::make_unique<crg::RunnablePass>(pass, context, graph, callbacks);
+	});
+	smaaBlendPass.addInputTransfer(*smaaEdgeDone);
+	auto* smaaBlendDone = smaaBlendPass.addOutputTransferImage(rgSmaaBlendTokenView);
+
+	auto& smaaResolvePass = rgGraph_->createPass("SmaaResolvePass", [this](crg::FramePass const& pass, crg::GraphContext& context, crg::RunnableGraph& graph)
+	{
+		auto pipeCallbacks = []()->crg::PipelineState {
+			return crg::getPipelineState(crg::PipelineStageFlags::eColorAttachmentOutput);
+		};
+		crg::RunnablePass::Callbacks callbacks{
+			[](uint32_t) {},
+			crg::RunnablePass::GetPipelineStateCallback(pipeCallbacks),
+			[this](crg::RecordContext& rec, VkCommandBuffer cmd, uint32_t)
+			{
+				(void)rec;
+				recordRenderGraphSmaaResolvePass(cmd, currentBuffer);
+			}
+		};
+		return std::make_unique<crg::RunnablePass>(pass, context, graph, callbacks);
+	});
+	smaaResolvePass.addInputTransfer(*smaaBlendDone);
+	smaaResolvePass.addOutputColourTarget(rgOutputView);
+	(void)smaaResolvePass;
 
 	// --- Compile RG
 	rgRunnable_ = rgGraph_->compile(*rgContext_);
@@ -613,12 +817,6 @@ void VulkanGLTFSampleViewer::renderWithRenderGraph()
 	else {
 		VK_CHECK_RESULT(result);
 	}
-}
-
-void VulkanGLTFSampleViewer::recordRenderGraphScene(crg::RecordContext& context, VkCommandBuffer cmd)
-{
-	(void)context;
-	recordScenePasses(cmd, currentBuffer);
 }
 
 #pragma endregion

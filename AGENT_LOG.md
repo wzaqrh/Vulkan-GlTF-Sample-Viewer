@@ -1035,31 +1035,185 @@ VSM éœ€è¦ moments çº¹ç†è€Œä¸æ˜¯æ·±åº¦æ¯”è¾ƒçº¹ç†ï¼Œå› æ­¤å¿…é¡»åœ¨é˜´å½± pas
 ## 2026-02-11
 
 ### Task
-Îª VSM ÒõÓ°½ÓÈëË«Í¨µÀÄ£ºý£¨BlurX + BlurY£©
+Îª VSM Ó°Ë«Í¨Ä£BlurX + BlurY
 
 ### Changes
-- ÔÚ `ShadowPassResources` ÐÂÔö VSM Ä£ºý×ÊÔ´£ºÖÐ¼ä moments Í¼Ïñ¡¢blur render pass¡¢blur framebuffers¡¢blur descriptor sets¡¢blur pipelines¡£
-- ÐÂÔö `recordVsmBlurPass()`£¬ÔÚ `recordShadowCasterPass()` ºóÖ´ÐÐÃ¿¼¶ÁªµÄ BlurX Óë BlurY¡£
-- ÐÂÔö `shadow_blur.vert`¡¢`shadow_blur.frag` ²¢½ÓÈë `compileshaders.py`£¬Éú³É¶ÔÓ¦ SPV¡£
+-  `ShadowPassResources`  VSM Ä£Ô´Ð¼ moments Í¼blur render passblur framebuffersblur descriptor setsblur pipelines
+-  `recordVsmBlurPass()` `recordShadowCasterPass()` Ö´Ã¿ BlurX  BlurY
+-  `shadow_blur.vert``shadow_blur.frag`  `compileshaders.py`É¶Ó¦ SPV
 
 ### Rationale
-VSM ½öÒÀÀµÔ­Ê¼ moments »áµ¼ÖÂÒõÓ°±ßÔµÔëÉù´óÇÒÎÈ¶¨ÐÔ²î¡£Ë«Í¨µÀ·ÖÀëÄ£ºýÔÚ³É±¾¿É¿ØµÄÇ°ÌáÏÂÏÔÖø¸ÄÉÆÒõÓ°ÖÊÁ¿£¬²¢±£³ÖÏÖÓÐ PCF/VSM ¼Ü¹¹²»±ä¡£
+VSM Ô­Ê¼ moments áµ¼Ó°ÔµÈ¶Ô²î¡£Ë«Í¨Ä£Ú³É±É¿ØµÇ°Ó° PCF/VSM Ü¹ä¡£
 
 ### Notes
-- µ±Ç° blur °ë¾¶¹Ì¶¨Îª 2£¬ºóÐø¿ÉÔÙ±©Â¶µ½ UI µ÷²Î¡£
+- Ç° blur ë¾¶Ì¶Îª 2Ù±Â¶ UI Î¡
 
 ## 2026-02-11
 
 ### Task
-ÐÞ¸´ GLTFSampleViewer ³¡¾°ÎÆÀíÎ´Éú³É mipmap µÄÎÊÌâ
+Þ¸ GLTFSampleViewer Î´ mipmap 
 
 ### Changes
-- À©Õ¹ `Texture2D::fromBuffer`£¬ÐÂÔö¿ÉÑ¡²ÎÊý `generateMipmaps`£¬Ö§³ÖÔÚÉÏ´« level0 ºóÍ¨¹ý blit Éú³ÉÕûÌõ mip Á´¡£
-- ¸ù¾Ý `generateMipmaps` Óë¸ñÊ½¿ÉÏßÐÔ¹ýÂËÄÜÁ¦¶¯Ì¬¾ö¶¨ `mipLevels`£¬²¢Í¬²½¸üÐÂ image usage¡¢sampler `maxLod`¡¢image view `levelCount`¡£
-- ÔÚ `AnimatedModel::loadTextures` µ÷ÓÃ `fromBuffer` Ê±¿ªÆô mipmap Éú³É£¨½ö³¡¾° glTF ÎÆÀíÂ·¾¶£©¡£
+- Õ¹ `Texture2D::fromBuffer`Ñ¡ `generateMipmaps`Ö§Ï´ level0 Í¨ blit  mip 
+-  `generateMipmaps` Ê½Ô¹Ì¬ `mipLevels`Í¬ image usagesampler `maxLod`image view `levelCount`
+-  `AnimatedModel::loadTextures`  `fromBuffer` Ê± mipmap É£ glTF Â·
 
 ### Rationale
-µ±Ç°³¡¾°ÎÆÀí½öÓÐ level0£¬Ô¶¾àÀë²ÉÑùÈÝÒ×³öÏÖÉÁË¸ºÍ¾â³Ý¡£Îª glTF ÎÆÀí²¹Æë mip Á´¿ÉÒÔÏÔÖø¸ÄÉÆÎÈ¶¨ÐÔºÍ»­ÖÊ£¬Í¬Ê±±£³ÖÆäËüÎÆÀí¼ÓÔØÂ·¾¶Ä¬ÈÏÐÐÎª²»±ä¡£
+Ç° level0Ô¶×³Ë¸Í¾Ý¡Îª glTF  mip È¶ÔºÍ»Ê£Í¬Ê±Â·Ä¬Îªä¡£
 
 ### Notes
-- ¹¹½¨ÑéÖ¤£º`cmake --build build --target GLTFSampleViewer --config Debug` Í¨¹ý¡£
+- Ö¤`cmake --build build --target GLTFSampleViewer --config Debug` Í¨
+## 2026-02-26
+
+### Task
+Ç¨Æ²Î¿Ä¿ SMAA É« GLTFSampleViewerÖ¤É¶ SPV
+
+### Changes
+- Ó²Î¿Ä¿Ç¨ `SMAA.h` ×¶ shaderEdgeDetection / BlendWeight / Neighborhood `shaders/glsl/GLTFSampleViewer`
+- Ç¨Æº fragment shader Ð¡ä£ºÆ³Ç°Ì²Úµ include ó¶¨£ÎªÊ½ `set/binding` SMAA ã·¨Ã¡
+-  `compileshaders.py` SMAA  shader ë£¬É¶Ó¦ `.spv`
+- Í¬Ç¨ `AreaTex.h``SearchTex.h`  `examples/GLTFSampleViewer/SMAA`Îª runtime Ô´×¼
+
+### Rationale
+É¡ã·¨É« + Ô´Ä£å¡±Ø²Ö¤Í¨É½Û½È¾Â·ß£render pass / descriptor / framebufferÇ· shader â¡£
+
+### Notes
+- Î½Ç¨ SMAA shaderÎ´Ê± pass Â·
+
+## 2026-02-26
+
+### Task
+Integrated SMAA runtime passes in GLTFSampleViewer and added DEBUG visual channels.
+
+### Changes
+- Added `VulkanGLTFSampleViewerSMAA.cpp` for SMAA resource creation and pass recording.
+- Wired SMAA into render paths (scene -> edge -> blend -> final compose).
+- Added debug channels `DEBUG_SMAA_SCENE/EDGE/BLEND/FINAL` and exposed them in UI.
+- Added `SMAADebugDisplay.vert/.frag` and updated shader compile list.
+
+### Rationale
+Enable end-to-end SMAA with direct visibility of intermediate buffers for faster debugging.
+
+### Notes
+- Verified with `cmake -S . -B build` and `cmake --build build --target GLTFSampleViewer --config Debug`.
+
+## 2026-02-26
+
+### Task
+Split SMAA in RenderGraph path into explicit passes instead of embedding all three stages inside Main pass.
+
+### Changes
+- Added `recordSmaaEdgePass`, `recordSmaaBlendPass`, `recordSmaaResolvePass`; kept `recordSmaaPasses` as non-RG wrapper.
+- Replaced `recordRenderGraphMainPass` with `recordRenderGraphMainScenePass` and added RG callbacks for SMAA edge/blend/resolve.
+- Extended `initRenderGraph` pass chain to `MainScenePass -> SmaaEdgePass -> SmaaBlendPass -> SmaaResolvePass` using transfer tokens.
+
+### Rationale
+This makes RG pass responsibilities explicit and prepares later migration where RG can fully own pass-level dependencies and transitions.
+
+### Notes
+- Verified with `cmake --build build --target GLTFSampleViewer --config Debug`.
+
+## 2026-02-26
+
+### Task
+Fix RenderPass compatibility validation error in SMAA scene rendering path.
+
+### Changes
+- Aligned `SMAA.Scene.RenderPass` external->subpass dependencies with `MainScene.RenderPass` to satisfy pipeline/render pass compatibility checks.
+- Added explicit image memory barriers before SMAA edge detection to make Scene color/depth writes visible to fragment sampling.
+
+### Rationale
+The sky/model graphics pipelines are created against `MainScene.RenderPass`; using them inside `SMAA.Scene.RenderPass` requires render-pass compatibility.
+
+### Notes
+- Kept default `sampleCount_` setting unchanged as requested (1-bit for SMAA debugging).
+- Verified build: `cmake --build build --target GLTFSampleViewer --config Debug`.
+
+## 2026-02-26
+
+### Task
+Rename SMAA shader filenames and move tone mapping/gamma to SMAA neighborhood resolve stage.
+
+### Changes
+- Renamed shader files from `MSAA*` to `SMAA*` and updated compile script + pipeline shader names.
+- Updated SMAA push constants to carry exposure and tone-map mode into resolve shader.
+- Added tone mapping functions into `SMAANeighborhoodBlending.frag` and apply tone-map/gamma in resolve output.
+- When SMAA is enabled, scene pass now uses `TONEMAP_LINEAR` pipelines so post tone-map happens in SMAA resolve.
+
+### Rationale
+SMAA should work on linear scene color and produce final display-referred output at resolve, so aliasing is reduced before tone-map/gamma conversion.
+
+### Notes
+- Kept default `sampleCount_` unchanged (1-bit) as requested for SMAA debugging.
+- Verified with `python shaders/glsl/GLTFSampleViewer/compileshaders.py` and `cmake --build build --target GLTFSampleViewer --config Debug`.
+
+## 2026-02-26
+
+### Task
+Extract a shared `tonemapping.glsl` and reuse it in glTF and SMAA resolve shaders.
+
+### Changes
+- Added `shaders/glsl/GLTFSampleViewer/tonemapping.glsl` with shared tonemap/gamma helpers.
+- Updated `gltf2_header.glsl` to include `tonemapping.glsl` and keep only local wrappers/conversions.
+- Updated `SMAANeighborhoodBlending.frag` to include `tonemapping.glsl` and call `toneMapWithExposure`.
+
+### Rationale
+Keep one tone-mapping implementation to avoid drift between main shading and SMAA resolve path.
+
+### Notes
+- Verified with shader compile script and Debug build.
+
+## 2026-02-26
+
+### Task
+?? gltf2 ???????????????????????? `gltf2_header.glsl` ???
+
+### Changes
+- ?? `shaders/glsl/GLTFSampleViewer/gltf2_constants.glsl`????? ID?set/binding??????????
+- ?? `shaders/glsl/GLTFSampleViewer/common_functions.glsl`??? `sRGBToLinear`?`toneMap` ????????????
+- ?? `shaders/glsl/GLTFSampleViewer/debug.hlsl`??? DEBUG ???????????????
+- ?? `shaders/glsl/GLTFSampleViewer/gltf2.frag` ? include ????? `gltf2_header.glsl`?`gltf2_debug.glsl`?
+- ???? GLSL?`python shaders/glsl/GLTFSampleViewer/compileshaders.py` ???
+
+### Rationale
+????/??/?????????? include????????????????????????????
+
+### Notes
+- `debug.hlsl` ??? GLSL include ?????
+
+## 2026-02-26
+
+### Task
+???? resize ? GLTFSampleViewer ????????
+
+### Changes
+- ? `VulkanExampleBase::windowResize` ?? `virtual`???????? resize ???
+- ? `VulkanGLTFSampleViewer` ??? `windowResize()`???? RenderGraph???????? swapchain ? framebuffer?
+- ? `Camera1` ?? `updateAspectRatio(float)`?? `windowResized()` ????????????????? UBO?
+- ?? `windowResized()` ?? transmission/SMAA ?????????
+
+### Rationale
+resize ???????? swapchain ???????????????? aspect???????????????????????????????????????????
+
+### Notes
+- ??? `cmake --build build --target GLTFSampleViewer --config Debug` ?????
+
+## 2026-02-26
+
+### Task
+?? GLTFSampleViewer ? resize ???????? fence ?????? swapchain ?????
+
+### Changes
+- `VulkanGLTFSampleViewer::windowResize()` ??????????? `VulkanExampleBase::windowResize()`?
+- ?? `GLTF_USE_RENDERGRAPH` ???
+  - RG ???? `rgRunnable` ?? fence?
+  - ? RG ???? `waitFences` ?? fence?
+- ?????????`swapChain.create`?depthStencil ???framebuffer ???overlay resize?
+- ? RG ???? command buffer ? wait fence ???????? swapchain image ???
+- ???? `getDestWidth()/getDestHeight()` ?????????????????
+
+### Rationale
+resize ??????? GPU ??????????? swapchain ???????????????? fence ???????? resize ???????????
+
+### Notes
+- ???????`cmake --build build --target GLTFSampleViewer --config Debug`?

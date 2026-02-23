@@ -56,6 +56,7 @@ VulkanGLTFSampleViewer::~VulkanGLTFSampleViewer()
 	if (pipelineMgr_) pipelineMgr_->destroy();
 	if (shaderMgr_) shaderMgr_->destroy();
 	shadowPass_.destroy(device, descriptorPool);
+	smaaPass_.destroy(device, descriptorPool);
 	
 	multisampleTarget_.destroy(this->device);
 	if (opaqueFramebuffer_) opaqueFramebuffer_->destroy();
@@ -103,8 +104,8 @@ static VkSampleCountFlagBits getMaxUsableSampleCount(VkPhysicalDevice physicalDe
 }
 void VulkanGLTFSampleViewer::initSettings()
 {
-	sampleCount_ = getMaxUsableSampleCount(physicalDevice);
-	//sampleCount_ = VK_SAMPLE_COUNT_1_BIT;
+	//sampleCount_ = getMaxUsableSampleCount(physicalDevice);
+	sampleCount_ = VK_SAMPLE_COUNT_1_BIT;
 	ui.rasterizationSamples = sampleCount_;
 }
 #pragma endregion
@@ -397,9 +398,11 @@ void VulkanGLTFSampleViewer::setupFrameBuffer()
 
 void VulkanGLTFSampleViewer::buildCommandBuffers()
 {
+#if !GLTF_USE_RENDERGRAPH
 	for (int i = 0; i < drawCmdBuffers.size(); ++i) {
 		drawScene(i);
 	}
+#endif
 }
 
 void VulkanGLTFSampleViewer::prepare()
@@ -817,6 +820,7 @@ void VulkanGLTFSampleViewer::preparePipelines()
 		}
 	}
 	SAFE_ASSERT(createShadowPassResources());
+	SAFE_ASSERT(createSmaaPassResources());
 }
 #pragma endregion
 
@@ -825,6 +829,7 @@ void VulkanGLTFSampleViewer::windowResized()
 {
 	destroyRenderGraph();
 	if (hasTransmission_) createOpaqueFramebuffer();
+	if (smaaEnabled_) createSmaaPassResources();
 }
 
 void VulkanGLTFSampleViewer::mouseWheeled(short wheelDelta, bool& handled)

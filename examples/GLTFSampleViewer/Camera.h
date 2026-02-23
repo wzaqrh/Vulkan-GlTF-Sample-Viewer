@@ -66,6 +66,7 @@ public:
 	void zoomBy(float value);
 	void orbit(float x, float y);
 	void pan(float x, float y);
+	void updateAspectRatio(float aspect);
 
 	void uploadParams2Gpu();
 	void uploadDescriptorSet2Gpu(std::vector<VkWriteDescriptorSet>& writeParams);
