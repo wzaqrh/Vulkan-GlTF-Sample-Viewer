@@ -59,7 +59,10 @@ VulkanGLTFSampleViewer::~VulkanGLTFSampleViewer()
 	smaaPass_.destroy(device, descriptorPool);
 	
 	multisampleTarget_.destroy(this->device);
+	if (rgTransmissionFramebuffer_) rgTransmissionFramebuffer_->destroy();
+#if !GLTF_USE_RENDERGRAPH
 	if (opaqueFramebuffer_) opaqueFramebuffer_->destroy();
+#endif
 
 	for (auto& inst : sceneModels_) {
 		if (inst.model) inst.model->destroy();
@@ -398,11 +401,7 @@ void VulkanGLTFSampleViewer::setupFrameBuffer()
 
 void VulkanGLTFSampleViewer::buildCommandBuffers()
 {
-#if !GLTF_USE_RENDERGRAPH
-	for (int i = 0; i < drawCmdBuffers.size(); ++i) {
-		drawScene(i);
-	}
-#endif
+	// 目前仅维护 RG 渲染路径，命令录制由 RenderGraph 内部管理。
 }
 
 void VulkanGLTFSampleViewer::prepare()
@@ -432,6 +431,22 @@ static EnviromentImagesPath MakeEnvImgsPath(std::string envDir, std::string envN
 	eip.sheenLutPath = envDir + "lut_sheen_E.png";
 	return eip;
 };
+
+static EnvTransmissionSource GetTransmissionSource(
+	const std::shared_ptr<vks::Framebuffer>& framebuffer,
+	bool isMSAAEnabled)
+{
+	EnvTransmissionSource source{};
+	if (!framebuffer) return source;
+	const uint32_t transmissionIndex = isMSAAEnabled ? 1u : 0u;
+	if (transmissionIndex >= framebuffer->attachments.size()) return source;
+	const auto& attachment = framebuffer->attachments[transmissionIndex];
+	source.image = attachment.image;
+	source.format = attachment.format;
+	source.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+	return source;
+}
+
 static bool LoadGltfModelFromFile(tinygltf::Model& gltfMdl, const std::string& filename)
 {
 	gltfMdl = tinygltf::Model();
@@ -551,22 +566,31 @@ void VulkanGLTFSampleViewer::refreshSceneAfterModelReload(tinygltf::Model& gltfC
 			break;
 		}
 	}
-	if (hasTransmission && !opaqueFramebuffer_) {
-		createOpaqueFramebuffer();
+	EnvTransmissionSource transmissionSource{};
+	if (hasTransmission) {
+		// RG 主路径只依赖独立 transmission 目标，避免与 legacy 对比路径共享同一离屏资源。
+		createRgTransmissionFramebuffer();
+		transmissionSource = GetTransmissionSource(rgTransmissionFramebuffer_, isMSAAEnabled());
 	}
+	else if (rgTransmissionFramebuffer_)
+	{
+		rgTransmissionFramebuffer_->destroy();
+		rgTransmissionFramebuffer_.reset();
+	}
+
 	const bool transmissionChanged = (hasTransmission != hasTransmission_);
 	if (forceReloadEnvironment || transmissionChanged) {
-		enviroment_->load(MakeEnvImgsPath(getEnviromentAssetPath(), enviromentName_), hasTransmission ? &opaqueFramebuffer_->attachments[isMSAAEnabled() ? 1 : 0] : nullptr);
+		const EnvTransmissionSource* transmissionSourcePtr =
+			(transmissionSource.image != VK_NULL_HANDLE) ? &transmissionSource : nullptr;
+		enviroment_->load(MakeEnvImgsPath(getEnviromentAssetPath(), enviromentName_), transmissionSourcePtr);
 	}
 	hasTransmission_ = hasTransmission;
-#if GLTF_USE_RENDERGRAPH
 	// 模型重载会重建 Camera/Material/Model 描述符集，RG 录制的旧命令会继续绑定旧句柄。
 	// 这里在重载模型时一并重建 RG，保证后续录制使用最新 descriptor set。
 	const bool graphNeedsRebuild = transmissionChanged || rebuildPipelines;
 	if (graphNeedsRebuild) {
 		destroyRenderGraph();
 	}
-#endif
 
 	std::vector<VkWriteDescriptorSet> writeDescriptorSet;
 	userCamera_->uploadDescriptorSet2Gpu(writeDescriptorSet);
@@ -578,12 +602,10 @@ void VulkanGLTFSampleViewer::refreshSceneAfterModelReload(tinygltf::Model& gltfC
 	vkUpdateDescriptorSets(device, static_cast<uint32_t>(writeDescriptorSet.size()), writeDescriptorSet.data(), 0, nullptr);
 	applyDebugLabelsToSceneResources();
 
-#if GLTF_USE_RENDERGRAPH
 	if (graphNeedsRebuild) {
 		// Transmission 路径或描述符句柄变化都会影响 RG 录制结果，立即重建。
 		initRenderGraph();
 	}
-#endif
 }
 
 bool VulkanGLTFSampleViewer::initScene()
@@ -618,6 +640,79 @@ bool VulkanGLTFSampleViewer::initScene()
 	refreshSceneAfterModelReload(gltfCamera, false, true);
 	return true;
 }
+void VulkanGLTFSampleViewer::createRgTransmissionFramebuffer()
+{
+	if (!rgTransmissionFramebuffer_) rgTransmissionFramebuffer_ = std::make_shared<vks::Framebuffer>(vulkanDevice);
+	rgTransmissionFramebuffer_->destroy();
+
+	rgTransmissionFramebuffer_->width = width;
+	rgTransmissionFramebuffer_->height = height;
+	if (isMSAAEnabled())
+	{
+		rgTransmissionFramebuffer_->addAttachment(vks::makeAttachmentCreateInfo(
+			width, height, swapChain.colorFormat, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT, sampleCount_,
+			VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_STORE_OP_DONT_CARE,
+			VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL
+		));
+		rgTransmissionFramebuffer_->addAttachment(vks::makeAttachmentCreateInfo(
+			width, height, swapChain.colorFormat, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_SAMPLE_COUNT_1_BIT,
+			VK_ATTACHMENT_LOAD_OP_DONT_CARE, VK_ATTACHMENT_STORE_OP_STORE,
+			VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL
+		), true);
+		rgTransmissionFramebuffer_->addAttachment(vks::makeAttachmentCreateInfo(
+			width, height, depthFormat, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, sampleCount_,
+			VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_STORE_OP_DONT_CARE,
+			VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL
+		));
+	}
+	else
+	{
+		rgTransmissionFramebuffer_->addAttachment(vks::makeAttachmentCreateInfo(
+			width, height, swapChain.colorFormat, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, sampleCount_,
+			VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_STORE_OP_STORE,
+			VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL
+		));
+		rgTransmissionFramebuffer_->addAttachment(vks::makeAttachmentCreateInfo(
+			width, height, depthFormat, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, sampleCount_,
+			VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_STORE_OP_DONT_CARE,
+			VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL
+		));
+	}
+
+	std::vector<VkSubpassDependency> dependencies(2);
+	{
+		// Depth attachment
+		auto& dependencies_0 = dependencies[0];
+		dependencies_0.srcSubpass = VK_SUBPASS_EXTERNAL;
+		dependencies_0.dstSubpass = 0;
+		dependencies_0.srcStageMask = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+		dependencies_0.dstStageMask = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+		dependencies_0.srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+		dependencies_0.dstAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT;
+		dependencies_0.dependencyFlags = 0;
+
+		// Color attachment
+		auto& dependencies_1 = dependencies[1];
+		dependencies_1.srcSubpass = VK_SUBPASS_EXTERNAL;
+		dependencies_1.dstSubpass = 0;
+		dependencies_1.srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+		dependencies_1.dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+		dependencies_1.srcAccessMask = 0;
+		dependencies_1.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT;
+		dependencies_1.dependencyFlags = 0;
+	}
+	rgTransmissionFramebuffer_->createRenderPass(dependencies);
+	if (debugLabel_) {
+		debugLabel_->setRenderPass(rgTransmissionFramebuffer_->renderPass, "RG.Transmission.RenderPass");
+		debugLabel_->setFramebuffer(rgTransmissionFramebuffer_->framebuffer, "RG.Transmission.Framebuffer");
+		for (size_t i = 0; i < rgTransmissionFramebuffer_->attachments.size(); ++i) {
+			auto& attachment = rgTransmissionFramebuffer_->attachments[i];
+			debugLabel_->setImage(attachment.image, "RG.Transmission.Attachment." + std::to_string(i) + ".Image");
+			debugLabel_->setImageView(attachment.view, "RG.Transmission.Attachment." + std::to_string(i) + ".View");
+		}
+	}
+}
+#if !GLTF_USE_RENDERGRAPH
 void VulkanGLTFSampleViewer::createOpaqueFramebuffer()
 {
 	if (!opaqueFramebuffer_) opaqueFramebuffer_ = std::make_shared<vks::Framebuffer>(vulkanDevice);
@@ -690,6 +785,7 @@ void VulkanGLTFSampleViewer::createOpaqueFramebuffer()
 		}
 	}
 }
+#endif
 
 void VulkanGLTFSampleViewer::applyDebugLabelsToSceneResources()
 {
@@ -738,7 +834,14 @@ BoundingBox VulkanGLTFSampleViewer::getSceneBoundingBox() const
 
 bool VulkanGLTFSampleViewer::reloadEnviroment()
 {
-	enviroment_->load(MakeEnvImgsPath(getEnviromentAssetPath(), enviromentName_), hasTransmission_ ? &opaqueFramebuffer_->attachments[isMSAAEnabled() ? 1 : 0] : nullptr);
+	EnvTransmissionSource transmissionSource{};
+	if (hasTransmission_) {
+		createRgTransmissionFramebuffer();
+		transmissionSource = GetTransmissionSource(rgTransmissionFramebuffer_, isMSAAEnabled());
+	}
+	const EnvTransmissionSource* transmissionSourcePtr =
+		(transmissionSource.image != VK_NULL_HANDLE) ? &transmissionSource : nullptr;
+	enviroment_->load(MakeEnvImgsPath(getEnviromentAssetPath(), enviromentName_), transmissionSourcePtr);
 
 	std::vector<VkWriteDescriptorSet> writeDescriptorSet;
 	enviroment_->uploadDescriptorSet2Gpu(writeDescriptorSet);
@@ -825,10 +928,51 @@ void VulkanGLTFSampleViewer::preparePipelines()
 #pragma endregion
 
 #pragma region WindowAndInput
+void VulkanGLTFSampleViewer::windowResize()
+{
+	if (!prepared) return;
+	prepared = false;
+	resized = true;
+
+	// RG 路径是单帧 in-flight，先等内部 fence，确保旧帧已结束再销毁 swapchain 相关资源。
+	if (rgRunnable_) VK_CHECK_RESULT(rgRunnable_->getFence().wait(UINT64_MAX));
+
+	destroyRenderGraph();
+
+	width = getDestWidth();
+	height = getDestHeight();
+	if (width == 0 || height == 0) {
+		prepared = true;
+		return;
+	}
+
+	swapChain.create(width, height, settings.vsync, settings.fullscreen);
+
+	vkDestroyImageView(device, depthStencil.view, nullptr);
+	vkDestroyImage(device, depthStencil.image, nullptr);
+	vkFreeMemory(device, depthStencil.memory, nullptr);
+	setupDepthStencil();
+
+	for (auto& fb : frameBuffers) {
+		vkDestroyFramebuffer(device, fb, nullptr);
+	}
+	setupFrameBuffer();
+
+	if (settings.overlay) ui.resize(width, height);
+
+	camera.updateAspectRatio((float)width / (float)height);
+	windowResized();
+	prepared = true;
+}
+
 void VulkanGLTFSampleViewer::windowResized()
 {
-	destroyRenderGraph();
-	if (hasTransmission_) createOpaqueFramebuffer();
+	if (userCamera_ && width > 0 && height > 0) userCamera_->updateAspectRatio((float)width / (float)height);
+	if (hasTransmission_) {
+		// 先更新 transmission 目标，再刷新环境描述符，保证采样指向新的 resize 后图像。
+		createRgTransmissionFramebuffer();
+		reloadEnviroment();
+	}
 	if (smaaEnabled_) createSmaaPassResources();
 }
 

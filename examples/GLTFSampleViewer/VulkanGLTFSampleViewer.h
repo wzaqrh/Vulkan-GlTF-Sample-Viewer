@@ -217,9 +217,12 @@ public:
 	VkSampleCountFlagBits sampleCount_ = VK_SAMPLE_COUNT_1_BIT;
 	ShadowPassResources shadowPass_;
 	SMAAPassResources smaaPass_;
-	bool smaaEnabled_ = false;
+	bool smaaEnabled_ = true;
 
+	std::shared_ptr<vks::Framebuffer> rgTransmissionFramebuffer_;
+#if !GLTF_USE_RENDERGRAPH
 	std::shared_ptr<vks::Framebuffer> opaqueFramebuffer_;
+#endif
 	bool hasTransmission_ = false;
 public:
 	VulkanGLTFSampleViewer();
@@ -237,7 +240,10 @@ public:
 
 	// Prepare and initialize uniform buffer containing shader uniforms
 	void initSettings();
+	void createRgTransmissionFramebuffer();
+#if !GLTF_USE_RENDERGRAPH
 	void createOpaqueFramebuffer();
+#endif
 	void applyDebugLabelsToSceneResources();
 	BoundingBox getSceneBoundingBox() const;
 	void buildSceneDrawBatches(std::vector<SceneDrawBatch>& sceneBatches) const;
@@ -260,8 +266,10 @@ public:
 	void recordSmaaBlendPass(VkCommandBuffer cmd, uint32_t passWidth, uint32_t passHeight);
 	void recordSmaaResolvePass(VkCommandBuffer cmd, VkFramebuffer outputFramebuffer, uint32_t passWidth, uint32_t passHeight, bool drawOverlay);
 	void recordSmaaPasses(VkCommandBuffer cmd, VkFramebuffer outputFramebuffer, uint32_t passWidth, uint32_t passHeight, bool drawOverlay);
+#if !GLTF_USE_RENDERGRAPH
 	void recordScenePasses(VkCommandBuffer cmd, int currentBuffer);
 	void drawScene(int currentBuffer);
+#endif
 	void myRrenderFrame();
 	void render() override;
 	void initRenderGraph();
@@ -277,6 +285,7 @@ public:
 
 	bool reloadEnviroment();
 	bool reloadModel();
+	void windowResize() override;
 	void windowResized() override;
 	void OnUpdateUIOverlay(vks::UIOverlay* overlay) override;
 	void loadSettingsFromIni();

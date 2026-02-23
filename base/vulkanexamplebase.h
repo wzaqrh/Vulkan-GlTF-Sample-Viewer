@@ -92,6 +92,8 @@ private:
 	std::string shaderDir = "glsl";
 protected:
 	void updateOverlay();
+	uint32_t getDestWidth() const;
+	uint32_t getDestHeight() const;
 	// Returns the path to the root of the glsl or hlsl shader directory.
 	std::string getShadersPath() const;
 
@@ -404,7 +406,7 @@ public:
 	/** @brief Loads a SPIR-V shader file for the given shader stage */
 	VkPipelineShaderStageCreateInfo loadShader(std::string fileName, VkShaderStageFlagBits stage);
 
-	void windowResize();
+	virtual void windowResize();
 
 	/** @brief Entry point for the main render loop */
 	void renderLoop();

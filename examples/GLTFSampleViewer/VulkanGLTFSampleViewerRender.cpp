@@ -39,6 +39,7 @@ void VulkanGLTFSampleViewer::buildSceneDrawBatches(std::vector<SceneDrawBatch>& 
 	}
 }
 
+#if !GLTF_USE_RENDERGRAPH
 void VulkanGLTFSampleViewer::recordScenePasses(VkCommandBuffer cmd, int currentBuffer)
 {
 	std::vector<VkClearValue> clearValues;
@@ -246,7 +247,6 @@ void VulkanGLTFSampleViewer::recordScenePasses(VkCommandBuffer cmd, int currentB
 	}
 }
 
-#if !GLTF_USE_RENDERGRAPH
 void VulkanGLTFSampleViewer::drawScene(int currentBuffer)
 {
 	VkCommandBufferBeginInfo cmdBufInfo = vks::initializers::commandBufferBeginInfo();
@@ -271,7 +271,6 @@ void VulkanGLTFSampleViewer::updateScene()
 }
 void VulkanGLTFSampleViewer::myRrenderFrame()
 {
-#if GLTF_USE_RENDERGRAPH
 	if (!rgGraph_) initRenderGraph();
 	if (!rgRunnable_) return;
 	VK_CHECK_RESULT(rgRunnable_->getFence().wait(UINT64_MAX));
@@ -285,20 +284,6 @@ void VulkanGLTFSampleViewer::myRrenderFrame()
 	updateScene();
 
 	renderWithRenderGraph();
-#else
-	VulkanExampleBase::prepareFrame();
-	VK_CHECK_RESULT(vkWaitForFences(device, 1, &waitFences[currentBuffer], VK_TRUE, UINT64_MAX));
-	VK_CHECK_RESULT(vkResetFences(device, 1, &waitFences[currentBuffer]));
-	updateOverlay();
-
-	updateScene();
-
-	drawScene(currentBuffer);
-	submitInfo.commandBufferCount = 1;
-	submitInfo.pCommandBuffers = &drawCmdBuffers[currentBuffer];
-	VK_CHECK_RESULT(vkQueueSubmit(queue, 1, &submitInfo, waitFences[currentBuffer]));
-	VulkanExampleBase::submitFrame();
-#endif
 }
 
 void VulkanGLTFSampleViewer::render()
@@ -319,7 +304,7 @@ void VulkanGLTFSampleViewer::recordRenderGraphShadowPass(VkCommandBuffer cmd)
 
 void VulkanGLTFSampleViewer::recordRenderGraphOpaquePass(VkCommandBuffer cmd)
 {
-	if (!hasTransmission_ || !opaqueFramebuffer_) return;
+	if (!hasTransmission_ || !rgTransmissionFramebuffer_) return;
 
 	defaultClearColor = { { 0.886f, 0.886f, 0.886f, 1.0f } };
 	auto clearValues = buildMainPassClearValues(isMSAAEnabled(), defaultClearColor);
@@ -371,12 +356,12 @@ void VulkanGLTFSampleViewer::recordRenderGraphOpaquePass(VkCommandBuffer cmd)
 	};
 
 	VkRenderPassBeginInfo renderPassBeginInfo = vks::initializers::renderPassBeginInfo();
-	renderPassBeginInfo.renderPass = opaqueFramebuffer_->renderPass;
+	renderPassBeginInfo.renderPass = rgTransmissionFramebuffer_->renderPass;
 	renderPassBeginInfo.renderArea.offset = { 0, 0 };
-	renderPassBeginInfo.renderArea.extent = { opaqueFramebuffer_->width, opaqueFramebuffer_->height };
+	renderPassBeginInfo.renderArea.extent = { rgTransmissionFramebuffer_->width, rgTransmissionFramebuffer_->height };
 	renderPassBeginInfo.clearValueCount = static_cast<uint32_t>(clearValues.size());
 	renderPassBeginInfo.pClearValues = clearValues.data();
-	renderPassBeginInfo.framebuffer = opaqueFramebuffer_->framebuffer;
+	renderPassBeginInfo.framebuffer = rgTransmissionFramebuffer_->framebuffer;
 
 	if (debugLabel_) debugLabel_->beginCmdLabel(cmd, "RGOpaquePass");
 	vkCmdBeginRenderPass(cmd, &renderPassBeginInfo, VK_SUBPASS_CONTENTS_INLINE);
@@ -617,16 +602,19 @@ void VulkanGLTFSampleViewer::initRenderGraph()
 		{ crg::ImageAspectFlags::eColor, 0u, 1u, 0u, 1u }
 	});
 	crg::ImageViewId rgTransmissionView{};
-	if (hasTransmission_ && opaqueFramebuffer_)
+	if (hasTransmission_)
 	{
+		if (!rgTransmissionFramebuffer_) createRgTransmissionFramebuffer();
+		if (!rgTransmissionFramebuffer_) return;
+
 		const uint32_t transmissionAttachmentIndex = isMSAAEnabled() ? 1u : 0u;
-		const auto& transmissionAttachment = opaqueFramebuffer_->attachments[transmissionAttachmentIndex];
+		const auto& transmissionAttachment = rgTransmissionFramebuffer_->attachments[transmissionAttachmentIndex];
 		auto rgTransmissionImage = rgGraph_->createImage(crg::ImageData{
 			"RGTransmissionExternal",
 			crg::ImageCreateFlags::eNone,
 			crg::ImageType::e2D,
 			crg::convert(transmissionAttachment.format),
-			{ opaqueFramebuffer_->width, opaqueFramebuffer_->height, 1u },
+			{ rgTransmissionFramebuffer_->width, rgTransmissionFramebuffer_->height, 1u },
 			crg::ImageUsageFlags::eColorAttachment | crg::ImageUsageFlags::eSampled,
 			1u, 1u, crg::SampleCount::e1,
 			crg::ImageTiling::eOptimal,

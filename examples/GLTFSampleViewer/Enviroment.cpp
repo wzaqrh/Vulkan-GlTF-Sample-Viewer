@@ -61,7 +61,7 @@ void Enviroment::reset()
 	imageCharlieEnv.destroy();
 }
 
-void Enviroment::load(EnviromentImagesPath imgs, const vks::FramebufferAttachment* transmissionFb)
+void Enviroment::load(EnviromentImagesPath imgs, const EnvTransmissionSource* transmissionSource)
 {
 	reset();
 
@@ -82,7 +82,7 @@ void Enviroment::load(EnviromentImagesPath imgs, const vks::FramebufferAttachmen
 	SAFE_ASSERT(imageCharlieLut.loadFromFile(imgs.charlieLutPath, VK_FORMAT_R8G8B8A8_UNORM, vulkanDevice_, queue_, VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, false, lutOpt));
 	SAFE_ASSERT(imageSheenELut.loadFromFile(imgs.sheenLutPath, VK_FORMAT_R8G8B8A8_UNORM, vulkanDevice_, queue_, VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, false, lutOpt));
 
-	if (transmissionFb)
+	if (transmissionSource && transmissionSource->image != VK_NULL_HANDLE && transmissionSource->format != VK_FORMAT_UNDEFINED)
 	{
 		vks::Texture2D::SamplerOption samplerOpt;
 
@@ -115,13 +115,13 @@ void Enviroment::load(EnviromentImagesPath imgs, const vks::FramebufferAttachmen
 		viewCreateInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
 		viewCreateInfo.pNext = NULL;
 		viewCreateInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
-		viewCreateInfo.format = transmissionFb->format;
+		viewCreateInfo.format = transmissionSource->format;
 		viewCreateInfo.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
 		viewCreateInfo.subresourceRange.levelCount = 1;
-		viewCreateInfo.image = transmissionFb->image;
+		viewCreateInfo.image = transmissionSource->image;
 		VK_CHECK_RESULT(vkCreateImageView(device_, &viewCreateInfo, nullptr, &transmissionTexture_.imageView));
 
-		transmissionTexture_.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+		transmissionTexture_.imageLayout = transmissionSource->imageLayout;
 	}
 
 	uploadParams2Gpu();

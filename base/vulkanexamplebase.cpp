@@ -237,6 +237,16 @@ std::string VulkanExampleBase::getShadersPath() const
 	return getShaderBasePath() + shaderDir + "/";
 }
 
+uint32_t VulkanExampleBase::getDestWidth() const
+{
+	return destWidth;
+}
+
+uint32_t VulkanExampleBase::getDestHeight() const
+{
+	return destHeight;
+}
+
 void VulkanExampleBase::createPipelineCache()
 {
 	VkPipelineCacheCreateInfo pipelineCacheCreateInfo = {};

@@ -1,6 +1,5 @@
 #pragma once
 #include "GltfShaderStruct.h"
-#include "VulkanFrameBuffer.hpp"
 
 class AnimatedModel;
 struct EnviromentImagesPath 
@@ -12,6 +11,14 @@ struct EnviromentImagesPath
 	std::string charlieLutPath;
 	std::string sheenLutPath;
 };
+
+struct EnvTransmissionSource
+{
+	VkImage image = VK_NULL_HANDLE;
+	VkFormat format = VK_FORMAT_UNDEFINED;
+	VkImageLayout imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+};
+
 class Enviroment
 {
 	vks::VulkanDevice* vulkanDevice_ = nullptr;
@@ -36,7 +43,7 @@ public:
 	Enviroment(vks::VulkanDevice* vulkanDevice, VkDescriptorPool descriptorPool, VkQueue queue);
 	~Enviroment();
 	void reset();
-	void load(EnviromentImagesPath imagePaths, const vks::FramebufferAttachment* transmissionFb = nullptr);
+	void load(EnviromentImagesPath imagePaths, const EnvTransmissionSource* transmissionSource = nullptr);
 	void destroy();
 
 	void uploadParams2Gpu();
