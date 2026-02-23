@@ -262,6 +262,13 @@ namespace crg
 		return result;
 	}
 
+	void ResourceHandler::importImage( ImageId imageId
+		, VkImage image )
+	{
+		lock_type lock( m_imagesMutex );
+		m_importedImages[imageId] = image;
+	}
+
 	ImageViewId ResourceHandler::createViewId( ImageViewData const & view )
 	{
 		lock_type lock( m_imageViewsMutex );
@@ -296,8 +303,16 @@ namespace crg
 		{
 			lock_type lock( m_imagesMutex );
 			auto [it, ins] = m_images.try_emplace( imageId, std::pair< VkImage, VkDeviceMemory >{} );
+			auto imported = m_importedImages.find( imageId );
 
-			if ( ins && context.device )
+			if ( imported != m_importedImages.end() )
+			{
+				it->second.first = imported->second;
+				it->second.second = VK_NULL_HANDLE;
+				result.resource = it->second.first;
+				result.memory = VK_NULL_HANDLE;
+			}
+			else if ( ins && context.device )
 			{
 				// Create image
 				auto createInfo = reshdl::convert( *imageId.data );
@@ -544,21 +559,23 @@ namespace crg
 	{
 		lock_type lock( m_imagesMutex );
 		auto it = m_images.find( imageId );
+		bool imported = m_importedImages.find( imageId ) != m_importedImages.end();
 
 		if ( it != m_images.end() )
 		{
-			if ( context.vkDestroyImage && it->second.first )
+			if ( !imported && context.vkDestroyImage && it->second.first )
 			{
 				context.vkDestroyImage( context.device, it->second.first, context.allocator );
 			}
 
-			if ( context.vkFreeMemory && it->second.second )
+			if ( !imported && context.vkFreeMemory && it->second.second )
 			{
 				context.vkFreeMemory( context.device, it->second.second, context.allocator );
 			}
 
 			m_images.erase( it );
 		}
+		m_importedImages.erase( imageId );
 	}
 
 	void ResourceHandler::destroyImageView( GraphContext & context

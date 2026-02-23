@@ -336,15 +336,6 @@ void VulkanGLTFSampleViewer::recordRenderGraphOpaquePass(VkCommandBuffer cmd)
 	}
 	vkCmdEndRenderPass(cmd);
 	if (debugLabel_) debugLabel_->endCmdLabel(cmd);
-
-	vks::tools::insertImageMemoryBarrier(
-		cmd,
-		opaqueFramebuffer_->attachments[isMSAAEnabled() ? 1 : 0].image,
-		VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
-		VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-		VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-		VkImageSubresourceRange{ VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 }
-	);
 }
 
 void VulkanGLTFSampleViewer::recordRenderGraphMainPass(VkCommandBuffer cmd, int currentBufferIn)
@@ -475,6 +466,32 @@ void VulkanGLTFSampleViewer::initRenderGraph()
 		crg::PixelFormat::eR8_UNORM,
 		{ crg::ImageAspectFlags::eColor, 0u, 1u, 0u, 1u }
 	});
+	crg::ImageViewId rgTransmissionView{};
+	if (hasTransmission_ && opaqueFramebuffer_)
+	{
+		const uint32_t transmissionAttachmentIndex = isMSAAEnabled() ? 1u : 0u;
+		const auto& transmissionAttachment = opaqueFramebuffer_->attachments[transmissionAttachmentIndex];
+		auto rgTransmissionImage = rgGraph_->createImage(crg::ImageData{
+			"RGTransmissionExternal",
+			crg::ImageCreateFlags::eNone,
+			crg::ImageType::e2D,
+			crg::convert(transmissionAttachment.format),
+			{ opaqueFramebuffer_->width, opaqueFramebuffer_->height, 1u },
+			crg::ImageUsageFlags::eColorAttachment | crg::ImageUsageFlags::eSampled,
+			1u, 1u, crg::SampleCount::e1,
+			crg::ImageTiling::eOptimal,
+			crg::MemoryPropertyFlags::eDeviceLocal
+		});
+		rgResources_->importImage(rgTransmissionImage, transmissionAttachment.image);
+		rgTransmissionView = rgGraph_->createView(crg::ImageViewData{
+			"RGTransmissionExternalView",
+			rgTransmissionImage,
+			crg::ImageViewCreateFlags::eNone,
+			crg::ImageViewType::e2D,
+			crg::convert(transmissionAttachment.format),
+			{ crg::ImageAspectFlags::eColor, 0u, 1u, 0u, 1u }
+		});
+	}
 
 	auto rgOutputImage = rgGraph_->createImage(crg::ImageData{
 		"RGGraphOutput",
@@ -536,6 +553,7 @@ void VulkanGLTFSampleViewer::initRenderGraph()
 		return std::make_unique<crg::RunnablePass>(pass, context, graph, callbacks);
 	});
 	opaquePass.addInputTransfer(*shadowDone);
+	if (rgTransmissionView.data) opaquePass.addOutputColourTarget(rgTransmissionView);
 	auto* opaqueDone = opaquePass.addOutputTransferImage(rgOpaqueTokenView);
 
 	auto& mainPass = rgGraph_->createPass("MainRenderPass", [this](crg::FramePass const& pass, crg::GraphContext& context, crg::RunnableGraph& graph)
@@ -556,6 +574,7 @@ void VulkanGLTFSampleViewer::initRenderGraph()
 		return std::make_unique<crg::RunnablePass>(pass, context, graph, callbacks);
 	});
 	mainPass.addInputTransfer(*opaqueDone);
+	if (rgTransmissionView.data) mainPass.addInputSampledImage(rgTransmissionView, 0u);
 	mainPass.addOutputColourTarget(rgOutputView);
 	(void)mainPass;
 

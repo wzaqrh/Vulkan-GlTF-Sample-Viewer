@@ -997,3 +997,19 @@ region 标题属于编辑器导航辅助信息，不应引入潜在编码/显示
 
 ### Notes
 - 已执行 `cmake --build build --target GLTFSampleViewer --config Debug`，构建通过。
+## 2026-02-11
+
+### Task
+让 RG 路径接管 transmission 颜色图的布局迁移，移除 `recordRenderGraphOpaquePass` 手写 barrier。
+
+### Changes
+- 在 `RenderGraph::ResourceHandler` 新增外部图像导入接口 `importImage(ImageId, VkImage)`，并在销毁阶段区分导入图与内部创建图，避免错误释放外部 `VkImage`。
+- 在 `initRenderGraph()` 中把 `opaqueFramebuffer` 的 transmission 颜色附件导入 RG，建立 `OpaquePass` 输出颜色目标与 `MainPass` sampled 输入依赖。
+- 删除 `recordRenderGraphOpaquePass()` 内对 transmission 图的 `insertImageMemoryBarrier`。
+- 在 `refreshSceneAfterModelReload()` 增加 `hasTransmission_` 变化检测，变化时销毁 RG 以强制按新场景状态重建图。
+
+### Rationale
+要让 RG 真正承担资源状态管理，关键是把真实读写资源纳入图依赖；仅靠 token pass 顺序无法替代图像布局迁移。导入外部图后，RG 才能在 pass 边界自动生成颜色写入到采样读取的过渡。
+
+### Notes
+- 已执行 `cmake --build build --target GLTFSampleViewer --config Debug`，构建通过。

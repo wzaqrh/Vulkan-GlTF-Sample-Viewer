@@ -50,6 +50,8 @@ namespace crg
 		CRG_API BufferViewId createViewId( BufferViewData const & view );
 		CRG_API ImageId createImageId( ImageData const & img );
 		CRG_API ImageViewId createViewId( ImageViewData const & view );
+		CRG_API void importImage( ImageId imageId
+			, VkImage image );
 
 		CRG_API CreatedT< VkBuffer > createBuffer( GraphContext & context
 			, BufferId bufferId );
@@ -88,6 +90,7 @@ namespace crg
 		BufferViewMap m_bufferViews;
 		mutable std::mutex m_imagesMutex;
 		ImageIdDataOwnerCont m_imageIds;
+		std::map< ImageId, VkImage > m_importedImages;
 		mutable std::mutex m_imageViewsMutex;
 		ImageViewIdDataOwnerCont m_imageViewIds;
 		ImageMemoryMap m_images;

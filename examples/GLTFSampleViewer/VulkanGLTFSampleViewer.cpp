@@ -551,10 +551,12 @@ void VulkanGLTFSampleViewer::refreshSceneAfterModelReload(tinygltf::Model& gltfC
 	if (hasTransmission && !opaqueFramebuffer_) {
 		createOpaqueFramebuffer();
 	}
-	if (forceReloadEnvironment || hasTransmission != hasTransmission_) {
+	const bool transmissionChanged = (hasTransmission != hasTransmission_);
+	if (forceReloadEnvironment || transmissionChanged) {
 		enviroment_->load(MakeEnvImgsPath(getEnviromentAssetPath(), enviromentName_), hasTransmission ? &opaqueFramebuffer_->attachments[isMSAAEnabled() ? 1 : 0] : nullptr);
 	}
 	hasTransmission_ = hasTransmission;
+	if (transmissionChanged) destroyRenderGraph();
 
 	std::vector<VkWriteDescriptorSet> writeDescriptorSet;
 	userCamera_->uploadDescriptorSet2Gpu(writeDescriptorSet);
