@@ -24,6 +24,10 @@ namespace crg
 	class RunnableGraph;
 	class RecordContext;
 }
+namespace vks
+{
+	struct VulkanDevice;
+}
 
 struct MultiSampleTarget 
 {
@@ -77,6 +81,25 @@ struct ShadowPassResources
 	std::array<float, SHADOW_CASCADE_MAX> zNearDepthByCascade{};
 	std::array<float, SHADOW_CASCADE_MAX> zFarDepthByCascade{};
 
+	bool createDepthImage(VkDevice device, vks::VulkanDevice* vulkanDevice, VkFormat depthFormat);
+	bool createDepthImageViews(VkDevice device, VkFormat depthFormat);
+	bool createDepthSampler(VkDevice device);
+	bool createRenderPass(VkDevice device, VkFormat depthFormat);
+	bool createFramebuffers(VkDevice device);
+	bool createCascadeCameraResources(
+		VkDevice device,
+		vks::VulkanDevice* vulkanDevice,
+		VkDescriptorPool descriptorPoolIn,
+		VkDescriptorSetLayout cameraDescriptorSetLayout);
+	bool createPipelineLayout(VkDevice device, const std::array<VkDescriptorSetLayout, SET_COUNT>& descriptorSetLayouts);
+	bool createPipeline(
+		VkDevice device,
+		VkPipelineCache pipelineCache,
+		GLTFShaderManager* shaderMgr,
+		AnimatedModel* model,
+		const ShaderMacros& shaderMacros,
+		const ConstantValue& constantValue);
+	void applyDebugLabels(GLTFDebugLabelHelper* debugLabel) const;
 	void destroy(VkDevice device, VkDescriptorPool descriptorPool);
 };
 

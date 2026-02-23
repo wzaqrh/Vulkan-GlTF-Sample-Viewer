@@ -184,6 +184,271 @@ bool intersectsViewDepthRange(const BoundingBox& bbox, const glm::mat4& viewMatr
 }
 }
 
+bool ShadowPassResources::createDepthImage(VkDevice device, vks::VulkanDevice* vulkanDevice, VkFormat depthFormat)
+{
+	assert(device);
+	assert(vulkanDevice);
+
+	VkImageCreateInfo imageInfo = vks::initializers::imageCreateInfo();
+	imageInfo.imageType = VK_IMAGE_TYPE_2D;
+	imageInfo.format = depthFormat;
+	imageInfo.extent = { mapSize, mapSize, 1 };
+	imageInfo.mipLevels = 1;
+	imageInfo.arrayLayers = SHADOW_CASCADE_MAX;
+	imageInfo.samples = VK_SAMPLE_COUNT_1_BIT;
+	imageInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
+	imageInfo.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+	imageInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+	imageInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+	VK_CHECK_RESULT(vkCreateImage(device, &imageInfo, nullptr, &depthImage));
+
+	VkMemoryRequirements memReqs{};
+	vkGetImageMemoryRequirements(device, depthImage, &memReqs);
+	VkMemoryAllocateInfo memAlloc = vks::initializers::memoryAllocateInfo();
+	memAlloc.allocationSize = memReqs.size;
+	memAlloc.memoryTypeIndex = vulkanDevice->getMemoryType(memReqs.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+	VK_CHECK_RESULT(vkAllocateMemory(device, &memAlloc, nullptr, &depthMemory));
+	VK_CHECK_RESULT(vkBindImageMemory(device, depthImage, depthMemory, 0));
+	return true;
+}
+
+bool ShadowPassResources::createDepthImageViews(VkDevice device, VkFormat depthFormat)
+{
+	assert(device);
+	assert(depthImage);
+
+	VkImageViewCreateInfo viewInfo = vks::initializers::imageViewCreateInfo();
+	viewInfo.image = depthImage;
+	viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
+	viewInfo.format = depthFormat;
+	viewInfo.subresourceRange.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
+	viewInfo.subresourceRange.baseMipLevel = 0;
+	viewInfo.subresourceRange.levelCount = 1;
+	viewInfo.subresourceRange.baseArrayLayer = 0;
+	viewInfo.subresourceRange.layerCount = SHADOW_CASCADE_MAX;
+	VK_CHECK_RESULT(vkCreateImageView(device, &viewInfo, nullptr, &depthArrayView));
+
+	for (uint32_t i = 0; i < SHADOW_CASCADE_MAX; ++i) {
+		viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
+		viewInfo.subresourceRange.baseArrayLayer = i;
+		viewInfo.subresourceRange.layerCount = 1;
+		VK_CHECK_RESULT(vkCreateImageView(device, &viewInfo, nullptr, &depthLayerViews[i]));
+	}
+	return true;
+}
+
+bool ShadowPassResources::createDepthSampler(VkDevice device)
+{
+	assert(device);
+
+	VkSamplerCreateInfo samplerCI = vks::initializers::samplerCreateInfo();
+	samplerCI.magFilter = VK_FILTER_LINEAR;
+	samplerCI.minFilter = VK_FILTER_LINEAR;
+	samplerCI.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+	samplerCI.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
+	samplerCI.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
+	samplerCI.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
+	samplerCI.maxAnisotropy = 1.0f;
+	samplerCI.compareEnable = VK_FALSE;
+	samplerCI.minLod = 0.0f;
+	samplerCI.maxLod = 1.0f;
+	samplerCI.borderColor = VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE;
+	VK_CHECK_RESULT(vkCreateSampler(device, &samplerCI, nullptr, &depthSampler));
+	return true;
+}
+
+bool ShadowPassResources::createRenderPass(VkDevice device, VkFormat depthFormat)
+{
+	assert(device);
+
+	VkAttachmentDescription attachment{};
+	attachment.format = depthFormat;
+	attachment.samples = VK_SAMPLE_COUNT_1_BIT;
+	attachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+	attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+	attachment.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+	attachment.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+	attachment.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+	attachment.finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+
+	VkAttachmentReference depthRef{};
+	depthRef.attachment = 0;
+	depthRef.layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+
+	VkSubpassDescription subpass{};
+	subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+	subpass.pDepthStencilAttachment = &depthRef;
+
+	std::array<VkSubpassDependency, 2> dependencies{};
+	dependencies[0].srcSubpass = VK_SUBPASS_EXTERNAL;
+	dependencies[0].dstSubpass = 0;
+	dependencies[0].srcStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+	dependencies[0].dstStageMask = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+	dependencies[0].srcAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+	dependencies[0].dstAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+	dependencies[0].dependencyFlags = VK_DEPENDENCY_BY_REGION_BIT;
+
+	dependencies[1].srcSubpass = 0;
+	dependencies[1].dstSubpass = VK_SUBPASS_EXTERNAL;
+	dependencies[1].srcStageMask = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+	dependencies[1].dstStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+	dependencies[1].srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+	dependencies[1].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+	dependencies[1].dependencyFlags = VK_DEPENDENCY_BY_REGION_BIT;
+
+	VkRenderPassCreateInfo renderPassInfo = vks::initializers::renderPassCreateInfo();
+	renderPassInfo.attachmentCount = 1;
+	renderPassInfo.pAttachments = &attachment;
+	renderPassInfo.subpassCount = 1;
+	renderPassInfo.pSubpasses = &subpass;
+	renderPassInfo.dependencyCount = static_cast<uint32_t>(dependencies.size());
+	renderPassInfo.pDependencies = dependencies.data();
+	VK_CHECK_RESULT(vkCreateRenderPass(device, &renderPassInfo, nullptr, &renderPass));
+	return true;
+}
+
+bool ShadowPassResources::createFramebuffers(VkDevice device)
+{
+	assert(device);
+	assert(renderPass);
+
+	for (uint32_t i = 0; i < SHADOW_CASCADE_MAX; ++i) {
+		VkFramebufferCreateInfo frameBufferCI = vks::initializers::framebufferCreateInfo();
+		frameBufferCI.renderPass = renderPass;
+		frameBufferCI.attachmentCount = 1;
+		frameBufferCI.pAttachments = &depthLayerViews[i];
+		frameBufferCI.width = mapSize;
+		frameBufferCI.height = mapSize;
+		frameBufferCI.layers = 1;
+		VK_CHECK_RESULT(vkCreateFramebuffer(device, &frameBufferCI, nullptr, &framebuffers[i]));
+	}
+	return true;
+}
+
+bool ShadowPassResources::createCascadeCameraResources(
+	VkDevice device,
+	vks::VulkanDevice* vulkanDevice,
+	VkDescriptorPool descriptorPoolIn,
+	VkDescriptorSetLayout cameraDescriptorSetLayout)
+{
+	assert(device);
+	assert(vulkanDevice);
+	assert(descriptorPoolIn);
+	assert(cameraDescriptorSetLayout);
+
+	for (uint32_t i = 0; i < SHADOW_CASCADE_MAX; ++i) {
+		VkDescriptorSetAllocateInfo allocInfo = vks::initializers::descriptorSetAllocateInfo(descriptorPoolIn, &cameraDescriptorSetLayout, 1);
+		VK_CHECK_RESULT(vkAllocateDescriptorSets(device, &allocInfo, &cameraDescriptorSets[i]));
+		VK_CHECK_RESULT(vulkanDevice->createBuffer(
+			VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
+			VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+			&cameraUniformBuffers[i],
+			sizeof(CameraUniforms)));
+
+		VkWriteDescriptorSet write = vks::initializers::writeDescriptorSet(
+			cameraDescriptorSets[i],
+			VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+			CAMERA_BINDING,
+			&cameraUniformBuffers[i].descriptor);
+		vkUpdateDescriptorSets(device, 1, &write, 0, nullptr);
+	}
+	return true;
+}
+
+bool ShadowPassResources::createPipelineLayout(VkDevice device, const std::array<VkDescriptorSetLayout, SET_COUNT>& descriptorSetLayouts)
+{
+	assert(device);
+
+	VkPipelineLayoutCreateInfo pipelineLayoutCI = vks::initializers::pipelineLayoutCreateInfo(descriptorSetLayouts.data(), descriptorSetLayouts.size());
+	std::vector<VkPushConstantRange> pushConstantRanges = {
+		vks::initializers::pushConstantRange(VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, sizeof(PushConsts), 0),
+	};
+	pipelineLayoutCI.pushConstantRangeCount = static_cast<uint32_t>(pushConstantRanges.size());
+	pipelineLayoutCI.pPushConstantRanges = pushConstantRanges.data();
+	VK_CHECK_RESULT(vkCreatePipelineLayout(device, &pipelineLayoutCI, nullptr, &pipelineLayout));
+	return true;
+}
+
+bool ShadowPassResources::createPipeline(
+	VkDevice device,
+	VkPipelineCache pipelineCache,
+	GLTFShaderManager* shaderMgr,
+	AnimatedModel* model,
+	const ShaderMacros& shaderMacros,
+	const ConstantValue& constantValue)
+{
+	assert(device);
+	assert(pipelineLayout);
+	assert(renderPass);
+	assert(shaderMgr);
+	assert(model);
+
+	VkPipelineVertexInputStateCreateInfo vertexInputStateCI = vks::initializers::pipelineVertexInputStateCreateInfo();
+	const std::vector<VkVertexInputBindingDescription> vertexInputBindings = {
+		vks::initializers::vertexInputBindingDescription(0, sizeof(AnimatedModel::Vertex), VK_VERTEX_INPUT_RATE_VERTEX),
+	};
+	auto vertexAttributes = model->getVertexAttributesDesc();
+	vertexInputStateCI.vertexBindingDescriptionCount = static_cast<uint32_t>(vertexInputBindings.size());
+	vertexInputStateCI.pVertexBindingDescriptions = vertexInputBindings.data();
+	vertexInputStateCI.vertexAttributeDescriptionCount = static_cast<uint32_t>(vertexAttributes.size());
+	vertexInputStateCI.pVertexAttributeDescriptions = vertexAttributes.data();
+
+	VkPipelineInputAssemblyStateCreateInfo inputAssemblyStateCI = vks::initializers::pipelineInputAssemblyStateCreateInfo(VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, 0, VK_FALSE);
+	VkPipelineRasterizationStateCreateInfo rasterizationStateCI = vks::initializers::pipelineRasterizationStateCreateInfo(
+		VK_POLYGON_MODE_FILL, VK_CULL_MODE_BACK_BIT, VK_FRONT_FACE_COUNTER_CLOCKWISE, 0);
+	VkPipelineDepthStencilStateCreateInfo depthStencilStateCI = vks::initializers::pipelineDepthStencilStateCreateInfo(
+		VK_TRUE, VK_TRUE, VK_COMPARE_OP_LESS_OR_EQUAL);
+	VkPipelineViewportStateCreateInfo viewportStateCI = vks::initializers::pipelineViewportStateCreateInfo(1, 1, 0);
+	VkPipelineMultisampleStateCreateInfo multisampleStateCI = vks::initializers::pipelineMultisampleStateCreateInfo(VK_SAMPLE_COUNT_1_BIT, 0);
+	const std::vector<VkDynamicState> dynamicStateEnables = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR };
+	VkPipelineDynamicStateCreateInfo dynamicStateCI = vks::initializers::pipelineDynamicStateCreateInfo(
+		dynamicStateEnables.data(), static_cast<uint32_t>(dynamicStateEnables.size()), 0);
+	VkPipelineColorBlendStateCreateInfo colorBlendStateCI = vks::initializers::pipelineColorBlendStateCreateInfo(0, nullptr);
+
+	VkPipelineShaderStageCreateInfo shaderStage = shaderMgr->loadShaderStage("shadow_caster.vert", shaderMacros);
+	std::vector<VkSpecializationMapEntry> constantEntries;
+	constantEntries.reserve(ConstantValue::kCount);
+	for (size_t constantId = 0; constantId < ConstantValue::kCount; ++constantId) {
+		constantEntries.push_back(vks::initializers::specializationMapEntry(
+			static_cast<uint32_t>(constantId),
+			static_cast<uint32_t>(sizeof(int) * constantId),
+			sizeof(int)));
+	}
+	VkSpecializationInfo specInfo = vks::initializers::specializationInfo(constantEntries, constantValue.byteSize(), constantValue.data());
+	shaderStage.pSpecializationInfo = &specInfo;
+
+	VkGraphicsPipelineCreateInfo pipelineCI = vks::initializers::pipelineCreateInfo(pipelineLayout, renderPass, 0);
+	pipelineCI.pVertexInputState = &vertexInputStateCI;
+	pipelineCI.pInputAssemblyState = &inputAssemblyStateCI;
+	pipelineCI.pRasterizationState = &rasterizationStateCI;
+	pipelineCI.pColorBlendState = &colorBlendStateCI;
+	pipelineCI.pMultisampleState = &multisampleStateCI;
+	pipelineCI.pViewportState = &viewportStateCI;
+	pipelineCI.pDepthStencilState = &depthStencilStateCI;
+	pipelineCI.pDynamicState = &dynamicStateCI;
+	pipelineCI.stageCount = 1;
+	pipelineCI.pStages = &shaderStage;
+	VK_CHECK_RESULT(vkCreateGraphicsPipelines(device, pipelineCache, 1, &pipelineCI, nullptr, &pipeline));
+	return true;
+}
+
+void ShadowPassResources::applyDebugLabels(GLTFDebugLabelHelper* debugLabel) const
+{
+	if (!debugLabel) return;
+
+	debugLabel->setRenderPass(renderPass, "ShadowPass.RenderPass");
+	debugLabel->setImage(depthImage, "ShadowPass.Depth.Image");
+	debugLabel->setImageView(depthArrayView, "ShadowPass.Depth.ArrayView");
+	debugLabel->setSampler(depthSampler, "ShadowPass.Depth.Sampler");
+	for (uint32_t i = 0; i < SHADOW_CASCADE_MAX; ++i) {
+		debugLabel->setImageView(depthLayerViews[i], "ShadowPass.Depth.LayerView." + std::to_string(i));
+		debugLabel->setFramebuffer(framebuffers[i], "ShadowPass.Framebuffer." + std::to_string(i));
+		debugLabel->setBuffer(cameraUniformBuffers[i].buffer, "ShadowPass.Camera.UBO." + std::to_string(i));
+	}
+	debugLabel->setPipelineLayout(pipelineLayout, "ShadowPass.PipelineLayout");
+	debugLabel->setPipeline(pipeline, "ShadowPass.Pipeline");
+}
+
 void ShadowPassResources::destroy(VkDevice device, VkDescriptorPool descriptorPoolIn)
 {
 	for (auto& ds : cameraDescriptorSets) {
@@ -221,124 +486,11 @@ bool VulkanGLTFSampleViewer::createShadowPassResources()
 	if (!model_ || !cameraFac_ || !mtlFac_ || !enviroment_ || !lightMgr_ || !shaderMgr_) return false;
 
 	shadowPass_.cascadeCount = std::clamp(shadowPass_.cascadeCount, 1u, uint32_t(SHADOW_CASCADE_MAX));
-
-	{
-		VkImageCreateInfo imageInfo = vks::initializers::imageCreateInfo();
-		imageInfo.imageType = VK_IMAGE_TYPE_2D;
-		imageInfo.format = depthFormat;
-		imageInfo.extent = { shadowPass_.mapSize, shadowPass_.mapSize, 1 };
-		imageInfo.mipLevels = 1;
-		imageInfo.arrayLayers = SHADOW_CASCADE_MAX;
-		imageInfo.samples = VK_SAMPLE_COUNT_1_BIT;
-		imageInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
-		imageInfo.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
-		imageInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-		imageInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-		VK_CHECK_RESULT(vkCreateImage(device, &imageInfo, nullptr, &shadowPass_.depthImage));
-
-		VkMemoryRequirements memReqs{};
-		vkGetImageMemoryRequirements(device, shadowPass_.depthImage, &memReqs);
-		VkMemoryAllocateInfo memAlloc = vks::initializers::memoryAllocateInfo();
-		memAlloc.allocationSize = memReqs.size;
-		memAlloc.memoryTypeIndex = vulkanDevice->getMemoryType(memReqs.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-		VK_CHECK_RESULT(vkAllocateMemory(device, &memAlloc, nullptr, &shadowPass_.depthMemory));
-		VK_CHECK_RESULT(vkBindImageMemory(device, shadowPass_.depthImage, shadowPass_.depthMemory, 0));
-	}
-
-	{
-		VkImageViewCreateInfo viewInfo = vks::initializers::imageViewCreateInfo();
-		viewInfo.image = shadowPass_.depthImage;
-		viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
-		viewInfo.format = depthFormat;
-		viewInfo.subresourceRange.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
-		viewInfo.subresourceRange.baseMipLevel = 0;
-		viewInfo.subresourceRange.levelCount = 1;
-		viewInfo.subresourceRange.baseArrayLayer = 0;
-		viewInfo.subresourceRange.layerCount = SHADOW_CASCADE_MAX;
-		VK_CHECK_RESULT(vkCreateImageView(device, &viewInfo, nullptr, &shadowPass_.depthArrayView));
-
-		for (uint32_t i = 0; i < SHADOW_CASCADE_MAX; ++i) {
-			viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
-			viewInfo.subresourceRange.baseArrayLayer = i;
-			viewInfo.subresourceRange.layerCount = 1;
-			VK_CHECK_RESULT(vkCreateImageView(device, &viewInfo, nullptr, &shadowPass_.depthLayerViews[i]));
-		}
-	}
-
-	{
-		VkSamplerCreateInfo samplerCI = vks::initializers::samplerCreateInfo();
-		samplerCI.magFilter = VK_FILTER_LINEAR;
-		samplerCI.minFilter = VK_FILTER_LINEAR;
-		samplerCI.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
-		samplerCI.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
-		samplerCI.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
-		samplerCI.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
-		samplerCI.maxAnisotropy = 1.0f;
-		samplerCI.compareEnable = VK_FALSE;
-		samplerCI.minLod = 0.0f;
-		samplerCI.maxLod = 1.0f;
-		samplerCI.borderColor = VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE;
-		VK_CHECK_RESULT(vkCreateSampler(device, &samplerCI, nullptr, &shadowPass_.depthSampler));
-	}
-
-	{
-		VkAttachmentDescription attachment{};
-		attachment.format = depthFormat;
-		attachment.samples = VK_SAMPLE_COUNT_1_BIT;
-		attachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-		attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-		attachment.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-		attachment.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-		attachment.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-		attachment.finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
-
-		VkAttachmentReference depthRef{};
-		depthRef.attachment = 0;
-		depthRef.layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
-
-		VkSubpassDescription subpass{};
-		subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
-		subpass.pDepthStencilAttachment = &depthRef;
-
-		std::array<VkSubpassDependency, 2> dependencies{};
-		dependencies[0].srcSubpass = VK_SUBPASS_EXTERNAL;
-		dependencies[0].dstSubpass = 0;
-		dependencies[0].srcStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
-		dependencies[0].dstStageMask = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
-		dependencies[0].srcAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
-		dependencies[0].dstAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
-		dependencies[0].dependencyFlags = VK_DEPENDENCY_BY_REGION_BIT;
-
-		dependencies[1].srcSubpass = 0;
-		dependencies[1].dstSubpass = VK_SUBPASS_EXTERNAL;
-		dependencies[1].srcStageMask = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
-		dependencies[1].dstStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
-		dependencies[1].srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
-		dependencies[1].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-		dependencies[1].dependencyFlags = VK_DEPENDENCY_BY_REGION_BIT;
-
-		VkRenderPassCreateInfo renderPassInfo = vks::initializers::renderPassCreateInfo();
-		renderPassInfo.attachmentCount = 1;
-		renderPassInfo.pAttachments = &attachment;
-		renderPassInfo.subpassCount = 1;
-		renderPassInfo.pSubpasses = &subpass;
-		renderPassInfo.dependencyCount = static_cast<uint32_t>(dependencies.size());
-		renderPassInfo.pDependencies = dependencies.data();
-		VK_CHECK_RESULT(vkCreateRenderPass(device, &renderPassInfo, nullptr, &shadowPass_.renderPass));
-	}
-
-	{
-		for (uint32_t i = 0; i < SHADOW_CASCADE_MAX; ++i) {
-			VkFramebufferCreateInfo frameBufferCI = vks::initializers::framebufferCreateInfo();
-			frameBufferCI.renderPass = shadowPass_.renderPass;
-			frameBufferCI.attachmentCount = 1;
-			frameBufferCI.pAttachments = &shadowPass_.depthLayerViews[i];
-			frameBufferCI.width = shadowPass_.mapSize;
-			frameBufferCI.height = shadowPass_.mapSize;
-			frameBufferCI.layers = 1;
-			VK_CHECK_RESULT(vkCreateFramebuffer(device, &frameBufferCI, nullptr, &shadowPass_.framebuffers[i]));
-		}
-	}
+	SAFE_ASSERT(shadowPass_.createDepthImage(device, vulkanDevice, depthFormat));
+	SAFE_ASSERT(shadowPass_.createDepthImageViews(device, depthFormat));
+	SAFE_ASSERT(shadowPass_.createDepthSampler(device));
+	SAFE_ASSERT(shadowPass_.createRenderPass(device, depthFormat));
+	SAFE_ASSERT(shadowPass_.createFramebuffers(device));
 
 	lightMgr_->setShadowMap(
 		shadowPass_.depthArrayView,
@@ -350,22 +502,7 @@ bool VulkanGLTFSampleViewer::createShadowPassResources()
 		vkUpdateDescriptorSets(device, static_cast<uint32_t>(writeDescriptorSet.size()), writeDescriptorSet.data(), 0, nullptr);
 	}
 
-	for (uint32_t i = 0; i < SHADOW_CASCADE_MAX; ++i) {
-		VkDescriptorSetAllocateInfo allocInfo = vks::initializers::descriptorSetAllocateInfo(descriptorPool, &cameraFac_->descriptorSetLayout, 1);
-		VK_CHECK_RESULT(vkAllocateDescriptorSets(device, &allocInfo, &shadowPass_.cameraDescriptorSets[i]));
-		VK_CHECK_RESULT(vulkanDevice->createBuffer(
-			VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
-			VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-			&shadowPass_.cameraUniformBuffers[i],
-			sizeof(CameraUniforms)));
-
-		VkWriteDescriptorSet write = vks::initializers::writeDescriptorSet(
-			shadowPass_.cameraDescriptorSets[i],
-			VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
-			CAMERA_BINDING,
-			&shadowPass_.cameraUniformBuffers[i].descriptor);
-		vkUpdateDescriptorSets(device, 1, &write, 0, nullptr);
-	}
+	SAFE_ASSERT(shadowPass_.createCascadeCameraResources(device, vulkanDevice, descriptorPool, cameraFac_->descriptorSetLayout));
 
 	std::array<VkDescriptorSetLayout, SET_COUNT> descriptorSetLayouts = {
 		enviroment_->descriptorSetLayout,
@@ -374,78 +511,9 @@ bool VulkanGLTFSampleViewer::createShadowPassResources()
 		mtlFac_->getDescriptorSetLayout(),
 		model_->skeletonDSLayout
 	};
-	{
-		VkPipelineLayoutCreateInfo pipelineLayoutCI = vks::initializers::pipelineLayoutCreateInfo(descriptorSetLayouts.data(), descriptorSetLayouts.size());
-		std::vector<VkPushConstantRange> pushConstantRanges = {
-			vks::initializers::pushConstantRange(VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, sizeof(PushConsts), 0),
-		};
-		pipelineLayoutCI.pushConstantRangeCount = static_cast<uint32_t>(pushConstantRanges.size());
-		pipelineLayoutCI.pPushConstantRanges = pushConstantRanges.data();
-		VK_CHECK_RESULT(vkCreatePipelineLayout(device, &pipelineLayoutCI, nullptr, &shadowPass_.pipelineLayout));
-	}
-
-	{
-		VkPipelineVertexInputStateCreateInfo vertexInputStateCI = vks::initializers::pipelineVertexInputStateCreateInfo();
-		const std::vector<VkVertexInputBindingDescription> vertexInputBindings = {
-			vks::initializers::vertexInputBindingDescription(0, sizeof(AnimatedModel::Vertex), VK_VERTEX_INPUT_RATE_VERTEX),
-		};
-		auto vertexAttributes = model_->getVertexAttributesDesc();
-		vertexInputStateCI.vertexBindingDescriptionCount = static_cast<uint32_t>(vertexInputBindings.size());
-		vertexInputStateCI.pVertexBindingDescriptions = vertexInputBindings.data();
-		vertexInputStateCI.vertexAttributeDescriptionCount = static_cast<uint32_t>(vertexAttributes.size());
-		vertexInputStateCI.pVertexAttributeDescriptions = vertexAttributes.data();
-
-		VkPipelineInputAssemblyStateCreateInfo inputAssemblyStateCI = vks::initializers::pipelineInputAssemblyStateCreateInfo(VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, 0, VK_FALSE);
-		VkPipelineRasterizationStateCreateInfo rasterizationStateCI = vks::initializers::pipelineRasterizationStateCreateInfo(
-			VK_POLYGON_MODE_FILL, VK_CULL_MODE_BACK_BIT, VK_FRONT_FACE_COUNTER_CLOCKWISE, 0);
-		VkPipelineDepthStencilStateCreateInfo depthStencilStateCI = vks::initializers::pipelineDepthStencilStateCreateInfo(
-			VK_TRUE, VK_TRUE, VK_COMPARE_OP_LESS_OR_EQUAL);
-		VkPipelineViewportStateCreateInfo viewportStateCI = vks::initializers::pipelineViewportStateCreateInfo(1, 1, 0);
-		VkPipelineMultisampleStateCreateInfo multisampleStateCI = vks::initializers::pipelineMultisampleStateCreateInfo(VK_SAMPLE_COUNT_1_BIT, 0);
-		const std::vector<VkDynamicState> dynamicStateEnables = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR };
-		VkPipelineDynamicStateCreateInfo dynamicStateCI = vks::initializers::pipelineDynamicStateCreateInfo(
-			dynamicStateEnables.data(), static_cast<uint32_t>(dynamicStateEnables.size()), 0);
-		VkPipelineColorBlendStateCreateInfo colorBlendStateCI = vks::initializers::pipelineColorBlendStateCreateInfo(0, nullptr);
-
-		VkPipelineShaderStageCreateInfo shaderStage = shaderMgr_->loadShaderStage("shadow_caster.vert", modelShaderMacros_);
-		std::vector<VkSpecializationMapEntry> constantEntries;
-		constantEntries.reserve(ConstantValue::kCount);
-		for (size_t constantId = 0; constantId < ConstantValue::kCount; ++constantId) {
-			constantEntries.push_back(vks::initializers::specializationMapEntry(
-				static_cast<uint32_t>(constantId),
-				static_cast<uint32_t>(sizeof(int) * constantId),
-				sizeof(int)));
-		}
-		VkSpecializationInfo specInfo = vks::initializers::specializationInfo(constantEntries, constantValue_.byteSize(), constantValue_.data());
-		shaderStage.pSpecializationInfo = &specInfo;
-
-		VkGraphicsPipelineCreateInfo pipelineCI = vks::initializers::pipelineCreateInfo(shadowPass_.pipelineLayout, shadowPass_.renderPass, 0);
-		pipelineCI.pVertexInputState = &vertexInputStateCI;
-		pipelineCI.pInputAssemblyState = &inputAssemblyStateCI;
-		pipelineCI.pRasterizationState = &rasterizationStateCI;
-		pipelineCI.pColorBlendState = &colorBlendStateCI;
-		pipelineCI.pMultisampleState = &multisampleStateCI;
-		pipelineCI.pViewportState = &viewportStateCI;
-		pipelineCI.pDepthStencilState = &depthStencilStateCI;
-		pipelineCI.pDynamicState = &dynamicStateCI;
-		pipelineCI.stageCount = 1;
-		pipelineCI.pStages = &shaderStage;
-		VK_CHECK_RESULT(vkCreateGraphicsPipelines(device, pipelineCache, 1, &pipelineCI, nullptr, &shadowPass_.pipeline));
-	}
-
-	if (debugLabel_) {
-		debugLabel_->setRenderPass(shadowPass_.renderPass, "ShadowPass.RenderPass");
-		debugLabel_->setImage(shadowPass_.depthImage, "ShadowPass.Depth.Image");
-		debugLabel_->setImageView(shadowPass_.depthArrayView, "ShadowPass.Depth.ArrayView");
-		debugLabel_->setSampler(shadowPass_.depthSampler, "ShadowPass.Depth.Sampler");
-		for (uint32_t i = 0; i < SHADOW_CASCADE_MAX; ++i) {
-			debugLabel_->setImageView(shadowPass_.depthLayerViews[i], "ShadowPass.Depth.LayerView." + std::to_string(i));
-			debugLabel_->setFramebuffer(shadowPass_.framebuffers[i], "ShadowPass.Framebuffer." + std::to_string(i));
-			debugLabel_->setBuffer(shadowPass_.cameraUniformBuffers[i].buffer, "ShadowPass.Camera.UBO." + std::to_string(i));
-		}
-		debugLabel_->setPipelineLayout(shadowPass_.pipelineLayout, "ShadowPass.PipelineLayout");
-		debugLabel_->setPipeline(shadowPass_.pipeline, "ShadowPass.Pipeline");
-	}
+	SAFE_ASSERT(shadowPass_.createPipelineLayout(device, descriptorSetLayouts));
+	SAFE_ASSERT(shadowPass_.createPipeline(device, pipelineCache, shaderMgr_.get(), model_.get(), modelShaderMacros_, constantValue_));
+	shadowPass_.applyDebugLabels(debugLabel_.get());
 
 	updateShadowCamera();
 	return true;

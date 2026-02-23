@@ -905,3 +905,19 @@ The floor should automatically fit object size while keeping manual XZ stretch c
 ### Notes
 - 已执行 `python shaders/glsl/GLTFSampleViewer/compileshaders.py`，通过。
 - 已执行 `cmake --build build --target GLTFSampleViewer --config Debug`，通过。
+
+## 2026-02-11
+
+### Task
+重构 `createShadowPassResources`，将阴影资源创建细节下沉到 `ShadowPassResources` 成员函数，保留主干流程可读性。
+
+### Changes
+- 在 `ShadowPassResources` 新增分阶段创建函数：深度图像/视图、采样器、RenderPass、Framebuffer、级联相机资源、PipelineLayout、Pipeline，以及 debug label 应用函数。
+- `VulkanGLTFSampleViewer::createShadowPassResources()` 改为流程编排：销毁并重建 shadow 资源、更新 light 的 shadow map 绑定、创建相机/管线资源、更新阴影相机。
+- 保持 camera/light 逻辑在 viewer 侧，shadow 资源细节集中在 `ShadowPassResources`，避免主函数混入大段 Vulkan 初始化细节。
+
+### Rationale
+当前函数承担了“资源创建 + 业务编排”两类职责，维护时难以快速定位阴影资源问题。拆分后主干只表达阶段顺序，底层细节在资源对象内集中管理，后续改 map size、renderpass 依赖、pipeline 状态时风险更低。
+
+### Notes
+- 已执行 `cmake --build build --target GLTFSampleViewer --config Debug`，构建通过。
