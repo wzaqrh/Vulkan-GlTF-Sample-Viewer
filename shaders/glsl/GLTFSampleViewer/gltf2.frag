@@ -5,4 +5,5 @@
 #include "gltf2_uniforms.glsl"
 #include "gltf2_functions.glsl"
 #include "shadow.glsl"
+#include "gltf2_debug.glsl"
 #include "gltf2_main.glsl"

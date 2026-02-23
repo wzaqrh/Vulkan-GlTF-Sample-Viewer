@@ -205,17 +205,19 @@ layout(std140, set = LIGHT_SET, binding = LIGHT_BINDING) uniform LightUniforms
 	int u_LightCount;
 	int u_ShadowEnabled;
 	int u_ShadowCascadeCount;
+	int u_ShadowPcfQuality;
+
 	float u_ShadowCascadeBlend;
 	float u_ShadowBias;
 	float u_ShadowNormalBias;
+	float u_ShadowPcfRadius;
 
 	float u_ShadowRpdb;
-	float u_ShadowPcfRadius;
 	float u_ShadowMaxDistance;
 	float u_ShadowSplitLambda;
 	float u_ShadowPadding_0;
-	float u_ShadowPadding_1;
 	vec4 u_ShadowCascadeSplits;
+	vec4 u_ShadowCascadeBiasScale;
 	mat4 u_ShadowViewProjection[SHADOW_CASCADE_MAX];
 };
 layout(set = LIGHT_SET, binding = LIGHT_SHADOWMAP_BINDING) uniform sampler2DArray u_ShadowSampler;

@@ -86,10 +86,14 @@ static_assert(sizeof(PushConsts) == 16 * 4, "");
 
 #define DEBUG_VECTOR_V 130
 #define DEBUG_VECTOR_L 131
+#define DEBUG_SHADOW_CASCADE 132
 
 #define SHADOW_MODE_NONE 0
 #define SHADOW_MODE_PCF 1
 #define SHADOW_MODE_VSM 2
+#define SHADOW_PCF_QUALITY_LOW 0
+#define SHADOW_PCF_QUALITY_MEDIUM 1
+#define SHADOW_PCF_QUALITY_HIGH 2
 #define SHADOW_CASCADE_MAX 4
 
 #define FIRST_SET 0
@@ -296,17 +300,19 @@ struct LightUniforms
 	int u_LightCount;
 	int u_ShadowEnabled;
 	int u_ShadowCascadeCount;
+	int u_ShadowPcfQuality;
+
 	float u_ShadowCascadeBlend;
 	float u_ShadowBias;
 	float u_ShadowNormalBias;
+	float u_ShadowPcfRadius;
 
 	float u_ShadowRpdb;
-	float u_ShadowPcfRadius;
 	float u_ShadowMaxDistance;
 	float u_ShadowSplitLambda;
 	float u_ShadowPadding_0;
-	float u_ShadowPadding_1;
 	vec4 u_ShadowCascadeSplits;
+	vec4 u_ShadowCascadeBiasScale;
 
 	mat4 u_ShadowViewProjection[SHADOW_CASCADE_MAX];
 };

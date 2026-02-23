@@ -198,10 +198,14 @@ vec3 rgb_mix(vec3 base, vec3 layer, vec3 rgb_alpha)
 
 #define DEBUG_VECTOR_V 130
 #define DEBUG_VECTOR_L 131
+#define DEBUG_SHADOW_CASCADE 132
 
 #define SHADOW_MODE_NONE 0
 #define SHADOW_MODE_PCF 1
 #define SHADOW_MODE_VSM 2
+#define SHADOW_PCF_QUALITY_LOW 0
+#define SHADOW_PCF_QUALITY_MEDIUM 1
+#define SHADOW_PCF_QUALITY_HIGH 2
 #define SHADOW_CASCADE_MAX 4
 
 #define FIRST_SET 0

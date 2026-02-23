@@ -854,3 +854,21 @@ The floor should automatically fit object size while keeping manual XZ stretch c
 ### Notes
 - 已执行 `cmake --build build --target GLTFSampleViewer --config Debug`，构建通过。
 - 已执行 `python shaders/glsl/GLTFSampleViewer/compileshaders.py`，编译通过。
+
+## 2026-02-11
+
+### Task
+完成 CSM 第二步：加入 PCF 质量档位、按级联的 NormalBias/RPDB 参数分级、级联可视化调试通道。
+
+### Changes
+- 扩展 `LightUniforms`（C++/GLSL 同步）：新增 `u_ShadowPcfQuality` 与 `u_ShadowCascadeBiasScale`，并调整字段布局保证 16 字节对齐。
+- 阴影采样改造：`shadow.glsl` 增加 PCF 质量档位半径限制（Low/Medium/High）与按级联插值的 NormalBias/RPDB 缩放。
+- 新增 `gltf2_debug.glsl`，将调试逻辑独立；添加 `DEBUG_SHADOW_CASCADE` 通道并在 `gltf2_main.glsl` 输出级联灰阶（cascade0=0.25, cascade3=1.0）。
+- UI 增加阴影调参入口：`Shadow PCF Quality`、`NormalBias Near/Far Scale`、`RPDB Near/Far Scale`，并在 Debug 列表加入 `Shadow Cascade`。
+
+### Rationale
+先把“阴影质量控制参数”和“可视化验证通道”补齐，可以在不引入过渡混合与 VSM 实现细节的前提下稳定迭代 CSM 质量与参数策略。
+
+### Notes
+- 已执行 `python shaders/glsl/GLTFSampleViewer/compileshaders.py`，通过。
+- 已执行 `cmake --build build --target GLTFSampleViewer --config Debug`，通过。

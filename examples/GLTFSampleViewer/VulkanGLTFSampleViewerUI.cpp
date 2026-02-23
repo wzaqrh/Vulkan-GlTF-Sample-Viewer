@@ -224,6 +224,7 @@ static std::map<int, std::string> sDebugChannels =
 
 	{DEBUG_VECTOR_V, "Vector V"},
 	{DEBUG_VECTOR_L, "Vector L"},
+	{DEBUG_SHADOW_CASCADE, "Shadow Cascade"},
 };
 static std::map<int, std::string> sToneMappings =
 {
@@ -238,6 +239,12 @@ static std::map<int, std::string> sShadowModes =
 	{SHADOW_MODE_NONE, "None"},
 	{SHADOW_MODE_PCF, "PCF"},
 	{SHADOW_MODE_VSM, "VSM(Placeholder)"}
+};
+static std::map<int, std::string> sShadowPcfQuality =
+{
+	{SHADOW_PCF_QUALITY_LOW, "Low"},
+	{SHADOW_PCF_QUALITY_MEDIUM, "Medium"},
+	{SHADOW_PCF_QUALITY_HIGH, "High"}
 };
 static std::map<int, std::string> sLightTypes =
 {
@@ -369,6 +376,7 @@ void VulkanGLTFSampleViewer::OnUpdateUIOverlay(vks::UIOverlay* overlay)
 	if (overlay->header("Shadow"))
 	{
 		ImGui_Combo("Shadow Mode", sShadowModes, constantValue_.shadowMode());
+		ImGui_Combo("Shadow PCF Quality", sShadowPcfQuality, lightMgr_->params.u_ShadowPcfQuality);
 		int shadowCascadeCount = static_cast<int>(shadowPass_.cascadeCount);
 		ImGui::SliderInt("Shadow Cascades", &shadowCascadeCount, 1, SHADOW_CASCADE_MAX);
 		shadowPass_.cascadeCount = static_cast<uint32_t>(shadowCascadeCount);
@@ -376,7 +384,11 @@ void VulkanGLTFSampleViewer::OnUpdateUIOverlay(vks::UIOverlay* overlay)
 		ImGui::SliderFloat("Shadow Max Distance", &shadowPass_.maxDistance, 1.0f, 1000.0f, "%.1f", 10);
 		ImGui::SliderFloat("Shadow Bias", &lightMgr_->params.u_ShadowBias, 0.0f, 0.01f, "%.5f", 10);
 		ImGui::SliderFloat("Shadow NormalBias", &lightMgr_->params.u_ShadowNormalBias, 0.0f, 0.05f, "%.4f", 10);
+		ImGui::SliderFloat("NormalBias Near Scale", &lightMgr_->params.u_ShadowCascadeBiasScale.x, 0.0f, 4.0f, "%.3f", 10);
+		ImGui::SliderFloat("NormalBias Far Scale", &lightMgr_->params.u_ShadowCascadeBiasScale.y, 0.0f, 4.0f, "%.3f", 10);
 		ImGui::SliderFloat("Shadow RPDB", &lightMgr_->params.u_ShadowRpdb, 0.0f, 4.0f, "%.3f", 10);
+		ImGui::SliderFloat("RPDB Near Scale", &lightMgr_->params.u_ShadowCascadeBiasScale.z, 0.0f, 4.0f, "%.3f", 10);
+		ImGui::SliderFloat("RPDB Far Scale", &lightMgr_->params.u_ShadowCascadeBiasScale.w, 0.0f, 4.0f, "%.3f", 10);
 		ImGui::SliderFloat("Shadow PCF Radius", &lightMgr_->params.u_ShadowPcfRadius, 0.0f, 4.0f, "%.2f", 10);
 		overlay->checkBox("Shadow Texel Snapping", &shadowTexelSnapping_);
 		overlay->checkBox("Shadow Z Hysteresis", &shadowZHysteresis_);

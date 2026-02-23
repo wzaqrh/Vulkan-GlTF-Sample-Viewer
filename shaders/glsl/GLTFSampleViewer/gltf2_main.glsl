@@ -380,6 +380,7 @@ if (USE_PUNCTUAL != 0)
         vec3 l = normalize(pointToLight);
         g_finalColor.rgb = l * 0.5 + vec3(0.5);
     }
+	if (DEBUG == DEBUG_SHADOW_CASCADE) g_finalColor.rgb = getDebugShadowCascadeColor(v_Position);
     
 	if (DEBUG == DEBUG_DIFFUSE) g_finalColor.rgb = f_diffuse;
 	if (DEBUG == DEBUG_UV_0) g_finalColor.rgb = vec3(v_texcoord_0, 0);
