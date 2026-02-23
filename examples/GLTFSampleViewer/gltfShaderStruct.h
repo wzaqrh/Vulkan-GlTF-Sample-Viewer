@@ -310,7 +310,11 @@ struct LightUniforms
 	float u_ShadowRpdb;
 	float u_ShadowMaxDistance;
 	float u_ShadowSplitLambda;
+	float u_ShadowVsmMinVariance;
+	float u_ShadowVsmLightBleedReduction;
 	float u_ShadowPadding_0;
+	float u_ShadowPadding_1;
+	float u_ShadowPadding_2;
 	vec4 u_ShadowCascadeSplits;
 	vec4 u_ShadowCascadeBiasScale;
 

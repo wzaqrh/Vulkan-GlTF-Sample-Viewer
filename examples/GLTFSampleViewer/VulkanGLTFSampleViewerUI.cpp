@@ -238,7 +238,7 @@ static std::map<int, std::string> sShadowModes =
 {
 	{SHADOW_MODE_NONE, "None"},
 	{SHADOW_MODE_PCF, "PCF"},
-	{SHADOW_MODE_VSM, "VSM(Placeholder)"}
+	{SHADOW_MODE_VSM, "VSM"}
 };
 static std::map<int, std::string> sShadowPcfQuality =
 {
@@ -390,6 +390,8 @@ void VulkanGLTFSampleViewer::OnUpdateUIOverlay(vks::UIOverlay* overlay)
 		ImGui::SliderFloat("RPDB Near Scale", &lightMgr_->params.u_ShadowCascadeBiasScale.z, 0.0f, 4.0f, "%.3f", 10);
 		ImGui::SliderFloat("RPDB Far Scale", &lightMgr_->params.u_ShadowCascadeBiasScale.w, 0.0f, 4.0f, "%.3f", 10);
 		ImGui::SliderFloat("Shadow PCF Radius", &lightMgr_->params.u_ShadowPcfRadius, 0.0f, 4.0f, "%.2f", 10);
+		ImGui::SliderFloat("VSM Min Variance", &lightMgr_->params.u_ShadowVsmMinVariance, 0.000001f, 0.01f, "%.6f", 10);
+		ImGui::SliderFloat("VSM Light Bleed", &lightMgr_->params.u_ShadowVsmLightBleedReduction, 0.0f, 1.0f, "%.3f", 10);
 		overlay->checkBox("Shadow Texel Snapping", &shadowTexelSnapping_);
 		overlay->checkBox("Shadow Z Hysteresis", &shadowZHysteresis_);
 		if (shadowZHysteresis_) {

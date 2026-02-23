@@ -87,9 +87,23 @@ float calculateShadowPCF(vec3 projCoord, float bias, int cascadeIndex)
     return shadow / float(max(taps, 1));
 }
 
-float calculateShadowVSMPlaceholder(vec3 projCoord, float bias, int cascadeIndex)
+float reduceLightBleed(float pMax, float amount)
 {
-    return sampleShadowCmp(projCoord.xy, projCoord.z - bias, cascadeIndex);
+    amount = clamp(amount, 0.0, 1.0);
+    return clamp((pMax - amount) / max(1e-5, 1.0 - amount), 0.0, 1.0);
+}
+
+float calculateShadowVSM(vec3 projCoord, float bias, int cascadeIndex)
+{
+    vec2 moments = texture(u_ShadowSampler, vec3(projCoord.xy, float(cascadeIndex))).rg;
+    float compareDepth = clamp(projCoord.z - bias, 0.0, 1.0);
+
+    float lit = (compareDepth <= moments.x) ? 1.0 : 0.0;
+    float variance = max(moments.y - moments.x * moments.x, u_ShadowVsmMinVariance);
+    float depthDelta = compareDepth - moments.x;
+    float pMax = variance / (variance + depthDelta * depthDelta);
+    pMax = reduceLightBleed(pMax, u_ShadowVsmLightBleedReduction);
+    return max(lit, pMax);
 }
 
 float evaluateCascadeShadow(vec3 worldPos, vec3 normal, vec3 lightDir, int cascadeIndex, out bool valid)
@@ -107,7 +121,7 @@ float evaluateCascadeShadow(vec3 worldPos, vec3 normal, vec3 lightDir, int casca
     valid = true;
     float bias = computeShadowBias(normal, lightDir, projCoord, cascadeIndex);
     if (SHADOW_MODE == SHADOW_MODE_PCF) return calculateShadowPCF(projCoord, bias, cascadeIndex);
-    if (SHADOW_MODE == SHADOW_MODE_VSM) return calculateShadowVSMPlaceholder(projCoord, bias, cascadeIndex);
+    if (SHADOW_MODE == SHADOW_MODE_VSM) return calculateShadowVSM(projCoord, bias, cascadeIndex);
     return 1.0;
 }
 
