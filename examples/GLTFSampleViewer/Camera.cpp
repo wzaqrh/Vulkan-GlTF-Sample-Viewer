@@ -190,18 +190,32 @@ bool Camera1::createHardware(vks::VulkanDevice* vulkanDevice, VkDescriptorPool d
 	vulkanDevice_ = vulkanDevice;
 	descriptorPool_ = descriptorPool;
 
-	VkDescriptorSetAllocateInfo allocInfo = vks::initializers::descriptorSetAllocateInfo(descriptorPool, &descriptorSetLayout, 1);
-	VK_CHECK_RESULT(vkAllocateDescriptorSets(vulkanDevice->logicalDevice, &allocInfo, &descriptorSet));
-	
-	VK_CHECK_RESULT(vulkanDevice->createBuffer(VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, &uniformBuffer, sizeof(params)));
+	std::array<VkDescriptorSetLayout, kMaxFramesInFlight> layouts{};
+	layouts.fill(descriptorSetLayout);
+	VkDescriptorSetAllocateInfo allocInfo = vks::initializers::descriptorSetAllocateInfo(descriptorPool, layouts.data(), kMaxFramesInFlight);
+	VK_CHECK_RESULT(vkAllocateDescriptorSets(vulkanDevice->logicalDevice, &allocInfo, descriptorSets_.data()));
+
+	for (uint32_t i = 0; i < kMaxFramesInFlight; ++i) {
+		VK_CHECK_RESULT(vulkanDevice->createBuffer(
+			VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
+			VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+			&uniformBuffers_[i],
+			sizeof(params)));
+	}
 
 	uploadParams2Gpu();
 	return true;
 }
 void Camera1::destroy()
 {
-	if (vulkanDevice_) vkSafeFreeDescriptorSets(vulkanDevice_->logicalDevice, descriptorPool_, 1, descriptorSet);
-	uniformBuffer.destroy();
+	if (vulkanDevice_) {
+		for (auto& descriptorSet : descriptorSets_) {
+			vkSafeFreeDescriptorSets(vulkanDevice_->logicalDevice, descriptorPool_, 1, descriptorSet);
+		}
+	}
+	for (auto& uniformBuffer : uniformBuffers_) {
+		uniformBuffer.destroy();
+	}
 }
 
 void Camera1::zoomBy(float value)
@@ -223,6 +237,21 @@ void Camera1::updateAspectRatio(float aspect)
 		cam.updateAspectRatio(aspect);
 	}
 	uploadParams2Gpu();
+}
+
+void Camera1::setFrameIndex(uint32_t frameIndex)
+{
+	frameIndex_ = frameIndex % kMaxFramesInFlight;
+}
+
+VkDescriptorSet Camera1::getDescriptorSet() const
+{
+	return descriptorSets_[frameIndex_];
+}
+
+const vks::Buffer& Camera1::getUniformBuffer() const
+{
+	return uniformBuffers_[frameIndex_];
 }
 
 void Camera1::uploadParams2Gpu()
@@ -247,13 +276,20 @@ void Camera1::uploadParams2Gpu()
 	assert(std::abs(camera_->getNearClip()) < std::abs(camera_->getFarClip()));
 #endif
 
+	auto& uniformBuffer = uniformBuffers_[frameIndex_];
 	VK_CHECK_RESULT(uniformBuffer.map());
 	memcpy(uniformBuffer.mapped, &params, sizeof(params));
 	uniformBuffer.unmap();
 }
 void Camera1::uploadDescriptorSet2Gpu(std::vector<VkWriteDescriptorSet>& writeDescriptorSet)
 {
-	writeDescriptorSet.push_back(vks::initializers::writeDescriptorSet(descriptorSet, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, CAMERA_BINDING, &uniformBuffer.descriptor));
+	for (uint32_t i = 0; i < kMaxFramesInFlight; ++i) {
+		writeDescriptorSet.push_back(vks::initializers::writeDescriptorSet(
+			descriptorSets_[i],
+			VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+			CAMERA_BINDING,
+			&uniformBuffers_[i].descriptor));
+	}
 }
 
 void Camera1::setCurrentIndex(int currentIndex)

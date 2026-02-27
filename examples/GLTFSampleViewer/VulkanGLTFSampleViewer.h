@@ -66,6 +66,8 @@ struct MainPassResources
 
 struct ShadowPassResources
 {
+	static constexpr uint32_t kMaxFramesInFlight = 2u;
+
 	uint32_t mapSize = 1024;
 	uint32_t cascadeCount = SHADOW_CASCADE_MAX;
 	float splitLambda = 0.6f;
@@ -97,9 +99,9 @@ struct ShadowPassResources
 	VkPipelineLayout blurPipelineLayout = VK_NULL_HANDLE;
 	VkPipeline blurXPipeline = VK_NULL_HANDLE;
 	VkPipeline blurYPipeline = VK_NULL_HANDLE;
-	std::array<vks::Buffer, SHADOW_CASCADE_MAX> cameraUniformBuffers{};
+	std::array<std::array<vks::Buffer, SHADOW_CASCADE_MAX>, kMaxFramesInFlight> cameraUniformBuffers{};
 	VkDescriptorPool descriptorPool = VK_NULL_HANDLE;
-	std::array<VkDescriptorSet, SHADOW_CASCADE_MAX> cameraDescriptorSets{};
+	std::array<std::array<VkDescriptorSet, SHADOW_CASCADE_MAX>, kMaxFramesInFlight> cameraDescriptorSets{};
 	VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
 	VkPipeline pipeline = VK_NULL_HANDLE;
 	std::array<bool, SHADOW_CASCADE_MAX> zHysteresisValidByCascade{};
@@ -283,6 +285,7 @@ public:
 	void myRrenderFrame();
 	void render() override;
 	VkSemaphore selectAcquireSemaphore() override;
+	void waitRenderGraphRunnablesIdle();
 	void initRenderGraph();
 	void destroyRenderGraph();
 	void createRenderGraphSyncObjects();

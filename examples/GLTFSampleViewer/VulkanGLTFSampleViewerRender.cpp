@@ -76,9 +76,9 @@ void VulkanGLTFSampleViewer::recordScenePasses(VkCommandBuffer cmd, int currentB
 
 	// descriptor set
 	std::array<VkDescriptorSet, 3> descriptorSets = {
-		enviroment_->descriptorSet,
-		userCamera_->descriptorSet,
-		lightMgr_->descriptorSet
+		enviroment_->getDescriptorSet(),
+		userCamera_->getDescriptorSet(),
+		lightMgr_->getDescriptorSet()
 	};
 		
 	auto func_bindVboIbo = [&](AnimatedModel& mdl) {
@@ -260,8 +260,13 @@ void VulkanGLTFSampleViewer::drawScene(int currentBuffer)
 void VulkanGLTFSampleViewer::updateScene()
 {
 	if (!paused) animationTime_ += timerSpeed * frameTimer;
+	if (userCamera_) userCamera_->setFrameIndex(rgFrameIndex_);
+	if (lightMgr_) lightMgr_->setFrameIndex(rgFrameIndex_);
+	if (enviroment_) enviroment_->setFrameIndex(rgFrameIndex_);
+	if (skyBox_) skyBox_->setFrameIndex(rgFrameIndex_);
 	for (auto& inst : sceneModels_) {
 		if (!inst.model) continue;
+		inst.model->setFrameIndex(rgFrameIndex_);
 		inst.model->setAnimationTime(animationTime_);
 	}
 
@@ -272,7 +277,18 @@ void VulkanGLTFSampleViewer::updateScene()
 void VulkanGLTFSampleViewer::myRrenderFrame()
 {
 	if (!rgGraph_) initRenderGraph();
-	if (!rgRunnables_[rgFrameIndex_]) return;
+
+	auto& currentRunnable = rgRunnables_[rgFrameIndex_];
+	if (!currentRunnable) {
+		destroyRenderGraph();
+		initRenderGraph();
+		if (!rgRunnables_[rgFrameIndex_]) return;
+	}
+
+	// ImGui 可能在 update() 里重建内部缓冲，先等 flight 槽位回收，避免缓冲仍在 GPU 使用期被销毁。
+	//if (settings.overlay && (ui.updateTimer - frameTimer < 0.0f)) {
+		waitRenderGraphRunnablesIdle();
+	//}
 
 	updateOverlay();
 
@@ -314,6 +330,14 @@ void VulkanGLTFSampleViewer::destroyRenderGraphSyncObjects()
 	rgFrameIndex_ = 0;
 }
 
+void VulkanGLTFSampleViewer::waitRenderGraphRunnablesIdle()
+{
+	for (auto& runnable : rgRunnables_) {
+		if (!runnable) continue;
+		VK_CHECK_RESULT(runnable->getFence().wait(UINT64_MAX));
+	}
+}
+
 void VulkanGLTFSampleViewer::recordRenderGraphShadowPass(VkCommandBuffer cmd)
 {
 	std::vector<SceneDrawBatch> sceneBatches;
@@ -343,9 +367,9 @@ void VulkanGLTFSampleViewer::recordRenderGraphOpaquePass(VkCommandBuffer cmd)
 	vkCmdSetScissor(cmd, 0, 1, &scissor);
 
 	std::array<VkDescriptorSet, 3> descriptorSets = {
-		enviroment_->descriptorSet,
-		userCamera_->descriptorSet,
-		lightMgr_->descriptorSet
+		enviroment_->getDescriptorSet(),
+		userCamera_->getDescriptorSet(),
+		lightMgr_->getDescriptorSet()
 	};
 	auto func_bindVboIbo = [&](AnimatedModel& mdl) {
 		VkDeviceSize offsets[1] = { 0 };
@@ -416,9 +440,9 @@ void VulkanGLTFSampleViewer::recordRenderGraphMainScenePass(VkCommandBuffer cmd,
 	vkCmdSetScissor(cmd, 0, 1, &scissor);
 
 	std::array<VkDescriptorSet, 3> descriptorSets = {
-		enviroment_->descriptorSet,
-		userCamera_->descriptorSet,
-		lightMgr_->descriptorSet
+		enviroment_->getDescriptorSet(),
+		userCamera_->getDescriptorSet(),
+		lightMgr_->getDescriptorSet()
 	};
 	auto func_bindVboIbo = [&](AnimatedModel& mdl) {
 		VkDeviceSize offsets[1] = { 0 };
@@ -804,11 +828,8 @@ void VulkanGLTFSampleViewer::initRenderGraph()
 
 void VulkanGLTFSampleViewer::destroyRenderGraph()
 {
-	for (auto& runnable : rgRunnables_) {
-		if (!runnable) continue;
-		VK_CHECK_RESULT(runnable->getFence().wait(UINT64_MAX));
-		runnable.reset();
-	}
+	waitRenderGraphRunnablesIdle();
+	for (auto& runnable : rgRunnables_) runnable.reset();
 	rgFrameIndex_ = 0;
 	if (rgGraph_) rgGraph_.reset();
 	if (rgContext_) rgContext_.reset();

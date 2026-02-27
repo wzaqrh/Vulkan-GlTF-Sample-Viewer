@@ -55,10 +55,18 @@ LightManager::LightManager(vks::VulkanDevice* vulkanDevice, VkDescriptorPool des
 		VkDescriptorSetLayoutCreateInfo descriptorSetLayoutCI_Params = vks::initializers::descriptorSetLayoutCreateInfo(setLayoutBinding_Light.data(), setLayoutBinding_Light.size());
 		VK_CHECK_RESULT(vkCreateDescriptorSetLayout(device_, &descriptorSetLayoutCI_Params, nullptr, &descriptorSetLayout));
 
-		VkDescriptorSetAllocateInfo allocInfo = vks::initializers::descriptorSetAllocateInfo(descriptorPool_, &descriptorSetLayout, 1);
-		VK_CHECK_RESULT(vkAllocateDescriptorSets(device_, &allocInfo, &descriptorSet));
+		std::array<VkDescriptorSetLayout, kMaxFramesInFlight> layouts{};
+		layouts.fill(descriptorSetLayout);
+		VkDescriptorSetAllocateInfo allocInfo = vks::initializers::descriptorSetAllocateInfo(descriptorPool_, layouts.data(), kMaxFramesInFlight);
+		VK_CHECK_RESULT(vkAllocateDescriptorSets(device_, &allocInfo, descriptorSets_.data()));
 
-		VK_CHECK_RESULT(vulkanDevice->createBuffer(VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, &uniformBuffer, sizeof(params)));
+		for (uint32_t i = 0; i < kMaxFramesInFlight; ++i) {
+			VK_CHECK_RESULT(vulkanDevice->createBuffer(
+				VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
+				VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+				&uniformBuffers_[i],
+				sizeof(params)));
+		}
 	}
 }
 LightManager::~LightManager()
@@ -67,9 +75,13 @@ LightManager::~LightManager()
 }
 void LightManager::destroy()
 {
-	vkSafeFreeDescriptorSets(device_, descriptorPool_, 1, descriptorSet);
+	for (auto& descriptorSet : descriptorSets_) {
+		vkSafeFreeDescriptorSets(device_, descriptorPool_, 1, descriptorSet);
+	}
 	vkSafeDestroyDescriptorSetLayout(device_, descriptorSetLayout);
-	uniformBuffer.destroy();
+	for (auto& uniformBuffer : uniformBuffers_) {
+		uniformBuffer.destroy();
+	}
 }
 void LightManager::reset()
 {
@@ -146,8 +158,24 @@ LightPtr LightManager::createLight(int lightType /*= LightType_Directional*/)
 	return light;
 }
 
+void LightManager::setFrameIndex(uint32_t frameIndex)
+{
+	frameIndex_ = frameIndex % kMaxFramesInFlight;
+}
+
+VkDescriptorSet LightManager::getDescriptorSet() const
+{
+	return descriptorSets_[frameIndex_];
+}
+
+const vks::Buffer& LightManager::getUniformBuffer() const
+{
+	return uniformBuffers_[frameIndex_];
+}
+
 void LightManager::uploadParams2Gpu()
 {
+	auto& uniformBuffer = uniformBuffers_[frameIndex_];
 	VK_CHECK_RESULT(uniformBuffer.map());
 	memcpy(uniformBuffer.mapped, &params, sizeof(params));
 	uniformBuffer.unmap();
@@ -161,9 +189,19 @@ void LightManager::setShadowMap(VkImageView shadowView, VkSampler shadowSampler,
 }
 void LightManager::uploadDescriptorSet2Gpu(std::vector<VkWriteDescriptorSet>& writeDescriptorSet)
 {
-	writeDescriptorSet.push_back(vks::initializers::writeDescriptorSet(descriptorSet, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, LIGHT_BINDING, &uniformBuffer.descriptor));
-	if (shadowMapDesc_.imageView && shadowMapDesc_.sampler) {
-		writeDescriptorSet.push_back(vks::initializers::writeDescriptorSet(descriptorSet, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, LIGHT_SHADOWMAP_BINDING, &shadowMapDesc_));
+	for (uint32_t i = 0; i < kMaxFramesInFlight; ++i) {
+		writeDescriptorSet.push_back(vks::initializers::writeDescriptorSet(
+			descriptorSets_[i],
+			VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+			LIGHT_BINDING,
+			&uniformBuffers_[i].descriptor));
+		if (shadowMapDesc_.imageView && shadowMapDesc_.sampler) {
+			writeDescriptorSet.push_back(vks::initializers::writeDescriptorSet(
+				descriptorSets_[i],
+				VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+				LIGHT_SHADOWMAP_BINDING,
+				&shadowMapDesc_));
+		}
 	}
 }
 

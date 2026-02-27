@@ -4,6 +4,7 @@
 #include "BoundingBox.h"
 #include "Material.h"
 #include "Animation.h"
+#include <array>
 
 enum DrawableType 
 {
@@ -73,16 +74,22 @@ public:
 
 struct Skin
 {
+	static constexpr uint32_t kMaxFramesInFlight = 2u;
+
 	std::string				name;
 	int						rootNodeIndex = -1;
 	std::vector<glm::mat4>	inverseBindMatrices;
 	std::vector<int>		jointNodeIndexs;
-	vks::Buffer				ssbo;
-	VkDescriptorSet			descriptorSet = VK_NULL_HANDLE;
+	std::array<vks::Buffer, kMaxFramesInFlight> ssbos{};
+	std::array<VkDescriptorSet, kMaxFramesInFlight> descriptorSets{};
 
-	void destroy() { ssbo.destroy(); }
+	void destroy() {
+		for (auto& ssbo : ssbos) {
+			ssbo.destroy();
+		}
+	}
 
-	bool isValid() const { return descriptorSet != VK_NULL_HANDLE; }
+	bool isValid() const { return descriptorSets[0] != VK_NULL_HANDLE; }
 	operator bool() const { return isValid(); }
 };
 
@@ -138,6 +145,7 @@ public:
 	Skin dummySkin_;
 	std::vector<Animation> animations_;
 	int animationIndex_ = 0;
+	uint32_t frameIndex_ = 0;
 
 public:
 	AnimatedModel(vks::VulkanDevice* vulkanDevice, VkDescriptorPool descriptorPool, VkQueue queue);
@@ -171,6 +179,7 @@ public:
 	void updateJoints(AnimatedModelNode* node);
 	void setAnimationTime(float currentTime);
 	void setAnimationIndex(int animationIndex);
+	void setFrameIndex(uint32_t frameIndex);
 	int getAnimationIndex() const { return animationIndex_; }
 	std::vector<std::string> getAnimationNames() const;
 	bool hasSkin() const { return skins_.size() > 0; }

@@ -30,10 +30,18 @@ Enviroment::Enviroment(vks::VulkanDevice* vulkanDevice, VkDescriptorPool descrip
 		VK_CHECK_RESULT(vkCreateDescriptorSetLayout(device_, &descriptorSetLayoutCI_Tex, nullptr, &descriptorSetLayout));
 	}
 
-	VkDescriptorSetAllocateInfo allocInfo = vks::initializers::descriptorSetAllocateInfo(descriptorPool, &descriptorSetLayout, 1);
-	VK_CHECK_RESULT(vkAllocateDescriptorSets(device_, &allocInfo, &descriptorSet));
+	std::array<VkDescriptorSetLayout, kMaxFramesInFlight> layouts{};
+	layouts.fill(descriptorSetLayout);
+	VkDescriptorSetAllocateInfo allocInfo = vks::initializers::descriptorSetAllocateInfo(descriptorPool, layouts.data(), kMaxFramesInFlight);
+	VK_CHECK_RESULT(vkAllocateDescriptorSets(device_, &allocInfo, descriptorSets_.data()));
 
-	VK_CHECK_RESULT(vulkanDevice->createBuffer(VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, &uniformBuffer, sizeof(params)));
+	for (uint32_t i = 0; i < kMaxFramesInFlight; ++i) {
+		VK_CHECK_RESULT(vulkanDevice->createBuffer(
+			VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
+			VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+			&uniformBuffers_[i],
+			sizeof(params)));
+	}
 }
 Enviroment::~Enviroment()
 {
@@ -42,9 +50,13 @@ Enviroment::~Enviroment()
 
 void Enviroment::destroy()
 {
-	vkSafeFreeDescriptorSets(device_, descriptorPool_, 1, descriptorSet);
+	for (auto& descriptorSet : descriptorSets_) {
+		vkSafeFreeDescriptorSets(device_, descriptorPool_, 1, descriptorSet);
+	}
 	vkSafeDestroyDescriptorSetLayout(device_, descriptorSetLayout);
-	uniformBuffer.destroy();
+	for (auto& uniformBuffer : uniformBuffers_) {
+		uniformBuffer.destroy();
+	}
 
 	reset();
 }
@@ -134,23 +146,42 @@ void Enviroment::uploadParams2Gpu()
 	params.u_MipCount = imageGGXEnv.mipLevels;
 	params.u_EnvBlurNormalized = environmentBlur ? 0.6 : 0;
 
+	auto& uniformBuffer = uniformBuffers_[frameIndex_];
 	VK_CHECK_RESULT(uniformBuffer.map());
 	memcpy(uniformBuffer.mapped, &params, sizeof(params));
 	uniformBuffer.unmap();
 }
 void Enviroment::uploadDescriptorSet2Gpu(std::vector<VkWriteDescriptorSet>& writeDescriptorSet)
 {
-	writeDescriptorSet.push_back(vks::initializers::writeDescriptorSet(descriptorSet, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, ENVIROMENT_BINDING, &uniformBuffer.descriptor));
-	
-	auto func_pushDescriptorSet = [&](int binding, VkDescriptorImageInfo* imageInfo) {
-		writeDescriptorSet.push_back(vks::initializers::writeDescriptorSet(descriptorSet, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, binding, imageInfo));
-	};
-	func_pushDescriptorSet(ENV_TEX_GGX_ENV_BIDING, &imageGGXEnv.descriptor);
-	func_pushDescriptorSet(ENV_TEX_GGX_LUT_BIDING, &imageGGXLut.descriptor);
-	func_pushDescriptorSet(ENV_TEX_LAMBERT_ENV_BIDING, &imageLambertEnv.descriptor);
-	func_pushDescriptorSet(ENV_TEX_CHARLIE_ENV_BIDING, &imageCharlieEnv.descriptor);
-	func_pushDescriptorSet(ENV_TEX_CHARLIE_LUT_BIDING, &imageCharlieLut.descriptor);
-	func_pushDescriptorSet(ENV_TEX_SHEEN_ELUT_BIDING, &imageSheenELut.descriptor);
-	if (transmissionTexture_.sampler) func_pushDescriptorSet(ENV_TEX_TRANSMISSION_FRAMEBUFFER_BIDING, &transmissionTexture_);
+	for (uint32_t i = 0; i < kMaxFramesInFlight; ++i) {
+		VkDescriptorSet descriptorSet = descriptorSets_[i];
+		writeDescriptorSet.push_back(vks::initializers::writeDescriptorSet(descriptorSet, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, ENVIROMENT_BINDING, &uniformBuffers_[i].descriptor));
+
+		auto pushImageDescriptor = [&](int binding, VkDescriptorImageInfo* imageInfo) {
+			writeDescriptorSet.push_back(vks::initializers::writeDescriptorSet(descriptorSet, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, binding, imageInfo));
+		};
+		pushImageDescriptor(ENV_TEX_GGX_ENV_BIDING, &imageGGXEnv.descriptor);
+		pushImageDescriptor(ENV_TEX_GGX_LUT_BIDING, &imageGGXLut.descriptor);
+		pushImageDescriptor(ENV_TEX_LAMBERT_ENV_BIDING, &imageLambertEnv.descriptor);
+		pushImageDescriptor(ENV_TEX_CHARLIE_ENV_BIDING, &imageCharlieEnv.descriptor);
+		pushImageDescriptor(ENV_TEX_CHARLIE_LUT_BIDING, &imageCharlieLut.descriptor);
+		pushImageDescriptor(ENV_TEX_SHEEN_ELUT_BIDING, &imageSheenELut.descriptor);
+		if (transmissionTexture_.sampler) pushImageDescriptor(ENV_TEX_TRANSMISSION_FRAMEBUFFER_BIDING, &transmissionTexture_);
+	}
+}
+
+void Enviroment::setFrameIndex(uint32_t frameIndex)
+{
+	frameIndex_ = frameIndex % kMaxFramesInFlight;
+}
+
+VkDescriptorSet Enviroment::getDescriptorSet() const
+{
+	return descriptorSets_[frameIndex_];
+}
+
+const vks::Buffer& Enviroment::getUniformBuffer() const
+{
+	return uniformBuffers_[frameIndex_];
 }
 

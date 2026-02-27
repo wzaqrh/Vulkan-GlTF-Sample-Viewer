@@ -1,6 +1,7 @@
 #pragma once
 #include "camera.hpp"
 #include "GltfShaderStruct.h"
+#include <array>
 
 class CameraEx : public Camera
 {
@@ -34,6 +35,8 @@ public:
 
 class Camera1
 {
+	static constexpr uint32_t kMaxFramesInFlight = 2u;
+
 	CameraUniforms params{};
 
 	glm::vec3 sceneMin_, sceneMax_;
@@ -42,9 +45,10 @@ class Camera1
 
 	vks::VulkanDevice* vulkanDevice_ = nullptr;
 	VkDescriptorPool descriptorPool_ = VK_NULL_HANDLE;
+	uint32_t frameIndex_ = 0;
 public:
-	VkDescriptorSet descriptorSet;
-	vks::Buffer uniformBuffer;
+	std::array<VkDescriptorSet, kMaxFramesInFlight> descriptorSets_{};
+	std::array<vks::Buffer, kMaxFramesInFlight> uniformBuffers_{};
 	float Exposure = 1.0f;
 
 public:
@@ -67,6 +71,9 @@ public:
 	void orbit(float x, float y);
 	void pan(float x, float y);
 	void updateAspectRatio(float aspect);
+	void setFrameIndex(uint32_t frameIndex);
+	VkDescriptorSet getDescriptorSet() const;
+	const vks::Buffer& getUniformBuffer() const;
 
 	void uploadParams2Gpu();
 	void uploadDescriptorSet2Gpu(std::vector<VkWriteDescriptorSet>& writeParams);

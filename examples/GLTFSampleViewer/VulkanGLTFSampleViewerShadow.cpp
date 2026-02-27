@@ -508,21 +508,23 @@ bool ShadowPassResources::createCascadeCameraResources(
 	assert(descriptorPoolIn);
 	assert(cameraDescriptorSetLayout);
 
-	for (uint32_t i = 0; i < SHADOW_CASCADE_MAX; ++i) {
-		VkDescriptorSetAllocateInfo allocInfo = vks::initializers::descriptorSetAllocateInfo(descriptorPoolIn, &cameraDescriptorSetLayout, 1);
-		VK_CHECK_RESULT(vkAllocateDescriptorSets(device, &allocInfo, &cameraDescriptorSets[i]));
-		VK_CHECK_RESULT(vulkanDevice->createBuffer(
-			VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
-			VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-			&cameraUniformBuffers[i],
-			sizeof(CameraUniforms)));
+	for (uint32_t frameIndex = 0; frameIndex < kMaxFramesInFlight; ++frameIndex) {
+		for (uint32_t cascadeIndex = 0; cascadeIndex < SHADOW_CASCADE_MAX; ++cascadeIndex) {
+			VkDescriptorSetAllocateInfo allocInfo = vks::initializers::descriptorSetAllocateInfo(descriptorPoolIn, &cameraDescriptorSetLayout, 1);
+			VK_CHECK_RESULT(vkAllocateDescriptorSets(device, &allocInfo, &cameraDescriptorSets[frameIndex][cascadeIndex]));
+			VK_CHECK_RESULT(vulkanDevice->createBuffer(
+				VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
+				VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+				&cameraUniformBuffers[frameIndex][cascadeIndex],
+				sizeof(CameraUniforms)));
 
-		VkWriteDescriptorSet write = vks::initializers::writeDescriptorSet(
-			cameraDescriptorSets[i],
-			VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
-			CAMERA_BINDING,
-			&cameraUniformBuffers[i].descriptor);
-		vkUpdateDescriptorSets(device, 1, &write, 0, nullptr);
+			VkWriteDescriptorSet write = vks::initializers::writeDescriptorSet(
+				cameraDescriptorSets[frameIndex][cascadeIndex],
+				VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+				CAMERA_BINDING,
+				&cameraUniformBuffers[frameIndex][cascadeIndex].descriptor);
+			vkUpdateDescriptorSets(device, 1, &write, 0, nullptr);
+		}
 	}
 	return true;
 }
@@ -735,7 +737,11 @@ void ShadowPassResources::applyDebugLabels(GLTFDebugLabelHelper* debugLabel) con
 		debugLabel->setFramebuffer(framebuffers[i], "ShadowPass.Framebuffer." + std::to_string(i));
 		debugLabel->setFramebuffer(blurXFramebuffers[i], "ShadowPass.BlurX.Framebuffer." + std::to_string(i));
 		debugLabel->setFramebuffer(blurYFramebuffers[i], "ShadowPass.BlurY.Framebuffer." + std::to_string(i));
-		debugLabel->setBuffer(cameraUniformBuffers[i].buffer, "ShadowPass.Camera.UBO." + std::to_string(i));
+		for (uint32_t frameIndex = 0; frameIndex < kMaxFramesInFlight; ++frameIndex) {
+			debugLabel->setBuffer(
+				cameraUniformBuffers[frameIndex][i].buffer,
+				"ShadowPass.Camera.Frame." + std::to_string(frameIndex) + ".Cascade." + std::to_string(i) + ".UBO");
+		}
 	}
 	debugLabel->setPipelineLayout(pipelineLayout, "ShadowPass.PipelineLayout");
 	debugLabel->setPipeline(pipeline, "ShadowPass.Pipeline");
@@ -747,8 +753,10 @@ void ShadowPassResources::applyDebugLabels(GLTFDebugLabelHelper* debugLabel) con
 
 void ShadowPassResources::destroy(VkDevice device, VkDescriptorPool descriptorPoolIn)
 {
-	for (auto& ds : cameraDescriptorSets) {
-		vkSafeFreeDescriptorSets(device, descriptorPoolIn, 1, ds);
+	for (auto& frameDescriptorSets : cameraDescriptorSets) {
+		for (auto& ds : frameDescriptorSets) {
+			vkSafeFreeDescriptorSets(device, descriptorPoolIn, 1, ds);
+		}
 	}
 	for (auto& ds : blurXDescriptorSets) {
 		vkSafeFreeDescriptorSets(device, descriptorPoolIn, 1, ds);
@@ -756,8 +764,10 @@ void ShadowPassResources::destroy(VkDevice device, VkDescriptorPool descriptorPo
 	for (auto& ds : blurYDescriptorSets) {
 		vkSafeFreeDescriptorSets(device, descriptorPoolIn, 1, ds);
 	}
-	for (auto& cameraUbo : cameraUniformBuffers) {
-		cameraUbo.destroy();
+	for (auto& frameUbos : cameraUniformBuffers) {
+		for (auto& cameraUbo : frameUbos) {
+			cameraUbo.destroy();
+		}
 	}
 	for (auto& fb : framebuffers) {
 		vkSafeDestroyFramebuffer(device, fb);
@@ -1015,7 +1025,7 @@ void VulkanGLTFSampleViewer::updateShadowCamera()
 		cameraParams.u_Exposure = 1.0f;
 		lightMgr_->params.u_ShadowViewProjection[cascadeIndex] = lightProj * lightView;
 
-		auto& cameraUbo = shadowPass_.cameraUniformBuffers[cascadeIndex];
+		auto& cameraUbo = shadowPass_.cameraUniformBuffers[rgFrameIndex_][cascadeIndex];
 		if (cameraUbo.buffer) {
 			VK_CHECK_RESULT(cameraUbo.map());
 			std::memcpy(cameraUbo.mapped, &cameraParams, sizeof(cameraParams));
@@ -1115,7 +1125,7 @@ void VulkanGLTFSampleViewer::recordShadowCasterPass(VkCommandBuffer cmd, std::ve
 
 	for (uint32_t cascadeIndex = 0; cascadeIndex < cascadeCount; ++cascadeIndex) {
 		if (!shadowPass_.framebuffers[cascadeIndex]) continue;
-		if (!shadowPass_.cameraDescriptorSets[cascadeIndex]) continue;
+		if (!shadowPass_.cameraDescriptorSets[rgFrameIndex_][cascadeIndex]) continue;
 
 		std::array<VkClearValue, 2> clearValues{};
 		clearValues[0].color = { { 1.0f, 1.0f, 0.0f, 0.0f } };
@@ -1139,7 +1149,7 @@ void VulkanGLTFSampleViewer::recordShadowCasterPass(VkCommandBuffer cmd, std::ve
 			vkCmdBindDescriptorSets(
 				cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
 				shadowPass_.pipelineLayout,
-				CAMERA_SET, 1, &shadowPass_.cameraDescriptorSets[cascadeIndex],
+				CAMERA_SET, 1, &shadowPass_.cameraDescriptorSets[rgFrameIndex_][cascadeIndex],
 				0, nullptr);
 
 			for (auto& batch : sceneBatches) {

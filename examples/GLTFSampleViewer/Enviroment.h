@@ -1,5 +1,6 @@
 #pragma once
 #include "GltfShaderStruct.h"
+#include <array>
 
 class AnimatedModel;
 struct EnviromentImagesPath 
@@ -21,10 +22,13 @@ struct EnvTransmissionSource
 
 class Enviroment
 {
+	static constexpr uint32_t kMaxFramesInFlight = 2u;
+
 	vks::VulkanDevice* vulkanDevice_ = nullptr;
 	VkDevice device_ = VK_NULL_HANDLE;
 	VkDescriptorPool descriptorPool_ = VK_NULL_HANDLE;
 	VkQueue queue_ = VK_NULL_HANDLE;
+	uint32_t frameIndex_ = 0;
 
 	EnviromentUniforms params{};
 public:
@@ -33,8 +37,8 @@ public:
 	bool environmentBlur = true;
 
 	VkDescriptorSetLayout descriptorSetLayout;
-	VkDescriptorSet descriptorSet;
-	vks::Buffer uniformBuffer;
+	std::array<VkDescriptorSet, kMaxFramesInFlight> descriptorSets_{};
+	std::array<vks::Buffer, kMaxFramesInFlight> uniformBuffers_{};
 
 	vks::Texture2D imageGGXLut, imageCharlieLut, imageSheenELut;
 	vks::TextureCubeMap imageLambertEnv, imageGGXEnv, imageCharlieEnv;
@@ -45,6 +49,9 @@ public:
 	void reset();
 	void load(EnviromentImagesPath imagePaths, const EnvTransmissionSource* transmissionSource = nullptr);
 	void destroy();
+	void setFrameIndex(uint32_t frameIndex);
+	VkDescriptorSet getDescriptorSet() const;
+	const vks::Buffer& getUniformBuffer() const;
 
 	void uploadParams2Gpu();
 	void uploadDescriptorSet2Gpu(std::vector<VkWriteDescriptorSet>& writeParams);

@@ -1,5 +1,6 @@
 #pragma once
 #include "GltfShaderStruct.h"
+#include <array>
 
 class Light1
 {
@@ -26,18 +27,21 @@ using LightPtr = std::shared_ptr<Light1>;
 
 class LightManager
 {
+	static constexpr uint32_t kMaxFramesInFlight = 2u;
+
 	vks::VulkanDevice* vulkanDevice_ = nullptr;
 	VkDevice device_ = VK_NULL_HANDLE;
 	VkDescriptorPool descriptorPool_ = VK_NULL_HANDLE;
 
 	std::vector<LightPtr> lights_;
 	VkDescriptorImageInfo shadowMapDesc_{};
+	uint32_t frameIndex_ = 0;
 public:
 	LightUniforms params{};
 
 	VkDescriptorSetLayout descriptorSetLayout;
-	VkDescriptorSet descriptorSet;
-	vks::Buffer uniformBuffer;
+	std::array<VkDescriptorSet, kMaxFramesInFlight> descriptorSets_{};
+	std::array<vks::Buffer, kMaxFramesInFlight> uniformBuffers_{};
 
 public:
 	LightManager(vks::VulkanDevice* vulkanDevice, VkDescriptorPool descriptorPool);
@@ -49,6 +53,9 @@ public:
 	void createDefaultLights();
 	LightPtr createLight(int lightType = LightType_Directional);
 	void removeAllLights();
+	void setFrameIndex(uint32_t frameIndex);
+	VkDescriptorSet getDescriptorSet() const;
+	const vks::Buffer& getUniformBuffer() const;
 
 	void uploadParams2Gpu();
 	void setShadowMap(VkImageView shadowView, VkSampler shadowSampler, VkImageLayout imageLayout);

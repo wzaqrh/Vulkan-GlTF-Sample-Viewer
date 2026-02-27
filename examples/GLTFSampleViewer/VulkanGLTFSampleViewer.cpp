@@ -797,9 +797,27 @@ void VulkanGLTFSampleViewer::applyDebugLabelsToSceneResources()
 {
 	if (!debugLabel_) return;
 	debugLabel_->setDevice(device);
-	if (userCamera_) debugLabel_->setBuffer(userCamera_->uniformBuffer.buffer, "Camera.UBO");
-	if (lightMgr_) debugLabel_->setBuffer(lightMgr_->uniformBuffer.buffer, "Light.UBO");
-	if (enviroment_) debugLabel_->setBuffer(enviroment_->uniformBuffer.buffer, "Environment.UBO");
+	if (userCamera_) {
+		for (uint32_t frameIndex = 0; frameIndex < kMaxFramesInFlight; ++frameIndex) {
+			userCamera_->setFrameIndex(frameIndex);
+			debugLabel_->setBuffer(userCamera_->getUniformBuffer().buffer, "Camera.Frame." + std::to_string(frameIndex) + ".UBO");
+		}
+	}
+	if (lightMgr_) {
+		for (uint32_t frameIndex = 0; frameIndex < kMaxFramesInFlight; ++frameIndex) {
+			lightMgr_->setFrameIndex(frameIndex);
+			debugLabel_->setBuffer(lightMgr_->getUniformBuffer().buffer, "Light.Frame." + std::to_string(frameIndex) + ".UBO");
+		}
+	}
+	if (enviroment_) {
+		for (uint32_t frameIndex = 0; frameIndex < kMaxFramesInFlight; ++frameIndex) {
+			enviroment_->setFrameIndex(frameIndex);
+			debugLabel_->setBuffer(enviroment_->getUniformBuffer().buffer, "Environment.Frame." + std::to_string(frameIndex) + ".UBO");
+		}
+	}
+	if (userCamera_) userCamera_->setFrameIndex(rgFrameIndex_);
+	if (lightMgr_) lightMgr_->setFrameIndex(rgFrameIndex_);
+	if (enviroment_) enviroment_->setFrameIndex(rgFrameIndex_);
 
 	if (skyBox_) {
 		debugLabel_->setBuffer(skyBox_->vertices.buffer, "Sky.VertexBuffer");
