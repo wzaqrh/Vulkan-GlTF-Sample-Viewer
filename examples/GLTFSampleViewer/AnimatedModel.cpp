@@ -1,6 +1,6 @@
 #include "AnimatedModel.h"
 #include "Camera.h"
-#include "SceneResourceManager.h"
+#include "Material.h"
 #include <glm/gtc/matrix_transform.hpp>
 
 AnimatedModel::AnimatedModel(vks::VulkanDevice* vulkanDevice, VkDescriptorPool descriptorPool, VkQueue queue)
@@ -48,12 +48,10 @@ void AnimatedModel::reset()
 	nodeByIndex_.clear();
 	animations_.clear();
 	animationIndex_ = 0;
-	geometryIndex_ = -1;
-	materialOffset_ = 0;
-	materialCount_ = 0;
-	textureOffset_ = 0;
-	textureCount_ = 0;
-	defaultMaterialIndex_ = 0;
+	geometry_.reset();
+	materials_.clear();
+	textures_.clear();
+	defaultMaterial_.reset();
 
 	for (auto& skin : skins_) {
 		for (auto& descriptorSet : skin.descriptorSets) {
@@ -448,22 +446,21 @@ void Drawable::draw(VkCommandBuffer commandBuffer, VkPipelineLayout pipelineLayo
 void AnimatedModel::getDrawableQueueGroupByNode(
 	DrawableQueueGroup& drwQueGrp,
 	Camera1& camera,
-	const MaterialArray& materials,
 	AnimatedModelNode* node,
 	const glm::mat4& rootTransform)
 {
-	if (materials.size() == 0) return;
+	if (materials_.empty()) return;
 
 	if (node->mesh.primitives.size() > 0) {
 		glm::mat4 modelMatrix = rootTransform * node->getWorldMatrix();
 
 		for (Primitive& primitive : node->mesh.primitives) {
 			if (primitive.indexCount > 0) {
-				const uint32_t safeMaterialIndex =
-					(primitive.materialIndex >= 0 && primitive.materialIndex < static_cast<int32_t>(materials.size()))
-					? static_cast<uint32_t>(primitive.materialIndex)
-					: defaultMaterialIndex_;
-				const Material* mtl = materials.tryGet(safeMaterialIndex);
+				const Material* mtl = nullptr;
+				if (primitive.materialIndex >= 0 && primitive.materialIndex < static_cast<int32_t>(materials_.size())) {
+					mtl = materials_[primitive.materialIndex].get();
+				}
+				if (!mtl) mtl = defaultMaterial_.get();
 				if (!mtl) continue;
 				
 				Drawable drawable;
@@ -498,17 +495,16 @@ void AnimatedModel::getDrawableQueueGroupByNode(
 		}
 	}
 	for (auto& child : node->children) {
-		getDrawableQueueGroupByNode(drwQueGrp, camera, materials, child, rootTransform);
+		getDrawableQueueGroupByNode(drwQueGrp, camera, child, rootTransform);
 	}
 }
 void AnimatedModel::getDrawableQueueGroup(
 	DrawableQueueGroup& drwQueGrp,
 	Camera1& camera,
-	const MaterialArray& materials,
 	const glm::mat4& rootTransform)
 {
 	for (auto& node : nodes_) {
-		getDrawableQueueGroupByNode(drwQueGrp, camera, materials, node, rootTransform);
+		getDrawableQueueGroupByNode(drwQueGrp, camera, node, rootTransform);
 	}
 }
 

@@ -20,28 +20,6 @@ void destroyTextures(std::vector<vks::Texture2D>& textures)
 	textures.clear();
 }
 
-void remapNodeMaterialIndex(AnimatedModelNode* node, uint32_t materialOffset, uint32_t materialCount, uint32_t defaultMaterialIndex)
-{
-	if (!node) return;
-	for (auto& primitive : node->mesh.primitives) {
-		if (primitive.materialIndex < 0 || primitive.materialIndex >= static_cast<int32_t>(materialCount)) {
-			primitive.materialIndex = static_cast<int32_t>(defaultMaterialIndex);
-		}
-		else {
-			primitive.materialIndex = static_cast<int32_t>(materialOffset + primitive.materialIndex);
-		}
-	}
-	for (auto* child : node->children) {
-		remapNodeMaterialIndex(child, materialOffset, materialCount, defaultMaterialIndex);
-	}
-}
-
-void remapModelMaterialIndex(AnimatedModel& model)
-{
-	for (auto* node : model.nodes_) {
-		remapNodeMaterialIndex(node, model.materialOffset_, model.materialCount_, model.defaultMaterialIndex_);
-	}
-}
 }
 
 void SceneResourceFactory::setContext(
@@ -131,7 +109,5 @@ bool SceneResourceFactory::loadModel(AnimatedModel& model, tinygltf::Model& gltf
 		geometry.destroy(vulkanDevice_->logicalDevice);
 		return resetOnError();
 	}
-
-	remapModelMaterialIndex(model);
 	return true;
 }

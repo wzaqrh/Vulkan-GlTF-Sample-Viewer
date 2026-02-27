@@ -1154,8 +1154,7 @@ void VulkanGLTFSampleViewer::recordShadowCasterPass(VkCommandBuffer cmd, std::ve
 
 			for (auto& batch : sceneBatches) {
 				if (!batch.model) continue;
-				if (batch.model->geometryIndex_ < 0) continue;
-				const Geometry* geometry = sceneResourceManager_->meshArray().tryGet(static_cast<uint32_t>(batch.model->geometryIndex_));
+				const Geometry* geometry = batch.model->geometry_.get();
 				if (!geometry) continue;
 				VkDeviceSize offsets[1] = { 0 };
 				vkCmdBindVertexBuffers(cmd, 0, 1, &geometry->vertexBuffer.buffer, offsets);

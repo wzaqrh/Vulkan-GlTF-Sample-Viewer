@@ -29,13 +29,12 @@ void VulkanGLTFSampleViewer::buildSceneDrawBatches(std::vector<SceneDrawBatch>& 
 {
 	sceneBatches.clear();
 	sceneBatches.reserve(sceneModels_.size());
-	const MaterialArray& materials = sceneResourceManager_->materialArray();
 	for (const auto& inst : sceneModels_) {
 		if (!inst.model) continue;
 
 		SceneDrawBatch batch;
 		batch.model = inst.model.get();
-		inst.model->getDrawableQueueGroup(batch.drawables, *userCamera_, materials, inst.rootTransform);
+		inst.model->getDrawableQueueGroup(batch.drawables, *userCamera_, inst.rootTransform);
 		sceneBatches.push_back(batch);
 	}
 }
@@ -66,7 +65,7 @@ void VulkanGLTFSampleViewer::recordScenePasses(VkCommandBuffer cmd, int currentB
 		batch.drawables.sortTransmissionQueueByDepth();
 	}
 	DrawableQueueGroup skyDQG;
-	skyBox_->getDrawableQueueGroup(skyDQG, *userCamera_, sceneResourceManager_->materialArray());
+	skyBox_->getDrawableQueueGroup(skyDQG, *userCamera_);
 	recordShadowCasterPass(cmd, sceneBatches);
 
 	const VkViewport viewport = vks::initializers::viewport((float)width, (float)height, 0.0f, 1.0f);
@@ -83,8 +82,7 @@ void VulkanGLTFSampleViewer::recordScenePasses(VkCommandBuffer cmd, int currentB
 	};
 		
 	auto func_bindVboIbo = [&](AnimatedModel& mdl) -> bool {
-		if (mdl.geometryIndex_ < 0) return false;
-		const Geometry* geometry = sceneResourceManager_->meshArray().tryGet(static_cast<uint32_t>(mdl.geometryIndex_));
+		const Geometry* geometry = mdl.geometry_.get();
 		if (!geometry) return false;
 		VkDeviceSize offsets[1] = { 0 };
 		vkCmdBindVertexBuffers(cmd, 0, 1, &geometry->vertexBuffer.buffer, offsets);
@@ -365,7 +363,7 @@ void VulkanGLTFSampleViewer::recordRenderGraphOpaquePass(VkCommandBuffer cmd)
 		batch.drawables.sortTransmissionQueueByDepth();
 	}
 	DrawableQueueGroup skyDQG;
-	skyBox_->getDrawableQueueGroup(skyDQG, *userCamera_, sceneResourceManager_->materialArray());
+	skyBox_->getDrawableQueueGroup(skyDQG, *userCamera_);
 
 	VkViewport viewport = vks::initializers::viewport((float)width, (float)height, 0.0f, 1.0f);
 	vkCmdSetViewport(cmd, 0, 1, &viewport);
@@ -378,8 +376,7 @@ void VulkanGLTFSampleViewer::recordRenderGraphOpaquePass(VkCommandBuffer cmd)
 		lightMgr_->getDescriptorSet()
 	};
 	auto func_bindVboIbo = [&](AnimatedModel& mdl) -> bool {
-		if (mdl.geometryIndex_ < 0) return false;
-		const Geometry* geometry = sceneResourceManager_->meshArray().tryGet(static_cast<uint32_t>(mdl.geometryIndex_));
+		const Geometry* geometry = mdl.geometry_.get();
 		if (!geometry) return false;
 		VkDeviceSize offsets[1] = { 0 };
 		vkCmdBindVertexBuffers(cmd, 0, 1, &geometry->vertexBuffer.buffer, offsets);
@@ -442,7 +439,7 @@ void VulkanGLTFSampleViewer::recordRenderGraphMainScenePass(VkCommandBuffer cmd,
 		batch.drawables.sortTransmissionQueueByDepth();
 	}
 	DrawableQueueGroup skyDQG;
-	skyBox_->getDrawableQueueGroup(skyDQG, *userCamera_, sceneResourceManager_->materialArray());
+	skyBox_->getDrawableQueueGroup(skyDQG, *userCamera_);
 
 	const VkViewport viewport = vks::initializers::viewport((float)width, (float)height, 0.0f, 1.0f);
 	vkCmdSetViewport(cmd, 0, 1, &viewport);
@@ -455,8 +452,7 @@ void VulkanGLTFSampleViewer::recordRenderGraphMainScenePass(VkCommandBuffer cmd,
 		lightMgr_->getDescriptorSet()
 	};
 	auto func_bindVboIbo = [&](AnimatedModel& mdl) -> bool {
-		if (mdl.geometryIndex_ < 0) return false;
-		const Geometry* geometry = sceneResourceManager_->meshArray().tryGet(static_cast<uint32_t>(mdl.geometryIndex_));
+		const Geometry* geometry = mdl.geometry_.get();
 		if (!geometry) return false;
 		VkDeviceSize offsets[1] = { 0 };
 		vkCmdBindVertexBuffers(cmd, 0, 1, &geometry->vertexBuffer.buffer, offsets);

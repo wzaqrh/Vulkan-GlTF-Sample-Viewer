@@ -1,6 +1,7 @@
 #pragma once
 #include "gltfShaderStruct.h"
 #include "GltfReadUtils.h"
+#include "SceneResourceHandle.h"
 #include "uuid.h"
 
 using MaterialFlag = unsigned;
@@ -40,10 +41,7 @@ public:
 	void dispose();
 
 	void uploadParams2Gpu();
-	void uploadDescriptorSet2Gpu(
-		const std::vector<vks::Texture2D>& imageByTexId,
-		std::vector<VkWriteDescriptorSet>& writeParams,
-		int textureIndexOffset = 0) const;
+	void uploadDescriptorSet2Gpu(const std::vector<HTexture>& textures, std::vector<VkWriteDescriptorSet>& writeParams) const;
 
 	bool hasTexture(int binding) const;
 private:

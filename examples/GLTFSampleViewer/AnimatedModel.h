@@ -3,6 +3,7 @@
 #include "Transform.h"
 #include "BoundingBox.h"
 #include "Mesh.h"
+#include "SceneResourceHandle.h"
 #include "Animation.h"
 #include "GLTFConfig.h"
 #include <array>
@@ -83,7 +84,6 @@ struct Skin
 };
 
 class Camera1;
-class MaterialArray;
 class AnimatedModel
 {
 public:
@@ -92,18 +92,16 @@ public:
 	VkQueue queue_ = VK_NULL_HANDLE;
 
 	VkDescriptorSetLayout skeletonDSLayout = VK_NULL_HANDLE;
+	HGeometry geometry_;
+	std::vector<HTexture> textures_;
+	std::vector<HMaterial> materials_;
+	HMaterial defaultMaterial_;
 	std::vector<AnimatedModelNode*> nodes_, nodeByIndex_;
 	std::vector<Skin> skins_;
 	Skin dummySkin_;
 	std::vector<Animation> animations_;
 	int animationIndex_ = 0;
 	uint32_t frameIndex_ = 0;
-	int geometryIndex_ = -1;
-	uint32_t materialOffset_ = 0;
-	uint32_t materialCount_ = 0;
-	uint32_t textureOffset_ = 0;
-	uint32_t textureCount_ = 0;
-	uint32_t defaultMaterialIndex_ = 0;
 
 public:
 	AnimatedModel(vks::VulkanDevice* vulkanDevice, VkDescriptorPool descriptorPool, VkQueue queue);
@@ -121,13 +119,11 @@ public:
 	void getDrawableQueueGroupByNode(
 		DrawableQueueGroup& drwQueGrp,
 		Camera1& camera,
-		const MaterialArray& materials,
 		AnimatedModelNode* node,
 		const glm::mat4& rootTransform = glm::mat4(1.0f));
 	void getDrawableQueueGroup(
 		DrawableQueueGroup& drwQueGrp,
 		Camera1& camera,
-		const MaterialArray& materials,
 		const glm::mat4& rootTransform = glm::mat4(1.0f));
 	glm::mat4 makeGroundTransformForTargetBBox(const BoundingBox& targetBBox, const glm::vec2& scaleXZ = glm::vec2(1.0f), float yOffset = 0.0f) const;
 

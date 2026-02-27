@@ -24,7 +24,9 @@ public:
 	void erase(uint32_t offset, uint32_t count);
 	void clear();
 
+	vks::Texture2D* tryGet(uint32_t index);
 	const vks::Texture2D* tryGet(uint32_t index) const;
+	std::vector<vks::Texture2D>& textures();
 	const std::vector<vks::Texture2D>& textures() const;
 	uint32_t size() const;
 
@@ -45,10 +47,7 @@ public:
 	const std::vector<Material>& materials() const;
 	uint32_t size() const;
 
-	void uploadDescriptorSet2GpuForModel(
-		const AnimatedModel& model,
-		const TextureArray& textures,
-		std::vector<VkWriteDescriptorSet>& writeParams) const;
+	void uploadDescriptorSet2GpuForModel(const AnimatedModel& model, std::vector<VkWriteDescriptorSet>& writeParams) const;
 
 private:
 	std::vector<Material> materials_;
@@ -63,7 +62,9 @@ public:
 	void erase(uint32_t index);
 	void clear();
 
+	Geometry* tryGet(uint32_t index);
 	const Geometry* tryGet(uint32_t index) const;
+	std::vector<Geometry>& geometries();
 	const std::vector<Geometry>& geometries() const;
 	uint32_t size() const;
 
@@ -94,6 +95,13 @@ public:
 	const TextureArray& textureArray() const;
 	const MaterialArray& materialArray() const;
 	const MeshArray& meshArray() const;
+
+	vks::Texture2D* findTexture(const gltfviewer::Uuid& id);
+	const vks::Texture2D* findTexture(const gltfviewer::Uuid& id) const;
+	Material* findMaterial(const gltfviewer::Uuid& id);
+	const Material* findMaterial(const gltfviewer::Uuid& id) const;
+	Geometry* findGeometry(const gltfviewer::Uuid& id);
+	const Geometry* findGeometry(const gltfviewer::Uuid& id) const;
 
 	const ModelResourceBinding* findBinding(const AnimatedModel& model) const;
 	const std::vector<ModelResourceBinding>& bindings() const;

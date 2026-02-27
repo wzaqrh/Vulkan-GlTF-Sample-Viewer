@@ -643,7 +643,6 @@ void VulkanGLTFSampleViewer::refreshSceneAfterModelReload(tinygltf::Model& gltfC
 	if (skyBox_) {
 		sceneResourceManager_->materialArray().uploadDescriptorSet2GpuForModel(
 			*skyBox_,
-			sceneResourceManager_->textureArray(),
 			writeDescriptorSet);
 		skyBox_->uploadSkinDescriptorSet2Gpu(writeDescriptorSet);
 	}
@@ -651,7 +650,6 @@ void VulkanGLTFSampleViewer::refreshSceneAfterModelReload(tinygltf::Model& gltfC
 		if (!sceneModel.model) continue;
 		sceneResourceManager_->materialArray().uploadDescriptorSet2GpuForModel(
 			*sceneModel.model,
-			sceneResourceManager_->textureArray(),
 			writeDescriptorSet);
 		sceneModel.model->uploadSkinDescriptorSet2Gpu(writeDescriptorSet);
 	}
@@ -879,21 +877,18 @@ void VulkanGLTFSampleViewer::applyDebugLabelsToSceneResources()
 
 	auto labelModelResources = [&](const AnimatedModelPtr& model, const std::string& baseName) {
 		if (!model) return;
-		const ModelResourceBinding* binding = sceneResourceManager_->findBinding(*model);
-		if (!binding) return;
-
-		const Geometry* geometry = sceneResourceManager_->meshArray().tryGet(binding->geometryIndex);
+		const Geometry* geometry = model->geometry_.get();
 		if (geometry) {
 			debugLabel_->setBuffer(geometry->vertexBuffer.buffer, baseName + ".VertexBuffer");
 			debugLabel_->setBuffer(geometry->indexBuffer.buffer, baseName + ".IndexBuffer");
 		}
-		for (uint32_t texIdx = 0; texIdx < binding->textureCount; ++texIdx) {
-			const vks::Texture2D* texture = sceneResourceManager_->textureArray().tryGet(binding->textureOffset + texIdx);
+		for (size_t texIdx = 0; texIdx < model->textures_.size(); ++texIdx) {
+			const vks::Texture2D* texture = model->textures_[texIdx].get();
 			if (!texture) continue;
 			debugLabel_->setTexture(*texture, baseName + ".Texture." + std::to_string(texIdx));
 		}
-		for (uint32_t mtlIdx = 0; mtlIdx < binding->materialCount; ++mtlIdx) {
-			const Material* material = sceneResourceManager_->materialArray().tryGet(binding->materialOffset + mtlIdx);
+		for (size_t mtlIdx = 0; mtlIdx < model->materials_.size(); ++mtlIdx) {
+			const Material* material = model->materials_[mtlIdx].get();
 			if (!material) continue;
 			debugLabel_->setBuffer(material->uniformBuffer.buffer, baseName + ".Material." + std::to_string(mtlIdx) + ".UBO");
 		}

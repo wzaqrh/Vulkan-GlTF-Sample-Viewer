@@ -261,10 +261,7 @@ void Material::uploadParams2Gpu()
 	uniformBuffer.unmap();
 }
 
-void Material::uploadDescriptorSet2Gpu(
-	const std::vector<vks::Texture2D>& imageByTexIdx,
-	std::vector<VkWriteDescriptorSet>& writeDescriptorSet,
-	int textureIndexOffset) const
+void Material::uploadDescriptorSet2Gpu(const std::vector<HTexture>& textures, std::vector<VkWriteDescriptorSet>& writeDescriptorSet) const
 {
 	writeDescriptorSet.push_back(vks::initializers::writeDescriptorSet(
 		descriptorSet,
@@ -273,18 +270,19 @@ void Material::uploadDescriptorSet2Gpu(
 		const_cast<VkDescriptorBufferInfo*>(&uniformBuffer.descriptor)));
 
 	for (int i = 0; i < int(properties.textureIndexs.size()); ++i) {
-		const int textureIndex = properties.textureIndexs[i] + textureIndexOffset;
-		if (textureIndex < 0 || textureIndex >= int(imageByTexIdx.size())) continue;
+		const int textureIndex = properties.textureIndexs[i];
+		if (textureIndex < 0 || textureIndex >= int(textures.size())) continue;
 
-		auto& image = imageByTexIdx[textureIndex];
-		assert(image);
+		const HTexture& textureHandle = textures[textureIndex];
+		const vks::Texture2D* image = textureHandle.get();
+		if (!image) continue;
 		const int binding = MATERIAL_TEXTURE_FIRST_BINDING + i;
-		const bool hasSRGB = image.hasSRGBView()
+		const bool hasSRGB = image->hasSRGBView()
 			&& (binding == MTL_TEX_BASE_COLOR_BINDING
 				|| binding == MTL_TEX_SHEEN_COLOR_BINDING
 				|| binding == MTL_TEX_CLEARCOAT_BINDING);
 
-		VkDescriptorImageInfo* imageDescriptor = hasSRGB ? (VkDescriptorImageInfo*)&image.sRGBDescriptor : (VkDescriptorImageInfo*)&image.descriptor;
+		VkDescriptorImageInfo* imageDescriptor = hasSRGB ? (VkDescriptorImageInfo*)&image->sRGBDescriptor : (VkDescriptorImageInfo*)&image->descriptor;
 		writeDescriptorSet.push_back(vks::initializers::writeDescriptorSet(descriptorSet, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, binding, imageDescriptor));
 	}
 }

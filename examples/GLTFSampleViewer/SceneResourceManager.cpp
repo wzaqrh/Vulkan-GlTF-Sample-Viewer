@@ -40,6 +40,17 @@ const vks::Texture2D* TextureArray::tryGet(uint32_t index) const
 	return &textures_[index];
 }
 
+vks::Texture2D* TextureArray::tryGet(uint32_t index)
+{
+	if (index >= textures_.size()) return nullptr;
+	return &textures_[index];
+}
+
+std::vector<vks::Texture2D>& TextureArray::textures()
+{
+	return textures_;
+}
+
 const std::vector<vks::Texture2D>& TextureArray::textures() const
 {
 	return textures_;
@@ -108,15 +119,12 @@ uint32_t MaterialArray::size() const
 	return static_cast<uint32_t>(materials_.size());
 }
 
-void MaterialArray::uploadDescriptorSet2GpuForModel(
-	const AnimatedModel& model,
-	const TextureArray& textures,
-	std::vector<VkWriteDescriptorSet>& writeParams) const
+void MaterialArray::uploadDescriptorSet2GpuForModel(const AnimatedModel& model, std::vector<VkWriteDescriptorSet>& writeParams) const
 {
-	if (model.materialCount_ == 0) return;
-	const uint32_t end = std::min(model.materialOffset_ + model.materialCount_, static_cast<uint32_t>(materials_.size()));
-	for (uint32_t i = model.materialOffset_; i < end; ++i) {
-		materials_[i].uploadDescriptorSet2Gpu(textures.textures(), writeParams, static_cast<int>(model.textureOffset_));
+	for (const HMaterial& materialHandle : model.materials_) {
+		const Material* material = materialHandle.get();
+		if (!material) continue;
+		material->uploadDescriptorSet2Gpu(model.textures_, writeParams);
 	}
 }
 
@@ -153,6 +161,17 @@ const Geometry* MeshArray::tryGet(uint32_t index) const
 {
 	if (index >= geometries_.size()) return nullptr;
 	return &geometries_[index];
+}
+
+Geometry* MeshArray::tryGet(uint32_t index)
+{
+	if (index >= geometries_.size()) return nullptr;
+	return &geometries_[index];
+}
+
+std::vector<Geometry>& MeshArray::geometries()
+{
+	return geometries_;
 }
 
 const std::vector<Geometry>& MeshArray::geometries() const
@@ -287,20 +306,88 @@ const std::vector<ModelResourceBinding>& SceneResourceManager::bindings() const
 void SceneResourceManager::applyBindingToModel(const ModelResourceBinding& binding) const
 {
 	if (!binding.model) return;
-	binding.model->geometryIndex_ = static_cast<int>(binding.geometryIndex);
-	binding.model->textureOffset_ = binding.textureOffset;
-	binding.model->textureCount_ = binding.textureCount;
-	binding.model->materialOffset_ = binding.materialOffset;
-	binding.model->materialCount_ = binding.materialCount;
-	binding.model->defaultMaterialIndex_ = binding.defaultMaterialIndex;
+
+	binding.model->geometry_.reset();
+	const Geometry* geometry = meshArray_.tryGet(binding.geometryIndex);
+	if (geometry) {
+		binding.model->geometry_.assign(const_cast<SceneResourceManager*>(this), geometry->id);
+	}
+
+	binding.model->textures_.clear();
+	binding.model->textures_.reserve(binding.textureCount);
+	for (uint32_t i = 0; i < binding.textureCount; ++i) {
+		const vks::Texture2D* texture = textureArray_.tryGet(binding.textureOffset + i);
+		if (!texture) continue;
+		binding.model->textures_.emplace_back(const_cast<SceneResourceManager*>(this), texture->id);
+	}
+
+	binding.model->materials_.clear();
+	binding.model->materials_.reserve(binding.materialCount);
+	for (uint32_t i = 0; i < binding.materialCount; ++i) {
+		const Material* material = materialArray_.tryGet(binding.materialOffset + i);
+		if (!material) continue;
+		binding.model->materials_.emplace_back(const_cast<SceneResourceManager*>(this), material->properties.id);
+	}
+
+	binding.model->defaultMaterial_.reset();
+	const Material* defaultMaterial = materialArray_.tryGet(binding.defaultMaterialIndex);
+	if (defaultMaterial) {
+		binding.model->defaultMaterial_.assign(const_cast<SceneResourceManager*>(this), defaultMaterial->properties.id);
+	}
 }
 
 void SceneResourceManager::clearModelBinding(AnimatedModel& model) const
 {
-	model.geometryIndex_ = -1;
-	model.textureOffset_ = 0;
-	model.textureCount_ = 0;
-	model.materialOffset_ = 0;
-	model.materialCount_ = 0;
-	model.defaultMaterialIndex_ = 0;
+	model.geometry_.reset();
+	model.textures_.clear();
+	model.materials_.clear();
+	model.defaultMaterial_.reset();
+}
+
+vks::Texture2D* SceneResourceManager::findTexture(const gltfviewer::Uuid& id)
+{
+	for (auto& texture : textureArray_.textures()) {
+		if (texture.id == id) return &texture;
+	}
+	return nullptr;
+}
+
+const vks::Texture2D* SceneResourceManager::findTexture(const gltfviewer::Uuid& id) const
+{
+	for (const auto& texture : textureArray_.textures()) {
+		if (texture.id == id) return &texture;
+	}
+	return nullptr;
+}
+
+Material* SceneResourceManager::findMaterial(const gltfviewer::Uuid& id)
+{
+	for (auto& material : materialArray_.materials()) {
+		if (material.properties.id == id) return &material;
+	}
+	return nullptr;
+}
+
+const Material* SceneResourceManager::findMaterial(const gltfviewer::Uuid& id) const
+{
+	for (const auto& material : materialArray_.materials()) {
+		if (material.properties.id == id) return &material;
+	}
+	return nullptr;
+}
+
+Geometry* SceneResourceManager::findGeometry(const gltfviewer::Uuid& id)
+{
+	for (auto& geometry : meshArray_.geometries()) {
+		if (geometry.id == id) return &geometry;
+	}
+	return nullptr;
+}
+
+const Geometry* SceneResourceManager::findGeometry(const gltfviewer::Uuid& id) const
+{
+	for (const auto& geometry : meshArray_.geometries()) {
+		if (geometry.id == id) return &geometry;
+	}
+	return nullptr;
 }
