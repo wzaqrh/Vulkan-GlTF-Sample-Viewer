@@ -1,7 +1,12 @@
-#pragma once
+﻿#pragma once
 #include "Material.h"
 #include "Mesh.h"
+#include "SceneResourceHandle.h"
+#include "GLTFConfig.h"
+#include <array>
 #include <cstdint>
+#include <memory>
+#include <string>
 #include <vector>
 
 class AnimatedModel;
@@ -73,10 +78,20 @@ private:
 	std::vector<Geometry> geometries_;
 };
 
-class SceneResourceManager
+class SceneManager
 {
 public:
 	void setDevice(VkDevice device);
+	void setModelCreateContext(vks::VulkanDevice* vulkanDevice, VkDescriptorPool descriptorPool, VkQueue queue);
+
+	HAnimatedModel createModel(const std::string& debugName = std::string());
+	void retireModel(const HAnimatedModel& modelHandle, uint32_t currentFrameIndex);
+	void collectRetiredModels(uint32_t frameIndex);
+	void collectAllRetiredModels();
+	void clearModels();
+
+	const std::vector<HAnimatedModel>& modelHandles() const;
+	const std::string* tryGetModelDebugName(const HAnimatedModel& modelHandle) const;
 
 	bool registerModelResources(
 		AnimatedModel& model,
@@ -96,6 +111,8 @@ public:
 	const MaterialArray& materialArray() const;
 	const MeshArray& meshArray() const;
 
+	AnimatedModel* findModel(const gltfviewer::Uuid& id);
+	const AnimatedModel* findModel(const gltfviewer::Uuid& id) const;
 	vks::Texture2D* findTexture(const gltfviewer::Uuid& id);
 	const vks::Texture2D* findTexture(const gltfviewer::Uuid& id) const;
 	Material* findMaterial(const gltfviewer::Uuid& id);
@@ -107,9 +124,30 @@ public:
 	const std::vector<ModelResourceBinding>& bindings() const;
 
 private:
+	struct ModelRecord
+	{
+		gltfviewer::Uuid id;
+		std::shared_ptr<AnimatedModel> model;
+		std::string debugName;
+	};
+
+	ModelRecord* findModelRecord(const gltfviewer::Uuid& id);
+	const ModelRecord* findModelRecord(const gltfviewer::Uuid& id) const;
+	ModelRecord* findModelRecord(AnimatedModel* model);
+	const ModelRecord* findModelRecord(const AnimatedModel* model) const;
+	void eraseModelRecord(const gltfviewer::Uuid& id);
+
 	void applyBindingToModel(const ModelResourceBinding& binding) const;
 	void clearModelBinding(AnimatedModel& model) const;
 
+	VkDevice device_ = VK_NULL_HANDLE;
+	vks::VulkanDevice* vulkanDevice_ = nullptr;
+	VkDescriptorPool descriptorPool_ = VK_NULL_HANDLE;
+	VkQueue queue_ = VK_NULL_HANDLE;
+
+	std::vector<ModelRecord> modelRecords_{};
+	std::vector<HAnimatedModel> modelHandles_{};
+	std::array<std::vector<std::shared_ptr<AnimatedModel>>, gltfviewer::kMaxFramesInFlight> deferredDestroyedModelsByFrame_{};
 	std::vector<ModelResourceBinding> bindings_{};
 	TextureArray textureArray_{};
 	MaterialArray materialArray_{};

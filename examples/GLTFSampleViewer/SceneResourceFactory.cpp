@@ -1,6 +1,6 @@
 #include "SceneResourceFactory.h"
 #include "AnimatedModel.h"
-#include "SceneResourceManager.h"
+#include "SceneManager.h"
 
 namespace
 {
@@ -26,23 +26,23 @@ void SceneResourceFactory::setContext(
 	vks::VulkanDevice* vulkanDevice,
 	VkQueue queue,
 	MaterialFactory* materialFactory,
-	SceneResourceManager* resourceManager)
+	SceneManager* sceneManager)
 {
 	vulkanDevice_ = vulkanDevice;
 	queue_ = queue;
 	materialFactory_ = materialFactory;
-	resourceManager_ = resourceManager;
+	sceneManager_ = sceneManager;
 }
 
 void SceneResourceFactory::resetModelResources(AnimatedModel& model) const
 {
-	if (resourceManager_) resourceManager_->removeModel(model);
+	if (sceneManager_) sceneManager_->removeModel(model);
 	model.reset();
 }
 
 bool SceneResourceFactory::loadModel(AnimatedModel& model, tinygltf::Model& gltfInput, bool flipY) const
 {
-	if (!vulkanDevice_ || !materialFactory_ || !resourceManager_) return false;
+	if (!vulkanDevice_ || !materialFactory_ || !sceneManager_) return false;
 	resetModelResources(model);
 	auto resetOnError = [&]() {
 		resetModelResources(model);
@@ -98,7 +98,7 @@ bool SceneResourceFactory::loadModel(AnimatedModel& model, tinygltf::Model& gltf
 	}
 	geometry.rebuild(model.nodes_);
 
-	if (!resourceManager_->registerModelResources(
+	if (!sceneManager_->registerModelResources(
 		model,
 		std::move(materials),
 		std::move(textures),

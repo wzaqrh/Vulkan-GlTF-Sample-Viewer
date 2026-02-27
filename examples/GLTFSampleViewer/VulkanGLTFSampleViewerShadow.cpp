@@ -910,9 +910,9 @@ void VulkanGLTFSampleViewer::updateShadowCamera()
 	cameraFrustum.update(userCamera_->getViewProjectionMatrix());
 	std::vector<BoundingBox> visibleObjectBoxes;
 	visibleObjectBoxes.reserve(sceneModels_.size());
-	for (const auto& inst : sceneModels_) {
-		if (!inst.model) continue;
-		const BoundingBox worldBBox = inst.model->getWorldBBox().transform(inst.rootTransform);
+	for (const auto& modelHandle : sceneModels_) {
+		if (!modelHandle) continue;
+		const BoundingBox worldBBox = modelHandle->getWorldBBox().transform(modelHandle->rootTransform_);
 		if (!worldBBox) continue;
 		if (!cameraFrustum.checkAABB(worldBBox.min, worldBBox.max)) continue;
 		visibleObjectBoxes.push_back(worldBBox);

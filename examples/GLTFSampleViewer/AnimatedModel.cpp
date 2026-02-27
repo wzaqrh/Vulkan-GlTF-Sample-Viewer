@@ -48,6 +48,7 @@ void AnimatedModel::reset()
 	nodeByIndex_.clear();
 	animations_.clear();
 	animationIndex_ = 0;
+	rootTransform_ = glm::mat4(1.0f);
 	geometry_.reset();
 	materials_.clear();
 	textures_.clear();

@@ -4,7 +4,7 @@
 
 class AnimatedModel;
 class MaterialFactory;
-class SceneResourceManager;
+class SceneManager;
 
 class SceneResourceFactory
 {
@@ -13,7 +13,7 @@ public:
 		vks::VulkanDevice* vulkanDevice,
 		VkQueue queue,
 		MaterialFactory* materialFactory,
-		SceneResourceManager* resourceManager);
+		SceneManager* sceneManager);
 	bool loadModel(AnimatedModel& model, tinygltf::Model& gltfInput, bool flipY = false) const;
 	void resetModelResources(AnimatedModel& model) const;
 
@@ -21,7 +21,7 @@ private:
 	vks::VulkanDevice* vulkanDevice_ = nullptr;
 	VkQueue queue_ = VK_NULL_HANDLE;
 	MaterialFactory* materialFactory_ = nullptr;
-	SceneResourceManager* resourceManager_ = nullptr;
+	SceneManager* sceneManager_ = nullptr;
 	TextureFactory textureFactory_{};
 	MeshFactory meshFactory_{};
 };

@@ -36,7 +36,7 @@ VulkanGLTFSampleViewer::VulkanGLTFSampleViewer()
 	shaderMgr_ = std::make_unique<GLTFShaderManager>();
 	debugLabel_ = std::make_unique<GLTFDebugLabelHelper>();
 	sceneResourceFactory_ = std::make_unique<SceneResourceFactory>();
-	sceneResourceManager_ = std::make_unique<SceneResourceManager>();
+	sceneManager_ = std::make_unique<SceneManager>();
 
 	modelFilleName_ = "ToyCar";
 	enviromentName_ = "neutral";
@@ -66,14 +66,10 @@ VulkanGLTFSampleViewer::~VulkanGLTFSampleViewer()
 #if !GLTF_USE_RENDERGRAPH
 	if (opaqueFramebuffer_) opaqueFramebuffer_->destroy();
 #endif
-	if (sceneResourceManager_) sceneResourceManager_->clear();
-
-	for (auto& inst : sceneModels_) {
-		if (inst.model) inst.model->destroy();
-	}
+	if (sceneManager_) sceneManager_->clear();
 	sceneModels_.clear();
-	collectAllDeferredDestroyedModels();
-	if (skyBox_) skyBox_->destroy();
+	model_.reset();
+	skyBox_.reset();
 
 	if (enviroment_) enviroment_->destroy();
 	if (lightMgr_) lightMgr_->destroy();
@@ -503,41 +499,9 @@ static bool LoadModelByNameOrPath(tinygltf::Model& model, const std::string& mod
 #pragma endregion
 
 #pragma region SceneManagement
-void VulkanGLTFSampleViewer::retireSceneModel(const AnimatedModelPtr& model)
-{
-	if (!model) return;
-	if (sceneResourceManager_) sceneResourceManager_->removeModel(*model);
-	for (const auto& bucket : deferredDestroyedModelsByFrame_) {
-		for (const auto& pendingModel : bucket) {
-			if (pendingModel.get() == model.get()) return;
-		}
-	}
-
-	// 资源回收延迟到“最后一个可能还在用旧模型的飞行帧槽位”。
-	const uint32_t retireFrameIndex = (rgFrameIndex_ + kMaxFramesInFlight - 1u) % kMaxFramesInFlight;
-	deferredDestroyedModelsByFrame_[retireFrameIndex].push_back(model);
-}
-
-void VulkanGLTFSampleViewer::collectDeferredDestroyedModels(uint32_t frameIndex)
-{
-	auto& bucket = deferredDestroyedModelsByFrame_[frameIndex];
-	for (auto& model : bucket) {
-		if (!model) continue;
-		model->destroy();
-		model.reset();
-	}
-	bucket.clear();
-}
-
-void VulkanGLTFSampleViewer::collectAllDeferredDestroyedModels()
-{
-	for (uint32_t frameIndex = 0; frameIndex < kMaxFramesInFlight; ++frameIndex) {
-		collectDeferredDestroyedModels(frameIndex);
-	}
-}
-
 bool VulkanGLTFSampleViewer::rebuildSceneModels(tinygltf::Model& gltfCamera)
 {
+	if (!sceneManager_ || !sceneResourceFactory_) return false;
 	tinygltf::Model floorGltf, mainGltf;
 	if (!LoadGltfModelFromFile(floorGltf, getAssetPath() + "models/plane.gltf")) return false;
 	if (!LoadModelByNameOrPath(mainGltf, modelFilleName_, modelGlb_, getModelAssetPath())) return false;
@@ -545,49 +509,52 @@ bool VulkanGLTFSampleViewer::rebuildSceneModels(tinygltf::Model& gltfCamera)
 
 	lightMgr_->load(mainGltf);
 
-	for (auto& inst : sceneModels_) {
-		retireSceneModel(inst.model);
-	}
+	for (const auto& modelHandle : sceneModels_) sceneManager_->retireModel(modelHandle, rgFrameIndex_);
 	sceneModels_.clear();
 	model_.reset();
 
-	SceneModelInstance floorInst;
-	floorInst.model = std::make_shared<AnimatedModel>(vulkanDevice, descriptorPool, queue);
-	floorInst.rootTransform = glm::mat4(1.0f);
-	floorInst.debugName = "plane";
-	if (!sceneResourceFactory_ || !sceneResourceFactory_->loadModel(*floorInst.model, floorGltf)) return false;
-	sceneModels_.push_back(floorInst);
+	std::vector<HAnimatedModel> newModels;
+	auto retireNewModelsOnFailure = [&]() -> bool {
+		for (const auto& modelHandle : newModels) sceneManager_->retireModel(modelHandle, rgFrameIndex_);
+		newModels.clear();
+		return false;
+	};
+	auto createAndLoadModel = [&](const std::string& debugName, tinygltf::Model& gltfInput) -> HAnimatedModel {
+		HAnimatedModel modelHandle = sceneManager_->createModel(debugName);
+		if (!modelHandle) return HAnimatedModel();
+		if (!sceneResourceFactory_->loadModel(*modelHandle, gltfInput)) {
+			sceneManager_->retireModel(modelHandle, rgFrameIndex_);
+			return HAnimatedModel();
+		}
+		modelHandle->rootTransform_ = glm::mat4(1.0f);
+		newModels.push_back(modelHandle);
+		return modelHandle;
+	};
 
-	SceneModelInstance mainInst;
-	mainInst.model = std::make_shared<AnimatedModel>(vulkanDevice, descriptorPool, queue);
-	mainInst.rootTransform = glm::mat4(1.0f);
-	mainInst.debugName = BuildModelDebugName(modelFilleName_);
-	if (!sceneResourceFactory_ || !sceneResourceFactory_->loadModel(*mainInst.model, mainGltf)) return false;
-	sceneModels_.push_back(mainInst);
+	const HAnimatedModel floorModel = createAndLoadModel("plane", floorGltf);
+	if (!floorModel) return retireNewModelsOnFailure();
+
+	const HAnimatedModel mainModel = createAndLoadModel(BuildModelDebugName(modelFilleName_), mainGltf);
+	if (!mainModel) return retireNewModelsOnFailure();
 
 	for (const auto& extraModel : extraModelFiles_) {
 		if (extraModel.empty()) continue;
 
 		tinygltf::Model extraGltf;
-		if (!LoadModelByNameOrPath(extraGltf, extraModel, false, getModelAssetPath())) return false;
-
-		SceneModelInstance extraInst;
-		extraInst.model = std::make_shared<AnimatedModel>(vulkanDevice, descriptorPool, queue);
-		extraInst.rootTransform = glm::mat4(1.0f);
-		extraInst.debugName = BuildModelDebugName(extraModel);
-		if (!sceneResourceFactory_ || !sceneResourceFactory_->loadModel(*extraInst.model, extraGltf)) return false;
-		sceneModels_.push_back(extraInst);
+		if (!LoadModelByNameOrPath(extraGltf, extraModel, false, getModelAssetPath())) return retireNewModelsOnFailure();
+		if (!createAndLoadModel(BuildModelDebugName(extraModel), extraGltf)) return retireNewModelsOnFailure();
 	}
 
+	sceneModels_ = newModels;
 	if (sceneModels_.size() <= 1) return false;
 
-	const BoundingBox mainModelBBox = sceneModels_[1].model->getWorldBBox().transform(sceneModels_[1].rootTransform);
-	sceneModels_[0].rootTransform = sceneModels_[0].model->makeGroundTransformForTargetBBox(mainModelBBox, floorScaleXZ_, floorYOffset_);
-	model_ = sceneModels_[1].model;
+	const BoundingBox mainModelBBox = sceneModels_[1]->getWorldBBox().transform(sceneModels_[1]->rootTransform_);
+	sceneModels_[0]->rootTransform_ = sceneModels_[0]->makeGroundTransformForTargetBBox(mainModelBBox, floorScaleXZ_, floorYOffset_);
+	model_ = sceneModels_[1];
 
 	constantValue_.useSkeleton() = 0;
 	for (const auto& sceneModel : sceneModels_) {
-		if (sceneModel.model && sceneModel.model->hasSkin()) {
+		if (sceneModel && sceneModel->hasSkin()) {
 			constantValue_.useSkeleton() = 1;
 			break;
 		}
@@ -641,17 +608,17 @@ void VulkanGLTFSampleViewer::refreshSceneAfterModelReload(tinygltf::Model& gltfC
 	lightMgr_->uploadDescriptorSet2Gpu(writeDescriptorSet);
 	enviroment_->uploadDescriptorSet2Gpu(writeDescriptorSet);
 	if (skyBox_) {
-		sceneResourceManager_->materialArray().uploadDescriptorSet2GpuForModel(
+		sceneManager_->materialArray().uploadDescriptorSet2GpuForModel(
 			*skyBox_,
 			writeDescriptorSet);
 		skyBox_->uploadSkinDescriptorSet2Gpu(writeDescriptorSet);
 	}
 	for (auto& sceneModel : sceneModels_) {
-		if (!sceneModel.model) continue;
-		sceneResourceManager_->materialArray().uploadDescriptorSet2GpuForModel(
-			*sceneModel.model,
+		if (!sceneModel) continue;
+		sceneManager_->materialArray().uploadDescriptorSet2GpuForModel(
+			*sceneModel,
 			writeDescriptorSet);
-		sceneModel.model->uploadSkinDescriptorSet2Gpu(writeDescriptorSet);
+		sceneModel->uploadSkinDescriptorSet2Gpu(writeDescriptorSet);
 	}
 	vkUpdateDescriptorSets(device, static_cast<uint32_t>(writeDescriptorSet.size()), writeDescriptorSet.data(), 0, nullptr);
 	applyDebugLabelsToSceneResources();
@@ -682,23 +649,22 @@ bool VulkanGLTFSampleViewer::initScene()
 	cameraFac_ = std::make_shared<CameraFactory>(vulkanDevice, descriptorPool);
 	mtlFac_ = std::make_shared<MaterialFactory>(vulkanDevice, descriptorPool);
 	if (!sceneResourceFactory_) sceneResourceFactory_ = std::make_unique<SceneResourceFactory>();
-	if (!sceneResourceManager_) sceneResourceManager_ = std::make_unique<SceneResourceManager>();
-	sceneResourceFactory_->setContext(vulkanDevice, queue, mtlFac_.get(), sceneResourceManager_.get());
-	sceneResourceManager_->setDevice(device);
-	sceneResourceManager_->clear();
+	if (!sceneManager_) sceneManager_ = std::make_unique<SceneManager>();
+	sceneResourceFactory_->setContext(vulkanDevice, queue, mtlFac_.get(), sceneManager_.get());
+	sceneManager_->setDevice(device);
+	sceneManager_->setModelCreateContext(vulkanDevice, descriptorPool, queue);
+	sceneManager_->clear();
 
-	skyBox_ = std::make_shared<AnimatedModel>(vulkanDevice, descriptorPool, queue);
-	for (auto& inst : sceneModels_) {
-		retireSceneModel(inst.model);
-	}
 	sceneModels_.clear();
 	model_.reset();
+	skyBox_ = sceneManager_->createModel("Sky");
 
 	tinygltf::Model gltfCamera, gltfSkybox;
 	if (!LoadGltfModelFromFile(gltfSkybox, getAssetPath() + "models/cube.gltf")) return false;
 	if (!rebuildSceneModels(gltfCamera)) return false;
 
-	if (!sceneResourceFactory_ || !sceneResourceFactory_->loadModel(*skyBox_, gltfSkybox, true)) return false;
+	if (!skyBox_ || !sceneResourceFactory_ || !sceneResourceFactory_->loadModel(*skyBox_, gltfSkybox, true)) return false;
+	skyBox_->rootTransform_ = glm::mat4(1.0f);
 	refreshSceneAfterModelReload(gltfCamera, false, true);
 	return true;
 }
@@ -875,7 +841,7 @@ void VulkanGLTFSampleViewer::applyDebugLabelsToSceneResources()
 	if (lightMgr_) lightMgr_->setFrameIndex(rgFrameIndex_);
 	if (enviroment_) enviroment_->setFrameIndex(rgFrameIndex_);
 
-	auto labelModelResources = [&](const AnimatedModelPtr& model, const std::string& baseName) {
+	auto labelModelResources = [&](const HAnimatedModel& model, const std::string& baseName) {
 		if (!model) return;
 		const Geometry* geometry = model->geometry_.get();
 		if (geometry) {
@@ -897,20 +863,20 @@ void VulkanGLTFSampleViewer::applyDebugLabelsToSceneResources()
 	labelModelResources(skyBox_, "Sky");
 
 	for (size_t i = 0; i < sceneModels_.size(); ++i) {
-		const auto& inst = sceneModels_[i];
-		if (!inst.model) continue;
-
-		const std::string baseName = "SceneModel." + std::to_string(i) + "." + inst.debugName;
-		labelModelResources(inst.model, baseName);
+		const auto& modelHandle = sceneModels_[i];
+		if (!modelHandle) continue;
+		const std::string* debugName = sceneManager_ ? sceneManager_->tryGetModelDebugName(modelHandle) : nullptr;
+		const std::string baseName = "SceneModel." + std::to_string(i) + "." + (debugName ? *debugName : "Model");
+		labelModelResources(modelHandle, baseName);
 	}
 }
 
 BoundingBox VulkanGLTFSampleViewer::getSceneBoundingBox() const
 {
 	BoundingBox bbox;
-	for (const auto& inst : sceneModels_) {
-		if (!inst.model) continue;
-		bbox.merge(inst.model->getWorldBBox().transform(inst.rootTransform));
+	for (const auto& modelHandle : sceneModels_) {
+		if (!modelHandle) continue;
+		bbox.merge(modelHandle->getWorldBBox().transform(modelHandle->rootTransform_));
 	}
 	return bbox;
 }

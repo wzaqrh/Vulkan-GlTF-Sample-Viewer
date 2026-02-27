@@ -87,6 +87,8 @@ class Camera1;
 class AnimatedModel
 {
 public:
+	gltfviewer::Uuid id_{};
+	glm::mat4 rootTransform_ = glm::mat4(1.0f);
 	vks::VulkanDevice* vulkanDevice_ = nullptr;
 	VkDescriptorPool descriptorPool_ = VK_NULL_HANDLE;
 	VkQueue queue_ = VK_NULL_HANDLE;

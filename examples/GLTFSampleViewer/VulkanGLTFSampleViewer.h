@@ -11,7 +11,7 @@
 #include "GLTFShaderManager.h"
 #include "GLTFDebugLabelHelper.h"
 #include "SceneResourceFactory.h"
-#include "SceneResourceManager.h"
+#include "SceneManager.h"
 #include "GLTFConfig.h"
 #include <array>
 #include <memory>
@@ -47,13 +47,6 @@ struct MultiSampleTarget
 	} depth;
 
 	void destroy(VkDevice device);
-};
-
-struct SceneModelInstance
-{
-	AnimatedModelPtr model;
-	glm::mat4 rootTransform = glm::mat4(1.0f);
-	std::string debugName;
 };
 
 struct SceneDrawBatch
@@ -186,7 +179,7 @@ public:
 	std::unique_ptr<GLTFShaderManager> shaderMgr_;
 	std::unique_ptr<GLTFDebugLabelHelper> debugLabel_;
 	std::unique_ptr<SceneResourceFactory> sceneResourceFactory_;
-	std::unique_ptr<SceneResourceManager> sceneResourceManager_;
+	std::unique_ptr<SceneManager> sceneManager_;
 	std::unique_ptr<crg::GraphContext> rgContext_;
 	std::unique_ptr<crg::ResourceHandler> rgResources_;
 	std::unique_ptr<crg::FrameGraph> rgGraph_;
@@ -197,8 +190,8 @@ public:
 	CameraPtr userCamera_;
 	LightManagerPtr lightMgr_;
 	EnviromentPtr enviroment_;
-	AnimatedModelPtr model_, skyBox_;
-	std::vector<SceneModelInstance> sceneModels_;
+	HAnimatedModel model_, skyBox_;
+	std::vector<HAnimatedModel> sceneModels_;
 	std::vector<std::string> extraModelFiles_;
 
 	float animationTime_ = 0.0f;
@@ -237,7 +230,6 @@ public:
 	std::shared_ptr<vks::Framebuffer> rgTransmissionFramebuffer_;
 	std::array<VkSemaphore, kMaxFramesInFlight> rgAcquireSemaphores_{};
 	std::array<bool, kMaxFramesInFlight> rgFrameSubmitted_{};
-	std::array<std::vector<AnimatedModelPtr>, kMaxFramesInFlight> deferredDestroyedModelsByFrame_{};
 	uint32_t rgFrameIndex_ = 0;
 #if !GLTF_USE_RENDERGRAPH
 	std::shared_ptr<vks::Framebuffer> opaqueFramebuffer_;
@@ -265,7 +257,7 @@ public:
 #endif
 	void applyDebugLabelsToSceneResources();
 	BoundingBox getSceneBoundingBox() const;
-	void buildSceneDrawBatches(std::vector<SceneDrawBatch>& sceneBatches) const;
+	void buildSceneDrawBatches(std::vector<SceneDrawBatch>& sceneBatches);
 	bool rebuildSceneModels(tinygltf::Model& gltfCamera);
 	void refreshSceneAfterModelReload(tinygltf::Model& gltfCamera, bool rebuildPipelines, bool forceReloadEnvironment);
 	bool createShadowPassResources();
@@ -297,9 +289,6 @@ public:
 	void destroyRenderGraph();
 	void createRenderGraphSyncObjects();
 	void destroyRenderGraphSyncObjects();
-	void retireSceneModel(const AnimatedModelPtr& model);
-	void collectDeferredDestroyedModels(uint32_t frameIndex);
-	void collectAllDeferredDestroyedModels();
 	void renderWithRenderGraph();
 	void recordRenderGraphShadowPass(VkCommandBuffer cmd);
 	void recordRenderGraphOpaquePass(VkCommandBuffer cmd);

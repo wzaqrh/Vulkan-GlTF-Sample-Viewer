@@ -25,16 +25,16 @@ std::vector<VkClearValue> buildMainPassClearValues(bool isMSAAEnabled, VkClearCo
 }
 }
 
-void VulkanGLTFSampleViewer::buildSceneDrawBatches(std::vector<SceneDrawBatch>& sceneBatches) const
+void VulkanGLTFSampleViewer::buildSceneDrawBatches(std::vector<SceneDrawBatch>& sceneBatches)
 {
 	sceneBatches.clear();
 	sceneBatches.reserve(sceneModels_.size());
-	for (const auto& inst : sceneModels_) {
-		if (!inst.model) continue;
+	for (auto& modelHandle : sceneModels_) {
+		if (!modelHandle) continue;
 
 		SceneDrawBatch batch;
-		batch.model = inst.model.get();
-		inst.model->getDrawableQueueGroup(batch.drawables, *userCamera_, inst.rootTransform);
+		batch.model = modelHandle.get();
+		modelHandle->getDrawableQueueGroup(batch.drawables, *userCamera_, modelHandle->rootTransform_);
 		sceneBatches.push_back(batch);
 	}
 }
@@ -267,10 +267,10 @@ void VulkanGLTFSampleViewer::updateScene()
 	if (lightMgr_) lightMgr_->setFrameIndex(rgFrameIndex_);
 	if (enviroment_) enviroment_->setFrameIndex(rgFrameIndex_);
 	if (skyBox_) skyBox_->setFrameIndex(rgFrameIndex_);
-	for (auto& inst : sceneModels_) {
-		if (!inst.model) continue;
-		inst.model->setFrameIndex(rgFrameIndex_);
-		inst.model->setAnimationTime(animationTime_);
+	for (auto& modelHandle : sceneModels_) {
+		if (!modelHandle) continue;
+		modelHandle->setFrameIndex(rgFrameIndex_);
+		modelHandle->setAnimationTime(animationTime_);
 	}
 
 	userCamera_->uploadParams2Gpu();
@@ -840,7 +840,7 @@ void VulkanGLTFSampleViewer::initRenderGraph()
 void VulkanGLTFSampleViewer::destroyRenderGraph()
 {
 	waitRenderGraphRunnablesIdle();
-	collectAllDeferredDestroyedModels();
+	if (sceneManager_) sceneManager_->collectAllRetiredModels();
 	for (auto& runnable : rgRunnables_) runnable.reset();
 	rgFrameSubmitted_.fill(false);
 	rgFrameIndex_ = 0;
@@ -858,7 +858,7 @@ void VulkanGLTFSampleViewer::renderWithRenderGraph()
 		VK_CHECK_RESULT(rgRunnables_[frameIndex]->getFence().wait(UINT64_MAX));
 		rgFrameSubmitted_[frameIndex] = false;
 	}
-	collectDeferredDestroyedModels(frameIndex);
+	if (sceneManager_) sceneManager_->collectRetiredModels(frameIndex);
 
 	VulkanExampleBase::prepareFrame();
 	if (!isFrameAcquired()) return;

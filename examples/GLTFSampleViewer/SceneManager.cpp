@@ -1,5 +1,6 @@
-#include "SceneResourceManager.h"
+﻿#include "SceneManager.h"
 #include "AnimatedModel.h"
+#include "ResourceUuid.h"
 #include <algorithm>
 #include <cassert>
 
@@ -184,12 +185,92 @@ uint32_t MeshArray::size() const
 	return static_cast<uint32_t>(geometries_.size());
 }
 
-void SceneResourceManager::setDevice(VkDevice device)
+void SceneManager::setDevice(VkDevice device)
 {
+	device_ = device;
 	meshArray_.setDevice(device);
 }
 
-bool SceneResourceManager::registerModelResources(
+void SceneManager::setModelCreateContext(vks::VulkanDevice* vulkanDevice, VkDescriptorPool descriptorPool, VkQueue queue)
+{
+	vulkanDevice_ = vulkanDevice;
+	descriptorPool_ = descriptorPool;
+	queue_ = queue;
+}
+
+HAnimatedModel SceneManager::createModel(const std::string& debugName)
+{
+	if (!vulkanDevice_ || descriptorPool_ == VK_NULL_HANDLE || queue_ == VK_NULL_HANDLE) return HAnimatedModel();
+
+	ModelRecord record{};
+	record.id = createResourceUuid();
+	record.model = std::make_shared<AnimatedModel>(vulkanDevice_, descriptorPool_, queue_);
+	record.model->id_ = record.id;
+	record.model->rootTransform_ = glm::mat4(1.0f);
+	record.debugName = debugName;
+
+	modelRecords_.push_back(record);
+	modelHandles_.emplace_back(this, record.id);
+	return modelHandles_.back();
+}
+
+void SceneManager::retireModel(const HAnimatedModel& modelHandle, uint32_t currentFrameIndex)
+{
+	if (!modelHandle) return;
+	ModelRecord* record = findModelRecord(modelHandle.id());
+	if (!record || !record->model) return;
+
+	removeModel(*record->model);
+	const uint32_t retireFrameIndex = (currentFrameIndex + gltfviewer::kMaxFramesInFlight - 1u) % gltfviewer::kMaxFramesInFlight;
+	deferredDestroyedModelsByFrame_[retireFrameIndex].push_back(record->model);
+	eraseModelRecord(modelHandle.id());
+}
+
+void SceneManager::collectRetiredModels(uint32_t frameIndex)
+{
+	if (frameIndex >= deferredDestroyedModelsByFrame_.size()) return;
+	auto& bucket = deferredDestroyedModelsByFrame_[frameIndex];
+	for (auto& model : bucket) {
+		if (!model) continue;
+		model->destroy();
+		model.reset();
+	}
+	bucket.clear();
+}
+
+void SceneManager::collectAllRetiredModels()
+{
+	for (uint32_t frameIndex = 0; frameIndex < deferredDestroyedModelsByFrame_.size(); ++frameIndex) {
+		collectRetiredModels(frameIndex);
+	}
+}
+
+void SceneManager::clearModels()
+{
+	collectAllRetiredModels();
+	for (auto& record : modelRecords_) {
+		if (!record.model) continue;
+		removeModel(*record.model);
+		record.model->destroy();
+		record.model.reset();
+	}
+	modelRecords_.clear();
+	modelHandles_.clear();
+}
+
+const std::vector<HAnimatedModel>& SceneManager::modelHandles() const
+{
+	return modelHandles_;
+}
+
+const std::string* SceneManager::tryGetModelDebugName(const HAnimatedModel& modelHandle) const
+{
+	const ModelRecord* record = findModelRecord(modelHandle.id());
+	if (!record) return nullptr;
+	return &record->debugName;
+}
+
+bool SceneManager::registerModelResources(
 	AnimatedModel& model,
 	std::vector<Material>&& materials,
 	std::vector<vks::Texture2D>&& textures,
@@ -217,7 +298,7 @@ bool SceneResourceManager::registerModelResources(
 	return true;
 }
 
-void SceneResourceManager::removeModel(AnimatedModel& model)
+void SceneManager::removeModel(AnimatedModel& model)
 {
 	const auto it = std::find_if(bindings_.begin(), bindings_.end(), [&](const ModelResourceBinding& binding) {
 		return binding.model == &model;
@@ -249,8 +330,9 @@ void SceneResourceManager::removeModel(AnimatedModel& model)
 	}
 }
 
-void SceneResourceManager::clear()
+void SceneManager::clear()
 {
+	clearModels();
 	for (auto& binding : bindings_) {
 		if (binding.model) clearModelBinding(*binding.model);
 	}
@@ -260,37 +342,37 @@ void SceneResourceManager::clear()
 	textureArray_.clear();
 }
 
-TextureArray& SceneResourceManager::textureArray()
+TextureArray& SceneManager::textureArray()
 {
 	return textureArray_;
 }
 
-MaterialArray& SceneResourceManager::materialArray()
+MaterialArray& SceneManager::materialArray()
 {
 	return materialArray_;
 }
 
-MeshArray& SceneResourceManager::meshArray()
+MeshArray& SceneManager::meshArray()
 {
 	return meshArray_;
 }
 
-const TextureArray& SceneResourceManager::textureArray() const
+const TextureArray& SceneManager::textureArray() const
 {
 	return textureArray_;
 }
 
-const MaterialArray& SceneResourceManager::materialArray() const
+const MaterialArray& SceneManager::materialArray() const
 {
 	return materialArray_;
 }
 
-const MeshArray& SceneResourceManager::meshArray() const
+const MeshArray& SceneManager::meshArray() const
 {
 	return meshArray_;
 }
 
-const ModelResourceBinding* SceneResourceManager::findBinding(const AnimatedModel& model) const
+const ModelResourceBinding* SceneManager::findBinding(const AnimatedModel& model) const
 {
 	const auto it = std::find_if(bindings_.begin(), bindings_.end(), [&](const ModelResourceBinding& binding) {
 		return binding.model == &model;
@@ -298,19 +380,19 @@ const ModelResourceBinding* SceneResourceManager::findBinding(const AnimatedMode
 	return (it == bindings_.end()) ? nullptr : &(*it);
 }
 
-const std::vector<ModelResourceBinding>& SceneResourceManager::bindings() const
+const std::vector<ModelResourceBinding>& SceneManager::bindings() const
 {
 	return bindings_;
 }
 
-void SceneResourceManager::applyBindingToModel(const ModelResourceBinding& binding) const
+void SceneManager::applyBindingToModel(const ModelResourceBinding& binding) const
 {
 	if (!binding.model) return;
 
 	binding.model->geometry_.reset();
 	const Geometry* geometry = meshArray_.tryGet(binding.geometryIndex);
 	if (geometry) {
-		binding.model->geometry_.assign(const_cast<SceneResourceManager*>(this), geometry->id);
+		binding.model->geometry_.assign(const_cast<SceneManager*>(this), geometry->id);
 	}
 
 	binding.model->textures_.clear();
@@ -318,7 +400,7 @@ void SceneResourceManager::applyBindingToModel(const ModelResourceBinding& bindi
 	for (uint32_t i = 0; i < binding.textureCount; ++i) {
 		const vks::Texture2D* texture = textureArray_.tryGet(binding.textureOffset + i);
 		if (!texture) continue;
-		binding.model->textures_.emplace_back(const_cast<SceneResourceManager*>(this), texture->id);
+		binding.model->textures_.emplace_back(const_cast<SceneManager*>(this), texture->id);
 	}
 
 	binding.model->materials_.clear();
@@ -326,17 +408,17 @@ void SceneResourceManager::applyBindingToModel(const ModelResourceBinding& bindi
 	for (uint32_t i = 0; i < binding.materialCount; ++i) {
 		const Material* material = materialArray_.tryGet(binding.materialOffset + i);
 		if (!material) continue;
-		binding.model->materials_.emplace_back(const_cast<SceneResourceManager*>(this), material->properties.id);
+		binding.model->materials_.emplace_back(const_cast<SceneManager*>(this), material->properties.id);
 	}
 
 	binding.model->defaultMaterial_.reset();
 	const Material* defaultMaterial = materialArray_.tryGet(binding.defaultMaterialIndex);
 	if (defaultMaterial) {
-		binding.model->defaultMaterial_.assign(const_cast<SceneResourceManager*>(this), defaultMaterial->properties.id);
+		binding.model->defaultMaterial_.assign(const_cast<SceneManager*>(this), defaultMaterial->properties.id);
 	}
 }
 
-void SceneResourceManager::clearModelBinding(AnimatedModel& model) const
+void SceneManager::clearModelBinding(AnimatedModel& model) const
 {
 	model.geometry_.reset();
 	model.textures_.clear();
@@ -344,7 +426,61 @@ void SceneResourceManager::clearModelBinding(AnimatedModel& model) const
 	model.defaultMaterial_.reset();
 }
 
-vks::Texture2D* SceneResourceManager::findTexture(const gltfviewer::Uuid& id)
+SceneManager::ModelRecord* SceneManager::findModelRecord(const gltfviewer::Uuid& id)
+{
+	const auto it = std::find_if(modelRecords_.begin(), modelRecords_.end(), [&](const ModelRecord& record) {
+		return record.id == id;
+	});
+	return (it == modelRecords_.end()) ? nullptr : &(*it);
+}
+
+const SceneManager::ModelRecord* SceneManager::findModelRecord(const gltfviewer::Uuid& id) const
+{
+	const auto it = std::find_if(modelRecords_.begin(), modelRecords_.end(), [&](const ModelRecord& record) {
+		return record.id == id;
+	});
+	return (it == modelRecords_.end()) ? nullptr : &(*it);
+}
+
+SceneManager::ModelRecord* SceneManager::findModelRecord(AnimatedModel* model)
+{
+	const auto it = std::find_if(modelRecords_.begin(), modelRecords_.end(), [&](const ModelRecord& record) {
+		return record.model.get() == model;
+	});
+	return (it == modelRecords_.end()) ? nullptr : &(*it);
+}
+
+const SceneManager::ModelRecord* SceneManager::findModelRecord(const AnimatedModel* model) const
+{
+	const auto it = std::find_if(modelRecords_.begin(), modelRecords_.end(), [&](const ModelRecord& record) {
+		return record.model.get() == model;
+	});
+	return (it == modelRecords_.end()) ? nullptr : &(*it);
+}
+
+void SceneManager::eraseModelRecord(const gltfviewer::Uuid& id)
+{
+	modelRecords_.erase(std::remove_if(modelRecords_.begin(), modelRecords_.end(), [&](const ModelRecord& record) {
+		return record.id == id;
+	}), modelRecords_.end());
+	modelHandles_.erase(std::remove_if(modelHandles_.begin(), modelHandles_.end(), [&](const HAnimatedModel& handle) {
+		return handle.id() == id;
+	}), modelHandles_.end());
+}
+
+AnimatedModel* SceneManager::findModel(const gltfviewer::Uuid& id)
+{
+	ModelRecord* record = findModelRecord(id);
+	return record ? record->model.get() : nullptr;
+}
+
+const AnimatedModel* SceneManager::findModel(const gltfviewer::Uuid& id) const
+{
+	const ModelRecord* record = findModelRecord(id);
+	return record ? record->model.get() : nullptr;
+}
+
+vks::Texture2D* SceneManager::findTexture(const gltfviewer::Uuid& id)
 {
 	for (auto& texture : textureArray_.textures()) {
 		if (texture.id == id) return &texture;
@@ -352,7 +488,7 @@ vks::Texture2D* SceneResourceManager::findTexture(const gltfviewer::Uuid& id)
 	return nullptr;
 }
 
-const vks::Texture2D* SceneResourceManager::findTexture(const gltfviewer::Uuid& id) const
+const vks::Texture2D* SceneManager::findTexture(const gltfviewer::Uuid& id) const
 {
 	for (const auto& texture : textureArray_.textures()) {
 		if (texture.id == id) return &texture;
@@ -360,7 +496,7 @@ const vks::Texture2D* SceneResourceManager::findTexture(const gltfviewer::Uuid& 
 	return nullptr;
 }
 
-Material* SceneResourceManager::findMaterial(const gltfviewer::Uuid& id)
+Material* SceneManager::findMaterial(const gltfviewer::Uuid& id)
 {
 	for (auto& material : materialArray_.materials()) {
 		if (material.properties.id == id) return &material;
@@ -368,7 +504,7 @@ Material* SceneResourceManager::findMaterial(const gltfviewer::Uuid& id)
 	return nullptr;
 }
 
-const Material* SceneResourceManager::findMaterial(const gltfviewer::Uuid& id) const
+const Material* SceneManager::findMaterial(const gltfviewer::Uuid& id) const
 {
 	for (const auto& material : materialArray_.materials()) {
 		if (material.properties.id == id) return &material;
@@ -376,7 +512,7 @@ const Material* SceneResourceManager::findMaterial(const gltfviewer::Uuid& id) c
 	return nullptr;
 }
 
-Geometry* SceneResourceManager::findGeometry(const gltfviewer::Uuid& id)
+Geometry* SceneManager::findGeometry(const gltfviewer::Uuid& id)
 {
 	for (auto& geometry : meshArray_.geometries()) {
 		if (geometry.id == id) return &geometry;
@@ -384,7 +520,7 @@ Geometry* SceneResourceManager::findGeometry(const gltfviewer::Uuid& id)
 	return nullptr;
 }
 
-const Geometry* SceneResourceManager::findGeometry(const gltfviewer::Uuid& id) const
+const Geometry* SceneManager::findGeometry(const gltfviewer::Uuid& id) const
 {
 	for (const auto& geometry : meshArray_.geometries()) {
 		if (geometry.id == id) return &geometry;
