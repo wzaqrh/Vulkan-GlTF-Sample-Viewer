@@ -69,6 +69,7 @@ VulkanGLTFSampleViewer::~VulkanGLTFSampleViewer()
 		if (inst.model) inst.model->destroy();
 	}
 	sceneModels_.clear();
+	collectAllDeferredDestroyedModels();
 	if (skyBox_) skyBox_->destroy();
 
 	if (enviroment_) enviroment_->destroy();
@@ -499,6 +500,38 @@ static bool LoadModelByNameOrPath(tinygltf::Model& model, const std::string& mod
 #pragma endregion
 
 #pragma region SceneManagement
+void VulkanGLTFSampleViewer::retireSceneModel(const AnimatedModelPtr& model)
+{
+	if (!model) return;
+	for (const auto& bucket : deferredDestroyedModelsByFrame_) {
+		for (const auto& pendingModel : bucket) {
+			if (pendingModel.get() == model.get()) return;
+		}
+	}
+
+	// 资源回收延迟到“最后一个可能还在用旧模型的飞行帧槽位”。
+	const uint32_t retireFrameIndex = (rgFrameIndex_ + kMaxFramesInFlight - 1u) % kMaxFramesInFlight;
+	deferredDestroyedModelsByFrame_[retireFrameIndex].push_back(model);
+}
+
+void VulkanGLTFSampleViewer::collectDeferredDestroyedModels(uint32_t frameIndex)
+{
+	auto& bucket = deferredDestroyedModelsByFrame_[frameIndex];
+	for (auto& model : bucket) {
+		if (!model) continue;
+		model->destroy();
+		model.reset();
+	}
+	bucket.clear();
+}
+
+void VulkanGLTFSampleViewer::collectAllDeferredDestroyedModels()
+{
+	for (uint32_t frameIndex = 0; frameIndex < kMaxFramesInFlight; ++frameIndex) {
+		collectDeferredDestroyedModels(frameIndex);
+	}
+}
+
 bool VulkanGLTFSampleViewer::rebuildSceneModels(tinygltf::Model& gltfCamera)
 {
 	tinygltf::Model floorGltf, mainGltf;
@@ -509,9 +542,10 @@ bool VulkanGLTFSampleViewer::rebuildSceneModels(tinygltf::Model& gltfCamera)
 	lightMgr_->load(mainGltf);
 
 	for (auto& inst : sceneModels_) {
-		if (inst.model) inst.model->destroy();
+		retireSceneModel(inst.model);
 	}
 	sceneModels_.clear();
+	model_.reset();
 
 	SceneModelInstance floorInst;
 	floorInst.model = std::make_shared<AnimatedModel>(vulkanDevice, descriptorPool, queue);
@@ -634,9 +668,10 @@ bool VulkanGLTFSampleViewer::initScene()
 
 	skyBox_ = std::make_shared<AnimatedModel>(vulkanDevice, descriptorPool, queue);
 	for (auto& inst : sceneModels_) {
-		if (inst.model) inst.model->destroy();
+		retireSceneModel(inst.model);
 	}
 	sceneModels_.clear();
+	model_.reset();
 
 	tinygltf::Model gltfCamera, gltfSkybox;
 	if (!LoadGltfModelFromFile(gltfSkybox, getAssetPath() + "models/cube.gltf")) return false;

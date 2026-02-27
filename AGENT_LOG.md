@@ -1527,3 +1527,21 @@ WndProc ??? `DefWindowProc`???????????????????? `WM_ERASEBKGND` ???????????? res
 
 ### Notes
 - ????`cmake --build build --target GLTFSampleViewer --config Debug`?
+
+
+## 2026-02-27
+
+### Task
+为模型重载添加“按飞行帧延迟销毁”机制，避免旧模型/纹理在 GPU 仍可能访问时被提前释放。
+
+### Changes
+- 在 `VulkanGLTFSampleViewer` 增加延迟回收容器：`deferredDestroyedModelsByFrame_`，并新增 `retireSceneModel/collectDeferredDestroyedModels/collectAllDeferredDestroyedModels`。
+- `rebuildSceneModels()` 与 `initScene()` 不再直接 `destroy` 旧 `sceneModels_`，改为进入延迟回收队列。
+- `renderWithRenderGraph()` 在复用当前 flight 槽位前先等待该槽位 fence，再回收该槽位的延迟销毁资源。
+- `destroyRenderGraph()` 与析构流程中补充 `collectAllDeferredDestroyedModels()`，确保退出/重建时不遗留延迟资源。
+
+### Rationale
+当前使用 2 帧 in-flight 时，模型热更新本质是“旧资源退休 + 新资源创建”。若直接销毁旧模型，其内部纹理、缓冲和描述符可能仍被上一帧命令访问。将销毁动作绑定到 flight 槽位 fence 后，可用最小改动保证生命周期与 GPU 执行顺序一致。
+
+### Notes
+- 已验证：`cmake --build build --target GLTFSampleViewer --config Debug` 通过。

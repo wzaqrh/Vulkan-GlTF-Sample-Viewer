@@ -327,6 +327,7 @@ void VulkanGLTFSampleViewer::destroyRenderGraphSyncObjects()
 	for (auto& sem : rgAcquireSemaphores_) {
 		vkSafeDestroySemaphore(device, sem, nullptr);
 	}
+	rgFrameSubmitted_.fill(false);
 	rgFrameIndex_ = 0;
 }
 
@@ -824,12 +825,15 @@ void VulkanGLTFSampleViewer::initRenderGraph()
 		rgRunnables_[i] = rgGraph_->compile(*rgContext_);
 		if (rgRunnables_[i]) rgRunnables_[i]->record();
 	}
+	rgFrameSubmitted_.fill(false);
 }
 
 void VulkanGLTFSampleViewer::destroyRenderGraph()
 {
 	waitRenderGraphRunnablesIdle();
+	collectAllDeferredDestroyedModels();
 	for (auto& runnable : rgRunnables_) runnable.reset();
+	rgFrameSubmitted_.fill(false);
 	rgFrameIndex_ = 0;
 	if (rgGraph_) rgGraph_.reset();
 	if (rgContext_) rgContext_.reset();
@@ -839,11 +843,19 @@ void VulkanGLTFSampleViewer::destroyRenderGraph()
 void VulkanGLTFSampleViewer::renderWithRenderGraph()
 {
 	createRenderGraphSyncObjects();
+	const uint32_t frameIndex = rgFrameIndex_;
+	// 复用飞行帧槽位前先等待其完成，再回收该槽位绑定的延迟销毁资源。
+	if (rgFrameSubmitted_[frameIndex] && rgRunnables_[frameIndex]) {
+		VK_CHECK_RESULT(rgRunnables_[frameIndex]->getFence().wait(UINT64_MAX));
+		rgFrameSubmitted_[frameIndex] = false;
+	}
+	collectDeferredDestroyedModels(frameIndex);
+
 	VulkanExampleBase::prepareFrame();
 	if (!isFrameAcquired()) return;
 
 	if (!rgGraph_) initRenderGraph();
-	auto& runnable = rgRunnables_[rgFrameIndex_];
+	auto& runnable = rgRunnables_[frameIndex];
 	if (!runnable) return;
 	assert(runnable);
 
@@ -851,7 +863,8 @@ void VulkanGLTFSampleViewer::renderWithRenderGraph()
 	auto waits = runnable->run(wait, queue);
 	VkSemaphore rgComplete = waits.empty() ? VK_NULL_HANDLE : waits[0].semaphore;
 	if (rgComplete == VK_NULL_HANDLE) return;
-	rgFrameIndex_ = (rgFrameIndex_ + 1u) % kMaxFramesInFlight;
+	rgFrameSubmitted_[frameIndex] = true;
+	rgFrameIndex_ = (frameIndex + 1u) % kMaxFramesInFlight;
 
 	// In RG path, semaphores.renderComplete is currently unused.
 	// Present directly waits on rgComplete returned by RunnableGraph::run().

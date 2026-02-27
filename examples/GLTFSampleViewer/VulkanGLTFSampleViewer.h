@@ -231,6 +231,8 @@ public:
 
 	std::shared_ptr<vks::Framebuffer> rgTransmissionFramebuffer_;
 	std::array<VkSemaphore, kMaxFramesInFlight> rgAcquireSemaphores_{};
+	std::array<bool, kMaxFramesInFlight> rgFrameSubmitted_{};
+	std::array<std::vector<AnimatedModelPtr>, kMaxFramesInFlight> deferredDestroyedModelsByFrame_{};
 	uint32_t rgFrameIndex_ = 0;
 #if !GLTF_USE_RENDERGRAPH
 	std::shared_ptr<vks::Framebuffer> opaqueFramebuffer_;
@@ -290,6 +292,9 @@ public:
 	void destroyRenderGraph();
 	void createRenderGraphSyncObjects();
 	void destroyRenderGraphSyncObjects();
+	void retireSceneModel(const AnimatedModelPtr& model);
+	void collectDeferredDestroyedModels(uint32_t frameIndex);
+	void collectAllDeferredDestroyedModels();
 	void renderWithRenderGraph();
 	void recordRenderGraphShadowPass(VkCommandBuffer cmd);
 	void recordRenderGraphOpaquePass(VkCommandBuffer cmd);
