@@ -21,6 +21,7 @@
 #include "VulkanBuffer.h"
 #include "VulkanDevice.h"
 #include "VulkanTools.h"
+#include "uuid.h"
 
 #if defined(__ANDROID__)
 #	include <android/asset_manager.h>
@@ -31,6 +32,7 @@ namespace vks
 class Texture
 {
   public:
+	gltfviewer::Uuid             id{};
 	vks::VulkanDevice*    device = nullptr;
 	VkImage               image = VK_NULL_HANDLE;
 	VkImageLayout         imageLayout = VK_IMAGE_LAYOUT_UNDEFINED;

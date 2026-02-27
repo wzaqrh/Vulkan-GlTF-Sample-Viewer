@@ -10,6 +10,8 @@
 #include "GLTFPipelineManager.h"
 #include "GLTFShaderManager.h"
 #include "GLTFDebugLabelHelper.h"
+#include "SceneResourceFactory.h"
+#include "SceneResourceManager.h"
 #include "GLTFConfig.h"
 #include <array>
 #include <memory>
@@ -183,6 +185,8 @@ public:
 	std::unique_ptr<GLTFPipelineManager> pipelineMgr_;
 	std::unique_ptr<GLTFShaderManager> shaderMgr_;
 	std::unique_ptr<GLTFDebugLabelHelper> debugLabel_;
+	std::unique_ptr<SceneResourceFactory> sceneResourceFactory_;
+	std::unique_ptr<SceneResourceManager> sceneResourceManager_;
 	std::unique_ptr<crg::GraphContext> rgContext_;
 	std::unique_ptr<crg::ResourceHandler> rgResources_;
 	std::unique_ptr<crg::FrameGraph> rgGraph_;

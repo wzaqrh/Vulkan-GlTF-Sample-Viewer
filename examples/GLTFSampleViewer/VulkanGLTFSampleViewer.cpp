@@ -35,6 +35,8 @@ VulkanGLTFSampleViewer::VulkanGLTFSampleViewer()
 	pipelineMgr_ = std::make_unique<GLTFPipelineManager>();
 	shaderMgr_ = std::make_unique<GLTFShaderManager>();
 	debugLabel_ = std::make_unique<GLTFDebugLabelHelper>();
+	sceneResourceFactory_ = std::make_unique<SceneResourceFactory>();
+	sceneResourceManager_ = std::make_unique<SceneResourceManager>();
 
 	modelFilleName_ = "ToyCar";
 	enviromentName_ = "neutral";
@@ -64,6 +66,7 @@ VulkanGLTFSampleViewer::~VulkanGLTFSampleViewer()
 #if !GLTF_USE_RENDERGRAPH
 	if (opaqueFramebuffer_) opaqueFramebuffer_->destroy();
 #endif
+	if (sceneResourceManager_) sceneResourceManager_->clear();
 
 	for (auto& inst : sceneModels_) {
 		if (inst.model) inst.model->destroy();
@@ -503,6 +506,7 @@ static bool LoadModelByNameOrPath(tinygltf::Model& model, const std::string& mod
 void VulkanGLTFSampleViewer::retireSceneModel(const AnimatedModelPtr& model)
 {
 	if (!model) return;
+	if (sceneResourceManager_) sceneResourceManager_->removeModel(*model);
 	for (const auto& bucket : deferredDestroyedModelsByFrame_) {
 		for (const auto& pendingModel : bucket) {
 			if (pendingModel.get() == model.get()) return;
@@ -551,14 +555,16 @@ bool VulkanGLTFSampleViewer::rebuildSceneModels(tinygltf::Model& gltfCamera)
 	floorInst.model = std::make_shared<AnimatedModel>(vulkanDevice, descriptorPool, queue);
 	floorInst.rootTransform = glm::mat4(1.0f);
 	floorInst.debugName = "plane";
-	floorInst.model->load(floorGltf, *mtlFac_);
+	if (!sceneResourceFactory_ || !sceneResourceFactory_->loadModel(*floorInst.model, floorGltf)) return false;
+	if (sceneResourceManager_) sceneResourceManager_->addModel(*floorInst.model);
 	sceneModels_.push_back(floorInst);
 
 	SceneModelInstance mainInst;
 	mainInst.model = std::make_shared<AnimatedModel>(vulkanDevice, descriptorPool, queue);
 	mainInst.rootTransform = glm::mat4(1.0f);
 	mainInst.debugName = BuildModelDebugName(modelFilleName_);
-	mainInst.model->load(mainGltf, *mtlFac_);
+	if (!sceneResourceFactory_ || !sceneResourceFactory_->loadModel(*mainInst.model, mainGltf)) return false;
+	if (sceneResourceManager_) sceneResourceManager_->addModel(*mainInst.model);
 	sceneModels_.push_back(mainInst);
 
 	for (const auto& extraModel : extraModelFiles_) {
@@ -571,7 +577,8 @@ bool VulkanGLTFSampleViewer::rebuildSceneModels(tinygltf::Model& gltfCamera)
 		extraInst.model = std::make_shared<AnimatedModel>(vulkanDevice, descriptorPool, queue);
 		extraInst.rootTransform = glm::mat4(1.0f);
 		extraInst.debugName = BuildModelDebugName(extraModel);
-		extraInst.model->load(extraGltf, *mtlFac_);
+		if (!sceneResourceFactory_ || !sceneResourceFactory_->loadModel(*extraInst.model, extraGltf)) return false;
+		if (sceneResourceManager_) sceneResourceManager_->addModel(*extraInst.model);
 		sceneModels_.push_back(extraInst);
 	}
 
@@ -667,6 +674,10 @@ bool VulkanGLTFSampleViewer::initScene()
 	lightMgr_ = std::make_shared<LightManager>(vulkanDevice, descriptorPool);
 	cameraFac_ = std::make_shared<CameraFactory>(vulkanDevice, descriptorPool);
 	mtlFac_ = std::make_shared<MaterialFactory>(vulkanDevice, descriptorPool);
+	if (!sceneResourceFactory_) sceneResourceFactory_ = std::make_unique<SceneResourceFactory>();
+	if (!sceneResourceManager_) sceneResourceManager_ = std::make_unique<SceneResourceManager>();
+	sceneResourceFactory_->setContext(vulkanDevice, queue, mtlFac_.get());
+	sceneResourceManager_->clear();
 
 	skyBox_ = std::make_shared<AnimatedModel>(vulkanDevice, descriptorPool, queue);
 	for (auto& inst : sceneModels_) {
@@ -679,7 +690,7 @@ bool VulkanGLTFSampleViewer::initScene()
 	if (!LoadGltfModelFromFile(gltfSkybox, getAssetPath() + "models/cube.gltf")) return false;
 	if (!rebuildSceneModels(gltfCamera)) return false;
 
-	skyBox_->load(gltfSkybox, *mtlFac_, true);
+	if (!sceneResourceFactory_ || !sceneResourceFactory_->loadModel(*skyBox_, gltfSkybox, true)) return false;
 	refreshSceneAfterModelReload(gltfCamera, false, true);
 	return true;
 }
@@ -935,7 +946,7 @@ void VulkanGLTFSampleViewer::preparePipelines()
 		model_->skeletonDSLayout
 	};
 	cfg.vertexAttributes = model_->getVertexAttributesDesc();
-	cfg.vertexStride = sizeof(AnimatedModel::Vertex);
+	cfg.vertexStride = sizeof(Vertex);
 	cfg.shaderDir = getSampleShadersPath();
 	cfg.modelVertexShader = modelShaderName_.vertex;
 	cfg.modelFragmentShader = modelShaderName_.pixel;

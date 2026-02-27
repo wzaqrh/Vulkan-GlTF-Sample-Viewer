@@ -1,5 +1,7 @@
 #include "AnimatedModel.h"
 #include "Camera.h"
+#include "MeshFactory.h"
+#include "TextureFactory.h"
 #include <glm/gtc/matrix_transform.hpp>
 
 AnimatedModel::AnimatedModel(vks::VulkanDevice* vulkanDevice, VkDescriptorPool descriptorPool, VkQueue queue)
@@ -40,10 +42,25 @@ void AnimatedModel::destroy()
 }
 void AnimatedModel::reset()
 {
-	for (auto& mtl : materials_) {
-		mtl.dispose();
+	vertices.destroy(vulkanDevice_->logicalDevice);
+	indices.destroy(vulkanDevice_->logicalDevice);
+	indices.count = 0;
+	for (auto& image : images_) {
+		image.destroy();
+	}
+	images_.clear();
+	for (auto& material : materials_) {
+		material.dispose();
 	}
 	materials_.clear();
+
+	for (auto node : nodes_) {
+		delete node;
+	}
+	nodes_.clear();
+	nodeByIndex_.clear();
+	animations_.clear();
+	animationIndex_ = 0;
 
 	for (auto& skin : skins_) {
 		for (auto& descriptorSet : skin.descriptorSets) {
@@ -56,99 +73,27 @@ void AnimatedModel::reset()
 		vkSafeFreeDescriptorSets(vulkanDevice_->logicalDevice, descriptorPool_, 1, descriptorSet);
 	}
 	dummySkin_.destroy();
-
-	for (Image& image : images_) {
-		image.destroy();
-	}
-	images_.clear();
-
-	vertices.destroy(vulkanDevice_->logicalDevice);
-	indices.destroy(vulkanDevice_->logicalDevice);
-
-	{
-		images_.clear();
-		materials_.clear();
-		nodes_.clear(); nodeByIndex_.clear();
-		skins_.clear();
-		animations_.clear();
-		animationIndex_ = 0;
-	}
 }
 
-void VertexBuffer::destroy(VkDevice device)
-{
-	vkSafeDestroyBuffer(device, this->buffer);
-	vkSafeFreeMemory(device, this->memory);
-}
-void IndexBuffer::destroy(VkDevice device)
-{
-	vkSafeDestroyBuffer(device, this->buffer);
-	vkSafeFreeMemory(device, this->memory);
-}
 
 void AnimatedModel::loadTextures(tinygltf::Model& input)
 {
-	images_.resize(input.textures.size());
-	for (size_t i = 0; i < input.textures.size(); i++) {
-		tinygltf::Texture& gltfTexture = input.textures[i];
-		int imageIndex = gltfTexture.source;
-		if (imageIndex >= input.images.size()) 
-			continue;
-
-		tinygltf::Image& glTFImage = input.images[imageIndex];
-		// Get the image data from the glTF loader
-		unsigned char* buffer = nullptr;
-		VkDeviceSize bufferSize = 0;
-		bool deleteBuffer = false;
-		// We convert RGB-only images to RGBA, as most devices don't support RGB-formats in Vulkan
-		if (glTFImage.component == 3) {
-			bufferSize = glTFImage.width * glTFImage.height * 4;
-			buffer = new unsigned char[bufferSize];
-			unsigned char* rgba = buffer;
-			unsigned char* rgb = &glTFImage.image[0];
-			for (size_t i = 0; i < glTFImage.width * glTFImage.height; ++i) {
-				memcpy(rgba, rgb, sizeof(unsigned char) * 3);
-				rgba += 4;
-				rgb += 3;
-			}
-			deleteBuffer = true;
-		}
-		else {
-			buffer = &glTFImage.image[0];
-			bufferSize = glTFImage.image.size();
-		}
-
-		// Load texture from image buffer
-		vks::Texture2D::SamplerOption samplerOpt;
-		int samplerIndex = gltfTexture.sampler;
-		if (samplerIndex < input.samplers.size()) {
-			tinygltf::Sampler& gltfSampler = input.samplers[samplerIndex];
-			OglToVulkan::convertSamplerWrap(gltfSampler.wrapS, samplerOpt.addressModeU);
-			OglToVulkan::convertSamplerWrap(gltfSampler.wrapT, samplerOpt.addressModeV);
-			OglToVulkan::convertSamplerWrap(gltfSampler.wrapR, samplerOpt.addressModeW);
-			OglToVulkan::convertSamplerFilter(gltfSampler.magFilter, samplerOpt.magFilter, samplerOpt.mipmapMode);
-			OglToVulkan::convertSamplerFilter(gltfSampler.minFilter, samplerOpt.minFilter, samplerOpt.mipmapMode);
-		}
-
-		images_[i].fromBuffer(buffer, bufferSize, VK_FORMAT_R8G8B8A8_UNORM, glTFImage.width, glTFImage.height,
-			vulkanDevice_, queue_, VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 
-			true, samplerOpt, true
-		);
-
-		if (deleteBuffer) delete[] buffer;
-	}
+	TextureFactory textureFactory;
+	textureFactory.createFromGltf(vulkanDevice_, queue_, input, images_);
 }
 void AnimatedModel::loadMaterials(tinygltf::Model& input, MaterialFactory& mtlFac)
 {
+	for (auto& material : materials_) {
+		material.dispose();
+	}
 	materials_.clear();
-	for (size_t i = 0; i < input.materials.size(); i++) {
-		tinygltf::Material glTFMaterial = input.materials[i];
-		materials_.push_back(mtlFac.createMaterial(glTFMaterial));
+	for (auto& gltfMaterial : input.materials) {
+		materials_.push_back(mtlFac.createMaterial(gltfMaterial));
 	}
 	if (materials_.empty()) materials_.push_back(mtlFac.createDefaultMaterial());
 }
 
-static void generateNormals(std::vector<AnimatedModel::Vertex>& vertex, uint32_t vertexStart, uint32_t vertexEnd,
+static void generateNormals(std::vector<Vertex>& vertex, uint32_t vertexStart, uint32_t vertexEnd,
 	const std::vector<uint32_t>& indices, uint32_t indexStart, uint32_t indexEnd)
 {
 	for (int i = vertexStart; i < vertexEnd; ++i) {
@@ -177,7 +122,7 @@ static void generateNormals(std::vector<AnimatedModel::Vertex>& vertex, uint32_t
 		vertex[i].normal = glm::normalize(vertex[i].normal);
 	}
 }
-static void generateTangents(std::vector<AnimatedModel::Vertex>& vertex, uint32_t vertexStart, uint32_t vertexEnd,
+static void generateTangents(std::vector<Vertex>& vertex, uint32_t vertexStart, uint32_t vertexEnd,
 	const std::vector<uint32_t>& indices, uint32_t indexStart, uint32_t indexEnd) 
 {
 	for (int i = vertexStart; i < vertexEnd; ++i) {
@@ -683,14 +628,14 @@ glm::mat4 AnimatedModel::makeGroundTransformForTargetBBox(const BoundingBox& tar
 std::vector<VkVertexInputAttributeDescription> AnimatedModel::getVertexAttributesDesc() const
 {
 	const std::vector<VkVertexInputAttributeDescription> vertexInputAttributes = {
-		vks::initializers::vertexInputAttributeDescription(0, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(AnimatedModel::Vertex, pos)),				// Location 0: Position
-		vks::initializers::vertexInputAttributeDescription(0, 1, VK_FORMAT_R32G32B32_SFLOAT, offsetof(AnimatedModel::Vertex, normal)),			// Location 1: Normal
-		vks::initializers::vertexInputAttributeDescription(0, 2, VK_FORMAT_R8G8B8A8_UNORM, offsetof(AnimatedModel::Vertex, color)),				// Location 2: Color
-		vks::initializers::vertexInputAttributeDescription(0, 3, VK_FORMAT_R32G32B32_SFLOAT, offsetof(AnimatedModel::Vertex, uv)),				// Location 3: Texture coordinates
-		vks::initializers::vertexInputAttributeDescription(0, 4, VK_FORMAT_R32G32B32_SFLOAT, offsetof(AnimatedModel::Vertex, uv1)),				// Location 4: Texture coordinates
-		vks::initializers::vertexInputAttributeDescription(0, 5, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(AnimatedModel::Vertex, tangent)),		// Location 5: Tangent
-		vks::initializers::vertexInputAttributeDescription(0, 6, VK_FORMAT_R8G8B8A8_UINT, offsetof(AnimatedModel::Vertex, blendIndex)),		// Location 6: Blend Index
-		vks::initializers::vertexInputAttributeDescription(0, 7, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(AnimatedModel::Vertex, blendWeight)),  // Location 7: Blend Weight
+		vks::initializers::vertexInputAttributeDescription(0, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(Vertex, pos)),				// Location 0: Position
+		vks::initializers::vertexInputAttributeDescription(0, 1, VK_FORMAT_R32G32B32_SFLOAT, offsetof(Vertex, normal)),			// Location 1: Normal
+		vks::initializers::vertexInputAttributeDescription(0, 2, VK_FORMAT_R8G8B8A8_UNORM, offsetof(Vertex, color)),				// Location 2: Color
+		vks::initializers::vertexInputAttributeDescription(0, 3, VK_FORMAT_R32G32B32_SFLOAT, offsetof(Vertex, uv)),				// Location 3: Texture coordinates
+		vks::initializers::vertexInputAttributeDescription(0, 4, VK_FORMAT_R32G32B32_SFLOAT, offsetof(Vertex, uv1)),				// Location 4: Texture coordinates
+		vks::initializers::vertexInputAttributeDescription(0, 5, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(Vertex, tangent)),		// Location 5: Tangent
+		vks::initializers::vertexInputAttributeDescription(0, 6, VK_FORMAT_R8G8B8A8_UINT, offsetof(Vertex, blendIndex)),		// Location 6: Blend Index
+		vks::initializers::vertexInputAttributeDescription(0, 7, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(Vertex, blendWeight)),  // Location 7: Blend Weight
 	};
 	return vertexInputAttributes;
 }
@@ -826,10 +771,11 @@ bool AnimatedModel::load(tinygltf::Model& glTFInput, MaterialFactory& mtlFac, bo
 {
 	reset();
 
-	this->loadMaterials(glTFInput, mtlFac);
-	this->loadTextures(glTFInput);
+	loadMaterials(glTFInput, mtlFac);
+	loadTextures(glTFInput);
 	std::vector<uint32_t> indexBuffer;
-	std::vector<AnimatedModel::Vertex> vertexBuffer;
+	std::vector<Vertex> vertexBuffer;
+	if (glTFInput.scenes.empty()) return false;
 	const tinygltf::Scene& scene = glTFInput.scenes[0];
 	for (size_t i = 0; i < scene.nodes.size(); i++) {
 		const tinygltf::Node& node = glTFInput.nodes[scene.nodes[i]];
@@ -838,78 +784,16 @@ bool AnimatedModel::load(tinygltf::Model& glTFInput, MaterialFactory& mtlFac, bo
 	this->loadAnimations(glTFInput);
 	this->loadSkins(glTFInput);
 
-	// Create and upload vertex and index buffer
-	// We will be using one single vertex buffer and one single index buffer for the whole glTF scene
-	// Primitives (of the glTF model) will then index into these using index offsets
-	size_t vertexBufferSize = vertexBuffer.size() * sizeof(AnimatedModel::Vertex);
-	size_t indexBufferSize = indexBuffer.size() * sizeof(uint32_t);
-	this->indices.count = static_cast<uint32_t>(indexBuffer.size());
-
-	struct StagingBuffer {
-		VkBuffer buffer;
-		VkDeviceMemory memory;
-	} vertexStaging, indexStaging;
-
-	// Create host visible staging buffers (source)
-	VK_CHECK_RESULT(vulkanDevice_->createBuffer(
-		VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-		VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-		vertexBufferSize,
-		&vertexStaging.buffer,
-		&vertexStaging.memory,
-		vertexBuffer.data()));
-	// Index data
-	VK_CHECK_RESULT(vulkanDevice_->createBuffer(
-		VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-		VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-		indexBufferSize,
-		&indexStaging.buffer,
-		&indexStaging.memory,
-		indexBuffer.data()));
-
-	// Create device local buffers (target)
-	VK_CHECK_RESULT(vulkanDevice_->createBuffer(
-		VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-		VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
-		vertexBufferSize,
-		&this->vertices.buffer,
-		&this->vertices.memory));
-	VK_CHECK_RESULT(vulkanDevice_->createBuffer(
-		VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-		VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
-		indexBufferSize,
-		&this->indices.buffer,
-		&this->indices.memory));
-
-	// Copy data from staging buffers (host) do device local buffer (gpu)
-	VkCommandBuffer copyCmd = vulkanDevice_->createCommandBuffer(VK_COMMAND_BUFFER_LEVEL_PRIMARY, true);
-	VkBufferCopy copyRegion = {};
-
-	copyRegion.size = vertexBufferSize;
-	vkCmdCopyBuffer(
-		copyCmd,
-		vertexStaging.buffer,
-		this->vertices.buffer,
-		1,
-		&copyRegion);
-
-	copyRegion.size = indexBufferSize;
-	vkCmdCopyBuffer(
-		copyCmd,
-		indexStaging.buffer,
-		this->indices.buffer,
-		1,
-		&copyRegion);
-
-	vulkanDevice_->flushCommandBuffer(copyCmd, queue_, true);
-
-	// Free staging resources
-	auto device = vulkanDevice_->logicalDevice;
-	vkDestroyBuffer(device, vertexStaging.buffer, nullptr);
-	vkFreeMemory(device, vertexStaging.memory, nullptr);
-	vkDestroyBuffer(device, indexStaging.buffer, nullptr);
-	vkFreeMemory(device, indexStaging.memory, nullptr);
-	return true;
+	MeshFactory meshFactory;
+	return meshFactory.createFromCpuBuffers(
+		vulkanDevice_,
+		queue_,
+		vertexBuffer.data(),
+		vertexBuffer.size(),
+		sizeof(Vertex),
+		indexBuffer,
+		vertices,
+		indices);
 }
 
 void AnimatedModel::uploadDescriptorSet2Gpu(std::vector<VkWriteDescriptorSet>& writeParams)

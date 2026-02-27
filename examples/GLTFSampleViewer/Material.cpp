@@ -1,4 +1,5 @@
 #include "Material.h"
+#include "ResourceUuid.h"
 
 namespace
 {
@@ -13,6 +14,7 @@ std::string toLowerAscii(std::string value)
 
 void MaterialProperties::reset()
 {
+	id = createResourceUuid();
 	textureIndexs.fill(-1);
 	doubleSided = false;
 

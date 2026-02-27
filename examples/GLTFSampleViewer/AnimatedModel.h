@@ -2,6 +2,7 @@
 #include "gltfShaderStruct.h"
 #include "Transform.h"
 #include "BoundingBox.h"
+#include "Mesh.h"
 #include "Material.h"
 #include "Animation.h"
 #include "GLTFConfig.h"
@@ -36,18 +37,6 @@ struct DrawableQueueGroup
 
 	void sortTransmissionQueueByDepth();
 	void sortTransparentQueueByDepth();
-};
-
-struct Primitive 
-{
-	uint32_t firstIndex;
-	uint32_t indexCount;
-	int32_t materialIndex;
-	BoundingBox bbox;
-};
-struct Mesh 
-{
-	std::vector<Primitive> primitives;
 };
 
 struct AnimatedModelNode
@@ -94,23 +83,6 @@ struct Skin
 	operator bool() const { return isValid(); }
 };
 
-struct VertexBuffer
-{
-	VkBuffer buffer = VK_NULL_HANDLE;
-	VkDeviceMemory memory = VK_NULL_HANDLE;
-
-	void destroy(VkDevice device);
-};
-
-struct IndexBuffer
-{
-	int count = 0;
-	VkBuffer buffer = VK_NULL_HANDLE;
-	VkDeviceMemory memory = VK_NULL_HANDLE;
-
-	void destroy(VkDevice device);
-};
-
 class Camera1;
 class MaterialFactory;
 class AnimatedModel
@@ -122,18 +94,6 @@ public:
 
 	VkDescriptorSetLayout skeletonDSLayout = VK_NULL_HANDLE;
 
-	struct Vertex 
-	{
-		glm::vec3 pos;
-		glm::vec3 normal;
-		glm::uint32 color;
-		glm::vec2 uv;
-		glm::vec2 uv1;
-		glm::vec3 tangent;
-		float tangent_w;
-		uchar4 blendIndex;
-		glm::vec4 blendWeight;
-	};
 	VertexBuffer vertices;
 	IndexBuffer indices;
 
@@ -159,7 +119,7 @@ public:
 	void loadTextures(tinygltf::Model& input);
 	void loadMaterials(tinygltf::Model& input, MaterialFactory& mtlFac);
 	void loadNode(const tinygltf::Node& inputNode, int nodeIndex, const tinygltf::Model& input, AnimatedModelNode* parent, 
-		std::vector<uint32_t>& indexBuffer, std::vector<AnimatedModel::Vertex>& vertexBuffer, bool flipY);
+		std::vector<uint32_t>& indexBuffer, std::vector<Vertex>& vertexBuffer, bool flipY);
 	void loadAnimations(tinygltf::Model& input);
 	void loadSkins(tinygltf::Model& input);
 

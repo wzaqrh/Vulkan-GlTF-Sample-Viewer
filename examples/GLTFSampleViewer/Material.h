@@ -1,11 +1,13 @@
 #pragma once
 #include "gltfShaderStruct.h"
 #include "GltfReadUtils.h"
+#include "uuid.h"
 
 using MaterialFlag = unsigned;
 
 struct MaterialProperties
 {
+	gltfviewer::Uuid id;
 	PbrMaterialUniforms params{};
 	std::array<int, MATERIAL_TEXTURE_COUNT> textureIndexs{};
 	bool doubleSided = false;
