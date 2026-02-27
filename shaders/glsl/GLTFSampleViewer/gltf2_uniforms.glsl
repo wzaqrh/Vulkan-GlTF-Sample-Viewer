@@ -199,7 +199,7 @@ struct Light
 #if !defined LIGHT_COUNT
 #define LIGHT_COUNT 4
 #endif
-layout(std140, set = LIGHT_SET, binding = LIGHT_BINDING) uniform LightUniforms 
+layout(std430, set = LIGHT_SET, binding = LIGHT_BINDING) readonly buffer LightUniforms 
 {
 	Light u_Lights[LIGHT_COUNT];
 	int u_LightCount;

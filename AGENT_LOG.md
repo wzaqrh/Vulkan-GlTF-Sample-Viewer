@@ -1545,3 +1545,22 @@ WndProc ??? `DefWindowProc`???????????????????? `WM_ERASEBKGND` ???????????? res
 
 ### Notes
 - 已验证：`cmake --build build --target GLTFSampleViewer --config Debug` 通过。
+
+## 2026-02-27
+
+### Task
+统一飞行帧常量入口，并将 LightManager 的光照参数缓冲从 UBO 切换为 SSBO。
+
+### Changes
+- 新增 `examples/GLTFSampleViewer/GLTFFrameConfig.h`，集中定义 `gltfviewer::kMaxFramesInFlight`。
+- `Camera1 / Enviroment / AnimatedModel::Skin / ShadowPassResources / VulkanGLTFSampleViewer` 的帧数常量改为引用统一配置，移除分散的硬编码 `2u`。
+- `LightManager` 描述符 `LIGHT_BINDING` 从 `VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER` 改为 `VK_DESCRIPTOR_TYPE_STORAGE_BUFFER`，对应缓冲改为 `VK_BUFFER_USAGE_STORAGE_BUFFER_BIT`。
+- `LightManager` 内部缓冲命名从 `uniformBuffers_` 调整为 `storageBuffers_`，接口改为 `getStorageBuffer()`，并同步更新调试标注名字为 `.SSBO`。
+- `initScene()` 的描述符池增加 `VK_DESCRIPTOR_TYPE_STORAGE_BUFFER` 配额，避免光照 SSBO 分配不足。
+- GLSL 中 `gltf2_uniforms.glsl` 的光照块改为 `layout(std430) readonly buffer`，并重新编译 `gltf2.frag.spv`。
+
+### Rationale
+飞行帧数量集中管理后，后续从 2 帧扩展到更多帧只需修改一处，能减少同步相关改动遗漏。光照参数切到 SSBO 后，可与后续更大规模光源数据结构保持一致，也减少 UBO 尺寸和布局约束对扩展性的限制。
+
+### Notes
+- 已验证：`cmake --build build --target GLTFSampleViewer --config Debug` 通过。

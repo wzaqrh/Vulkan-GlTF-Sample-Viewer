@@ -1,6 +1,7 @@
 #pragma once
 #include "camera.hpp"
 #include "GltfShaderStruct.h"
+#include "GLTFConfig.h"
 #include <array>
 
 class CameraEx : public Camera
@@ -35,7 +36,7 @@ public:
 
 class Camera1
 {
-	static constexpr uint32_t kMaxFramesInFlight = 2u;
+	static constexpr uint32_t kMaxFramesInFlight = gltfviewer::kMaxFramesInFlight;
 
 	CameraUniforms params{};
 

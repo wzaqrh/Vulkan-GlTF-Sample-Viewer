@@ -10,6 +10,7 @@
 #include "GLTFPipelineManager.h"
 #include "GLTFShaderManager.h"
 #include "GLTFDebugLabelHelper.h"
+#include "GLTFConfig.h"
 #include <array>
 #include <memory>
 
@@ -66,7 +67,7 @@ struct MainPassResources
 
 struct ShadowPassResources
 {
-	static constexpr uint32_t kMaxFramesInFlight = 2u;
+	static constexpr uint32_t kMaxFramesInFlight = gltfviewer::kMaxFramesInFlight;
 
 	uint32_t mapSize = 1024;
 	uint32_t cascadeCount = SHADOW_CASCADE_MAX;
@@ -173,7 +174,7 @@ struct SMAAPassResources
 class VulkanGLTFSampleViewer : public VulkanExampleBase
 {
 public:
-	static constexpr uint32_t kMaxFramesInFlight = 2u;
+	static constexpr uint32_t kMaxFramesInFlight = gltfviewer::kMaxFramesInFlight;
 
 	bool wireframe_ = false;
 	bool showEnviromentMap_ = true;

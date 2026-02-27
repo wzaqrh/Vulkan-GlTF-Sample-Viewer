@@ -1,5 +1,6 @@
 #pragma once
 #include "GltfShaderStruct.h"
+#include "GLTFConfig.h"
 #include <array>
 
 class AnimatedModel;
@@ -22,7 +23,7 @@ struct EnvTransmissionSource
 
 class Enviroment
 {
-	static constexpr uint32_t kMaxFramesInFlight = 2u;
+	static constexpr uint32_t kMaxFramesInFlight = gltfviewer::kMaxFramesInFlight;
 
 	vks::VulkanDevice* vulkanDevice_ = nullptr;
 	VkDevice device_ = VK_NULL_HANDLE;

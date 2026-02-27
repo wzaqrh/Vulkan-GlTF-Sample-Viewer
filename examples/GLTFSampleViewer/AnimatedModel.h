@@ -4,6 +4,7 @@
 #include "BoundingBox.h"
 #include "Material.h"
 #include "Animation.h"
+#include "GLTFConfig.h"
 #include <array>
 
 enum DrawableType 
@@ -74,7 +75,7 @@ public:
 
 struct Skin
 {
-	static constexpr uint32_t kMaxFramesInFlight = 2u;
+	static constexpr uint32_t kMaxFramesInFlight = gltfviewer::kMaxFramesInFlight;
 
 	std::string				name;
 	int						rootNodeIndex = -1;

@@ -1,5 +1,6 @@
 #pragma once
 #include "GltfShaderStruct.h"
+#include "GLTFConfig.h"
 #include <array>
 
 class Light1
@@ -27,7 +28,7 @@ using LightPtr = std::shared_ptr<Light1>;
 
 class LightManager
 {
-	static constexpr uint32_t kMaxFramesInFlight = 2u;
+	static constexpr uint32_t kMaxFramesInFlight = gltfviewer::kMaxFramesInFlight;
 
 	vks::VulkanDevice* vulkanDevice_ = nullptr;
 	VkDevice device_ = VK_NULL_HANDLE;
@@ -41,7 +42,7 @@ public:
 
 	VkDescriptorSetLayout descriptorSetLayout;
 	std::array<VkDescriptorSet, kMaxFramesInFlight> descriptorSets_{};
-	std::array<vks::Buffer, kMaxFramesInFlight> uniformBuffers_{};
+	std::array<vks::Buffer, kMaxFramesInFlight> storageBuffers_{};
 
 public:
 	LightManager(vks::VulkanDevice* vulkanDevice, VkDescriptorPool descriptorPool);
@@ -55,7 +56,7 @@ public:
 	void removeAllLights();
 	void setFrameIndex(uint32_t frameIndex);
 	VkDescriptorSet getDescriptorSet() const;
-	const vks::Buffer& getUniformBuffer() const;
+	const vks::Buffer& getStorageBuffer() const;
 
 	void uploadParams2Gpu();
 	void setShadowMap(VkImageView shadowView, VkSampler shadowSampler, VkImageLayout imageLayout);

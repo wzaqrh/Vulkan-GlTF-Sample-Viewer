@@ -651,12 +651,14 @@ void VulkanGLTFSampleViewer::refreshSceneAfterModelReload(tinygltf::Model& gltfC
 bool VulkanGLTFSampleViewer::initScene()
 {
 	const int uniformAllocCount = 128;
+	const int storageAllocCount = 128;
 	const int samplerAllocCount = 128;
 	std::vector<VkDescriptorPoolSize> poolSizes = {
 		vks::initializers::descriptorPoolSize(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, uniformAllocCount),
+		vks::initializers::descriptorPoolSize(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, storageAllocCount),
 		vks::initializers::descriptorPoolSize(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, samplerAllocCount),
 	};
-	const int maxSetCount = uniformAllocCount + samplerAllocCount;
+	const int maxSetCount = uniformAllocCount + storageAllocCount + samplerAllocCount;
 	VkDescriptorPoolCreateInfo descriptorPoolInfo = vks::initializers::descriptorPoolCreateInfo(poolSizes, maxSetCount);
 	descriptorPoolInfo.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
 	VK_CHECK_RESULT(vkCreateDescriptorPool(device, &descriptorPoolInfo, nullptr, &descriptorPool));
@@ -841,7 +843,7 @@ void VulkanGLTFSampleViewer::applyDebugLabelsToSceneResources()
 	if (lightMgr_) {
 		for (uint32_t frameIndex = 0; frameIndex < kMaxFramesInFlight; ++frameIndex) {
 			lightMgr_->setFrameIndex(frameIndex);
-			debugLabel_->setBuffer(lightMgr_->getUniformBuffer().buffer, "Light.Frame." + std::to_string(frameIndex) + ".UBO");
+			debugLabel_->setBuffer(lightMgr_->getStorageBuffer().buffer, "Light.Frame." + std::to_string(frameIndex) + ".SSBO");
 		}
 	}
 	if (enviroment_) {
