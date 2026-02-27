@@ -276,10 +276,6 @@ void VulkanGLTFSampleViewer::myRrenderFrame()
 	VK_CHECK_RESULT(rgRunnable_->getFence().wait(UINT64_MAX));
 
 	updateOverlay();
-	// Overlay 里可能触发 reloadModel()，进而销毁并重建 RenderGraph，这里做一次兜底检查。
-	if (!rgGraph_) initRenderGraph();
-	if (!rgRunnable_) return;
-	VulkanExampleBase::prepareFrame();
 
 	updateScene();
 
@@ -788,6 +784,11 @@ void VulkanGLTFSampleViewer::destroyRenderGraph()
 
 void VulkanGLTFSampleViewer::renderWithRenderGraph()
 {
+	VulkanExampleBase::prepareFrame();
+	if (!isFrameAcquired()) return;
+
+	if (!rgGraph_) initRenderGraph();
+	if (!rgRunnable_) return;
 	assert(rgRunnable_);
 
 	crg::SemaphoreWait wait{ semaphores.presentComplete, crg::PipelineStageFlags::eColorAttachmentOutput };

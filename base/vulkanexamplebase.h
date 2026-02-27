@@ -80,6 +80,8 @@ private:
 	uint32_t destWidth;
 	uint32_t destHeight;
 	bool resizing = false;
+	bool resizePending = false;
+	bool frameAcquired = false;
 	void handleMouseMove(int32_t x, int32_t y, int32_t mouseFlag);
 	void nextFrame();
 	void createPipelineCache();
@@ -94,6 +96,7 @@ protected:
 	void updateOverlay();
 	uint32_t getDestWidth() const;
 	uint32_t getDestHeight() const;
+	bool isFrameAcquired() const;
 	// Returns the path to the root of the glsl or hlsl shader directory.
 	std::string getShadersPath() const;
 

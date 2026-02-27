@@ -247,6 +247,11 @@ uint32_t VulkanExampleBase::getDestHeight() const
 	return destHeight;
 }
 
+bool VulkanExampleBase::isFrameAcquired() const
+{
+	return frameAcquired;
+}
+
 void VulkanExampleBase::createPipelineCache()
 {
 	VkPipelineCacheCreateInfo pipelineCacheCreateInfo = {};
@@ -801,6 +806,13 @@ void VulkanExampleBase::drawUI(const VkCommandBuffer commandBuffer)
 
 void VulkanExampleBase::prepareFrame()
 {
+	frameAcquired = false;
+	if (resizePending && !resizing) {
+		resizePending = false;
+		windowResize();
+	}
+	if (!prepared) return;
+
 	// Acquire the next image from the swap chain
 	VkResult result = swapChain.acquireNextImage(semaphores.presentComplete, currentBuffer);
 	// Recreate the swapchain if it's no longer compatible with the surface (OUT_OF_DATE)
@@ -814,6 +826,7 @@ void VulkanExampleBase::prepareFrame()
 	else {
 		VK_CHECK_RESULT(result);
 	}
+	frameAcquired = true;
 }
 
 void VulkanExampleBase::submitFrame()
@@ -1235,7 +1248,7 @@ HWND VulkanExampleBase::setupWindow(HINSTANCE hinstance, WNDPROC wndproc)
 	wndClass.hInstance = hinstance;
 	wndClass.hIcon = LoadIcon(NULL, IDI_APPLICATION);
 	wndClass.hCursor = LoadCursor(NULL, IDC_ARROW);
-	wndClass.hbrBackground = (HBRUSH)GetStockObject(BLACK_BRUSH);
+	wndClass.hbrBackground = nullptr;
 	wndClass.lpszMenuName = NULL;
 	wndClass.lpszClassName = name.c_str();
 	wndClass.hIconSm = LoadIcon(NULL, IDI_WINLOGO);
@@ -1459,7 +1472,7 @@ void VulkanExampleBase::handleMessages(HWND hWnd, UINT uMsg, WPARAM wParam, LPAR
 			{
 				destWidth = LOWORD(lParam);
 				destHeight = HIWORD(lParam);
-				windowResize();
+				resizePending = (destWidth > 0) && (destHeight > 0);
 			}
 		}
 		break;
