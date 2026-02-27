@@ -53,6 +53,7 @@ void MultiSampleTarget::destroy(VkDevice device)
 VulkanGLTFSampleViewer::~VulkanGLTFSampleViewer()
 {
 	destroyRenderGraph();
+	destroyRenderGraphSyncObjects();
 	if (pipelineMgr_) pipelineMgr_->destroy();
 	if (shaderMgr_) shaderMgr_->destroy();
 	shadowPass_.destroy(device, descriptorPool);
@@ -938,9 +939,6 @@ void VulkanGLTFSampleViewer::windowResize()
 	if (!prepared) return;
 	prepared = false;
 	resized = true;
-
-	// RG 路径是单帧 in-flight，先等内部 fence，确保旧帧已结束再销毁 swapchain 相关资源。
-	if (rgRunnable_) VK_CHECK_RESULT(rgRunnable_->getFence().wait(UINT64_MAX));
 
 	destroyRenderGraph();
 

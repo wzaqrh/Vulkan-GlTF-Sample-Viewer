@@ -807,14 +807,16 @@ void VulkanExampleBase::drawUI(const VkCommandBuffer commandBuffer)
 void VulkanExampleBase::prepareFrame()
 {
 	frameAcquired = false;
+	frameAcquireSemaphore = VK_NULL_HANDLE;
 	if (resizePending && !resizing) {
 		resizePending = false;
 		windowResize();
 	}
 	if (!prepared) return;
 
+	frameAcquireSemaphore = selectAcquireSemaphore();
 	// Acquire the next image from the swap chain
-	VkResult result = swapChain.acquireNextImage(semaphores.presentComplete, currentBuffer);
+	VkResult result = swapChain.acquireNextImage(frameAcquireSemaphore, currentBuffer);
 	// Recreate the swapchain if it's no longer compatible with the surface (OUT_OF_DATE)
 	// SRS - If no longer optimal (VK_SUBOPTIMAL_KHR), wait until submitFrame() in case number of swapchain images will change on resize
 	if ((result == VK_ERROR_OUT_OF_DATE_KHR) || (result == VK_SUBOPTIMAL_KHR)) {
@@ -827,6 +829,16 @@ void VulkanExampleBase::prepareFrame()
 		VK_CHECK_RESULT(result);
 	}
 	frameAcquired = true;
+}
+
+VkSemaphore VulkanExampleBase::selectAcquireSemaphore()
+{
+	return semaphores.presentComplete;
+}
+
+VkSemaphore VulkanExampleBase::getFrameAcquireSemaphore() const
+{
+	return frameAcquireSemaphore;
 }
 
 void VulkanExampleBase::submitFrame()

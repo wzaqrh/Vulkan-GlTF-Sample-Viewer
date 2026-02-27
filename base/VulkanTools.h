@@ -68,6 +68,13 @@ do { \
 	} \
 	sampler = VK_NULL_HANDLE; \
 } while (0)
+#define vkSafeDestroySemaphore(device, semaphore, ...) \
+do { \
+	if ((device) && (semaphore)) { \
+		vkDestroySemaphore(device, semaphore, nullptr); \
+	} \
+	semaphore = VK_NULL_HANDLE; \
+} while (0)
 #define vkSafeDestroyImageView(device, view, ...) \
 do { \
 	if ((device) && (view)) { \

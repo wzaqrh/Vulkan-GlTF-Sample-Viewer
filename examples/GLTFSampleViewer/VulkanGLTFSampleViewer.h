@@ -171,6 +171,8 @@ struct SMAAPassResources
 class VulkanGLTFSampleViewer : public VulkanExampleBase
 {
 public:
+	static constexpr uint32_t kMaxFramesInFlight = 2u;
+
 	bool wireframe_ = false;
 	bool showEnviromentMap_ = true;
 
@@ -181,7 +183,7 @@ public:
 	std::unique_ptr<crg::GraphContext> rgContext_;
 	std::unique_ptr<crg::ResourceHandler> rgResources_;
 	std::unique_ptr<crg::FrameGraph> rgGraph_;
-	std::unique_ptr<crg::RunnableGraph> rgRunnable_;
+	std::array<std::unique_ptr<crg::RunnableGraph>, kMaxFramesInFlight> rgRunnables_{};
 
 	MaterialFactoryPtr mtlFac_;
 	CameraFactoryPtr cameraFac_;
@@ -226,6 +228,8 @@ public:
 	bool smaaEnabled_ = true;
 
 	std::shared_ptr<vks::Framebuffer> rgTransmissionFramebuffer_;
+	std::array<VkSemaphore, kMaxFramesInFlight> rgAcquireSemaphores_{};
+	uint32_t rgFrameIndex_ = 0;
 #if !GLTF_USE_RENDERGRAPH
 	std::shared_ptr<vks::Framebuffer> opaqueFramebuffer_;
 #endif
@@ -278,8 +282,11 @@ public:
 #endif
 	void myRrenderFrame();
 	void render() override;
+	VkSemaphore selectAcquireSemaphore() override;
 	void initRenderGraph();
 	void destroyRenderGraph();
+	void createRenderGraphSyncObjects();
+	void destroyRenderGraphSyncObjects();
 	void renderWithRenderGraph();
 	void recordRenderGraphShadowPass(VkCommandBuffer cmd);
 	void recordRenderGraphOpaquePass(VkCommandBuffer cmd);

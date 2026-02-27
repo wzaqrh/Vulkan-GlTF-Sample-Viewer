@@ -272,8 +272,7 @@ void VulkanGLTFSampleViewer::updateScene()
 void VulkanGLTFSampleViewer::myRrenderFrame()
 {
 	if (!rgGraph_) initRenderGraph();
-	if (!rgRunnable_) return;
-	VK_CHECK_RESULT(rgRunnable_->getFence().wait(UINT64_MAX));
+	if (!rgRunnables_[rgFrameIndex_]) return;
 
 	updateOverlay();
 
@@ -291,6 +290,30 @@ void VulkanGLTFSampleViewer::render()
 #pragma endregion
 
 #pragma region renderGraph
+VkSemaphore VulkanGLTFSampleViewer::selectAcquireSemaphore()
+{
+	if (rgAcquireSemaphores_[0] == VK_NULL_HANDLE) return semaphores.presentComplete;
+	return rgAcquireSemaphores_[rgFrameIndex_];
+}
+
+void VulkanGLTFSampleViewer::createRenderGraphSyncObjects()
+{
+	if (rgAcquireSemaphores_[0] != VK_NULL_HANDLE) return;
+
+	VkSemaphoreCreateInfo createInfo{ VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO };
+	for (uint32_t i = 0; i < kMaxFramesInFlight; ++i) {
+		VK_CHECK_RESULT(vkCreateSemaphore(device, &createInfo, nullptr, &rgAcquireSemaphores_[i]));
+	}
+}
+
+void VulkanGLTFSampleViewer::destroyRenderGraphSyncObjects()
+{
+	for (auto& sem : rgAcquireSemaphores_) {
+		vkSafeDestroySemaphore(device, sem, nullptr);
+	}
+	rgFrameIndex_ = 0;
+}
+
 void VulkanGLTFSampleViewer::recordRenderGraphShadowPass(VkCommandBuffer cmd)
 {
 	std::vector<SceneDrawBatch> sceneBatches;
@@ -770,13 +793,23 @@ void VulkanGLTFSampleViewer::initRenderGraph()
 	(void)smaaResolvePass;
 
 	// --- Compile RG
-	rgRunnable_ = rgGraph_->compile(*rgContext_);
-	if (rgRunnable_) rgRunnable_->record();
+	for (auto& runnable : rgRunnables_) {
+		runnable.reset();
+	}
+	for (uint32_t i = 0; i < kMaxFramesInFlight; ++i) {
+		rgRunnables_[i] = rgGraph_->compile(*rgContext_);
+		if (rgRunnables_[i]) rgRunnables_[i]->record();
+	}
 }
 
 void VulkanGLTFSampleViewer::destroyRenderGraph()
 {
-	if (rgRunnable_) rgRunnable_.reset();
+	for (auto& runnable : rgRunnables_) {
+		if (!runnable) continue;
+		VK_CHECK_RESULT(runnable->getFence().wait(UINT64_MAX));
+		runnable.reset();
+	}
+	rgFrameIndex_ = 0;
 	if (rgGraph_) rgGraph_.reset();
 	if (rgContext_) rgContext_.reset();
 	if (rgResources_) rgResources_.reset();
@@ -784,17 +817,20 @@ void VulkanGLTFSampleViewer::destroyRenderGraph()
 
 void VulkanGLTFSampleViewer::renderWithRenderGraph()
 {
+	createRenderGraphSyncObjects();
 	VulkanExampleBase::prepareFrame();
 	if (!isFrameAcquired()) return;
 
 	if (!rgGraph_) initRenderGraph();
-	if (!rgRunnable_) return;
-	assert(rgRunnable_);
+	auto& runnable = rgRunnables_[rgFrameIndex_];
+	if (!runnable) return;
+	assert(runnable);
 
-	crg::SemaphoreWait wait{ semaphores.presentComplete, crg::PipelineStageFlags::eColorAttachmentOutput };
-	auto waits = rgRunnable_->run(wait, queue);
+	crg::SemaphoreWait wait{ getFrameAcquireSemaphore(), crg::PipelineStageFlags::eColorAttachmentOutput };
+	auto waits = runnable->run(wait, queue);
 	VkSemaphore rgComplete = waits.empty() ? VK_NULL_HANDLE : waits[0].semaphore;
 	if (rgComplete == VK_NULL_HANDLE) return;
+	rgFrameIndex_ = (rgFrameIndex_ + 1u) % kMaxFramesInFlight;
 
 	// In RG path, semaphores.renderComplete is currently unused.
 	// Present directly waits on rgComplete returned by RunnableGraph::run().

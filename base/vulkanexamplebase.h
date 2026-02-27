@@ -82,6 +82,7 @@ private:
 	bool resizing = false;
 	bool resizePending = false;
 	bool frameAcquired = false;
+	VkSemaphore frameAcquireSemaphore = VK_NULL_HANDLE;
 	void handleMouseMove(int32_t x, int32_t y, int32_t mouseFlag);
 	void nextFrame();
 	void createPipelineCache();
@@ -418,6 +419,10 @@ public:
 
 	/** Prepare the next frame for workload submission by acquiring the next swap chain image */
 	void prepareFrame();
+	/** @brief (Virtual) 选择本帧 acquire 使用的信号量 */
+	virtual VkSemaphore selectAcquireSemaphore();
+	/** @brief 返回 prepareFrame 成功后本帧实际用于 acquire 的信号量 */
+	VkSemaphore getFrameAcquireSemaphore() const;
 	/** @brief Presents the current image to the swap chain */
 	void submitFrame();
 	/** @brief (Virtual) Default image acquire + submission and command buffer submission function */
