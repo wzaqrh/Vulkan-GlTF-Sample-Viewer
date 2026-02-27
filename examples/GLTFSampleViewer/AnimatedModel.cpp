@@ -1,7 +1,6 @@
 #include "AnimatedModel.h"
 #include "Camera.h"
-#include "MeshFactory.h"
-#include "TextureFactory.h"
+#include "SceneResourceManager.h"
 #include <glm/gtc/matrix_transform.hpp>
 
 AnimatedModel::AnimatedModel(vks::VulkanDevice* vulkanDevice, VkDescriptorPool descriptorPool, VkQueue queue)
@@ -42,18 +41,6 @@ void AnimatedModel::destroy()
 }
 void AnimatedModel::reset()
 {
-	vertices.destroy(vulkanDevice_->logicalDevice);
-	indices.destroy(vulkanDevice_->logicalDevice);
-	indices.count = 0;
-	for (auto& image : images_) {
-		image.destroy();
-	}
-	images_.clear();
-	for (auto& material : materials_) {
-		material.dispose();
-	}
-	materials_.clear();
-
 	for (auto node : nodes_) {
 		delete node;
 	}
@@ -61,6 +48,12 @@ void AnimatedModel::reset()
 	nodeByIndex_.clear();
 	animations_.clear();
 	animationIndex_ = 0;
+	geometryIndex_ = -1;
+	materialOffset_ = 0;
+	materialCount_ = 0;
+	textureOffset_ = 0;
+	textureCount_ = 0;
+	defaultMaterialIndex_ = 0;
 
 	for (auto& skin : skins_) {
 		for (auto& descriptorSet : skin.descriptorSets) {
@@ -73,24 +66,6 @@ void AnimatedModel::reset()
 		vkSafeFreeDescriptorSets(vulkanDevice_->logicalDevice, descriptorPool_, 1, descriptorSet);
 	}
 	dummySkin_.destroy();
-}
-
-
-void AnimatedModel::loadTextures(tinygltf::Model& input)
-{
-	TextureFactory textureFactory;
-	textureFactory.createFromGltf(vulkanDevice_, queue_, input, images_);
-}
-void AnimatedModel::loadMaterials(tinygltf::Model& input, MaterialFactory& mtlFac)
-{
-	for (auto& material : materials_) {
-		material.dispose();
-	}
-	materials_.clear();
-	for (auto& gltfMaterial : input.materials) {
-		materials_.push_back(mtlFac.createMaterial(gltfMaterial));
-	}
-	if (materials_.empty()) materials_.push_back(mtlFac.createDefaultMaterial());
 }
 
 static void generateNormals(std::vector<Vertex>& vertex, uint32_t vertexStart, uint32_t vertexEnd,
@@ -328,9 +303,6 @@ void AnimatedModel::loadNode(const tinygltf::Node& inputNode, int nodeIndex, con
 			primitive.firstIndex = firstIndex;
 			primitive.indexCount = indexCount;
 			primitive.materialIndex = glTFPrimitive.material;
-			if (primitive.materialIndex < 0 || primitive.materialIndex >= int32_t(materials_.size())) {
-				primitive.materialIndex = 0;
-			}
 
 			if (!normalsBuffer) generateNormals(vertexBuffer, vertexStart, vertexBuffer.size(), indexBuffer, firstIndex, indexBuffer.size());
 			if (!tangentsBuffer) generateTangents(vertexBuffer, vertexStart, vertexBuffer.size(), indexBuffer, firstIndex, indexBuffer.size());
@@ -451,39 +423,6 @@ void AnimatedModel::loadSkins(tinygltf::Model& input)
 	}
 }
 
-#if 0
-void AnimatedModel::drawNode(VkCommandBuffer commandBuffer, VkPipelineLayout pipelineLayout, AnimatedModelNode* node)
-{
-	if (node->mesh.primitives.size() > 0) {
-		glm::mat4 nodeMatrix = node->getWorldMatrix();
-		vkCmdPushConstants(commandBuffer, pipelineLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(glm::mat4), &nodeMatrix);
-
-		for (Primitive& primitive : node->mesh.primitives) {
-			if (primitive.indexCount > 0) {
-				const Material& mtl = materials[primitive.materialIndex];
-				vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, MATERIAL_SET, 1, &mtl.descriptorSet, 0, nullptr);
-
-				vkCmdDrawIndexed(commandBuffer, primitive.indexCount, 1, primitive.firstIndex, 0, 0);
-			}
-		}
-	}
-	for (auto& child : node->children) {
-		drawNode(commandBuffer, pipelineLayout, child);
-	}
-}
-void AnimatedModel::draw(VkCommandBuffer commandBuffer, VkPipelineLayout pipelineLayout)
-{
-	// All vertices and indices are stored in single buffers, so we only need to bind once
-	VkDeviceSize offsets[1] = { 0 };
-	vkCmdBindVertexBuffers(commandBuffer, 0, 1, &vertices.buffer, offsets);
-	vkCmdBindIndexBuffer(commandBuffer, indices.buffer, 0, VK_INDEX_TYPE_UINT32);
-	// Render all nodes at top-level
-	for (auto& node : nodes) {
-		drawNode(commandBuffer, pipelineLayout, node);
-	}
-}
-#endif
-
 struct CompareDrawableDepth
 {
 	bool operator()(const Drawable& l, const Drawable& r) const {
@@ -506,23 +445,32 @@ void Drawable::draw(VkCommandBuffer commandBuffer, VkPipelineLayout pipelineLayo
 	vkCmdDrawIndexed(commandBuffer, indexCount_, 1, firstIndex_, 0, 0);
 }
 
-void AnimatedModel::getDrawableQueueGroupByNode(DrawableQueueGroup& drwQueGrp, Camera1& camera, AnimatedModelNode* node, const glm::mat4& rootTransform)
+void AnimatedModel::getDrawableQueueGroupByNode(
+	DrawableQueueGroup& drwQueGrp,
+	Camera1& camera,
+	const MaterialArray& materials,
+	AnimatedModelNode* node,
+	const glm::mat4& rootTransform)
 {
-	if (materials_.empty()) return;
+	if (materials.size() == 0) return;
 
 	if (node->mesh.primitives.size() > 0) {
 		glm::mat4 modelMatrix = rootTransform * node->getWorldMatrix();
 
 		for (Primitive& primitive : node->mesh.primitives) {
 			if (primitive.indexCount > 0) {
-				const int safeMaterialIndex = (primitive.materialIndex >= 0 && primitive.materialIndex < int(materials_.size())) ? primitive.materialIndex : 0;
-				const Material& mtl = materials_[safeMaterialIndex];
+				const uint32_t safeMaterialIndex =
+					(primitive.materialIndex >= 0 && primitive.materialIndex < static_cast<int32_t>(materials.size()))
+					? static_cast<uint32_t>(primitive.materialIndex)
+					: defaultMaterialIndex_;
+				const Material* mtl = materials.tryGet(safeMaterialIndex);
+				if (!mtl) continue;
 				
 				Drawable drawable;
 				drawable.firstIndex_ = primitive.firstIndex;
 				drawable.indexCount_ = primitive.indexCount;
 				
-				drawable.descriptorSets_[0] = mtl.descriptorSet;
+				drawable.descriptorSets_[0] = mtl->descriptorSet;
 				drawable.descriptorSets_[1] = (node->skinIndex < skins_.size())
 					? skins_[node->skinIndex].descriptorSets[frameIndex_]
 					: dummySkin_.descriptorSets[frameIndex_];
@@ -532,12 +480,12 @@ void AnimatedModel::getDrawableQueueGroupByNode(DrawableQueueGroup& drwQueGrp, C
 				glm::vec4 pos = mvp * glm::vec4(primitive.bbox.center(), 1.0f);
 				drawable.depth_ = pos[2];
 
-				if (mtl.properties.params.isFeatureEnabled(MTL_TEX_TRANSMISSION_BINDING)) {
+				if (mtl->properties.params.isFeatureEnabled(MTL_TEX_TRANSMISSION_BINDING)) {
 					drawable.type_ = kDrawble_Transmission;
 					drwQueGrp.transmissionQueue_.push_back(drawable);
 				}
 				else {
-					if (mtl.properties.params.u_AlphaMode == ALPHAMODE_OPAQUE) {
+					if (mtl->properties.params.u_AlphaMode == ALPHAMODE_OPAQUE) {
 						drawable.type_ = kDrawble_Opaque;
 						drwQueGrp.opaqueQueue_.push_back(drawable);
 					}
@@ -550,13 +498,17 @@ void AnimatedModel::getDrawableQueueGroupByNode(DrawableQueueGroup& drwQueGrp, C
 		}
 	}
 	for (auto& child : node->children) {
-		getDrawableQueueGroupByNode(drwQueGrp, camera, child, rootTransform);
+		getDrawableQueueGroupByNode(drwQueGrp, camera, materials, child, rootTransform);
 	}
 }
-void AnimatedModel::getDrawableQueueGroup(DrawableQueueGroup& drwQueGrp, Camera1& camera, const glm::mat4& rootTransform)
+void AnimatedModel::getDrawableQueueGroup(
+	DrawableQueueGroup& drwQueGrp,
+	Camera1& camera,
+	const MaterialArray& materials,
+	const glm::mat4& rootTransform)
 {
 	for (auto& node : nodes_) {
-		getDrawableQueueGroupByNode(drwQueGrp, camera, node, rootTransform);
+		getDrawableQueueGroupByNode(drwQueGrp, camera, materials, node, rootTransform);
 	}
 }
 
@@ -767,40 +719,8 @@ std::vector<std::string> AnimatedModel::getAnimationNames() const
 	return vec;
 }
 
-bool AnimatedModel::load(tinygltf::Model& glTFInput, MaterialFactory& mtlFac, bool flipY)
+void AnimatedModel::uploadSkinDescriptorSet2Gpu(std::vector<VkWriteDescriptorSet>& writeParams)
 {
-	reset();
-
-	loadMaterials(glTFInput, mtlFac);
-	loadTextures(glTFInput);
-	std::vector<uint32_t> indexBuffer;
-	std::vector<Vertex> vertexBuffer;
-	if (glTFInput.scenes.empty()) return false;
-	const tinygltf::Scene& scene = glTFInput.scenes[0];
-	for (size_t i = 0; i < scene.nodes.size(); i++) {
-		const tinygltf::Node& node = glTFInput.nodes[scene.nodes[i]];
-		this->loadNode(node, scene.nodes[i], glTFInput, nullptr, indexBuffer, vertexBuffer,flipY);
-	}
-	this->loadAnimations(glTFInput);
-	this->loadSkins(glTFInput);
-
-	MeshFactory meshFactory;
-	return meshFactory.createFromCpuBuffers(
-		vulkanDevice_,
-		queue_,
-		vertexBuffer.data(),
-		vertexBuffer.size(),
-		sizeof(Vertex),
-		indexBuffer,
-		vertices,
-		indices);
-}
-
-void AnimatedModel::uploadDescriptorSet2Gpu(std::vector<VkWriteDescriptorSet>& writeParams)
-{
-	for (auto& mtl : materials_) {
-		mtl.uploadDescriptorSet2Gpu(images_, writeParams);
-	}
 	for (auto& skin : skins_) {
 		for (uint32_t frameIndex = 0; frameIndex < Skin::kMaxFramesInFlight; ++frameIndex) {
 			writeParams.push_back(vks::initializers::writeDescriptorSet(

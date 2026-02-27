@@ -261,12 +261,19 @@ void Material::uploadParams2Gpu()
 	uniformBuffer.unmap();
 }
 
-void Material::uploadDescriptorSet2Gpu(const std::vector<vks::Texture2D>& imageByTexIdx, std::vector<VkWriteDescriptorSet>& writeDescriptorSet)
+void Material::uploadDescriptorSet2Gpu(
+	const std::vector<vks::Texture2D>& imageByTexIdx,
+	std::vector<VkWriteDescriptorSet>& writeDescriptorSet,
+	int textureIndexOffset) const
 {
-	writeDescriptorSet.push_back(vks::initializers::writeDescriptorSet(descriptorSet, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, MATERIAL_BINDING, &uniformBuffer.descriptor));
+	writeDescriptorSet.push_back(vks::initializers::writeDescriptorSet(
+		descriptorSet,
+		VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+		MATERIAL_BINDING,
+		const_cast<VkDescriptorBufferInfo*>(&uniformBuffer.descriptor)));
 
 	for (int i = 0; i < int(properties.textureIndexs.size()); ++i) {
-		const int textureIndex = properties.textureIndexs[i];
+		const int textureIndex = properties.textureIndexs[i] + textureIndexOffset;
 		if (textureIndex < 0 || textureIndex >= int(imageByTexIdx.size())) continue;
 
 		auto& image = imageByTexIdx[textureIndex];

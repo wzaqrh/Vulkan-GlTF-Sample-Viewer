@@ -40,7 +40,10 @@ public:
 	void dispose();
 
 	void uploadParams2Gpu();
-	void uploadDescriptorSet2Gpu(const std::vector<vks::Texture2D>& imageByTexId, std::vector<VkWriteDescriptorSet>& writeParams);
+	void uploadDescriptorSet2Gpu(
+		const std::vector<vks::Texture2D>& imageByTexId,
+		std::vector<VkWriteDescriptorSet>& writeParams,
+		int textureIndexOffset = 0) const;
 
 	bool hasTexture(int binding) const;
 private:

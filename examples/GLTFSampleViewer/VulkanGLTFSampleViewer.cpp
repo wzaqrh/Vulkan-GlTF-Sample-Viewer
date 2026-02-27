@@ -556,7 +556,6 @@ bool VulkanGLTFSampleViewer::rebuildSceneModels(tinygltf::Model& gltfCamera)
 	floorInst.rootTransform = glm::mat4(1.0f);
 	floorInst.debugName = "plane";
 	if (!sceneResourceFactory_ || !sceneResourceFactory_->loadModel(*floorInst.model, floorGltf)) return false;
-	if (sceneResourceManager_) sceneResourceManager_->addModel(*floorInst.model);
 	sceneModels_.push_back(floorInst);
 
 	SceneModelInstance mainInst;
@@ -564,7 +563,6 @@ bool VulkanGLTFSampleViewer::rebuildSceneModels(tinygltf::Model& gltfCamera)
 	mainInst.rootTransform = glm::mat4(1.0f);
 	mainInst.debugName = BuildModelDebugName(modelFilleName_);
 	if (!sceneResourceFactory_ || !sceneResourceFactory_->loadModel(*mainInst.model, mainGltf)) return false;
-	if (sceneResourceManager_) sceneResourceManager_->addModel(*mainInst.model);
 	sceneModels_.push_back(mainInst);
 
 	for (const auto& extraModel : extraModelFiles_) {
@@ -578,7 +576,6 @@ bool VulkanGLTFSampleViewer::rebuildSceneModels(tinygltf::Model& gltfCamera)
 		extraInst.rootTransform = glm::mat4(1.0f);
 		extraInst.debugName = BuildModelDebugName(extraModel);
 		if (!sceneResourceFactory_ || !sceneResourceFactory_->loadModel(*extraInst.model, extraGltf)) return false;
-		if (sceneResourceManager_) sceneResourceManager_->addModel(*extraInst.model);
 		sceneModels_.push_back(extraInst);
 	}
 
@@ -643,8 +640,20 @@ void VulkanGLTFSampleViewer::refreshSceneAfterModelReload(tinygltf::Model& gltfC
 	userCamera_->uploadDescriptorSet2Gpu(writeDescriptorSet);
 	lightMgr_->uploadDescriptorSet2Gpu(writeDescriptorSet);
 	enviroment_->uploadDescriptorSet2Gpu(writeDescriptorSet);
+	if (skyBox_) {
+		sceneResourceManager_->materialArray().uploadDescriptorSet2GpuForModel(
+			*skyBox_,
+			sceneResourceManager_->textureArray(),
+			writeDescriptorSet);
+		skyBox_->uploadSkinDescriptorSet2Gpu(writeDescriptorSet);
+	}
 	for (auto& sceneModel : sceneModels_) {
-		sceneModel.model->uploadDescriptorSet2Gpu(writeDescriptorSet);
+		if (!sceneModel.model) continue;
+		sceneResourceManager_->materialArray().uploadDescriptorSet2GpuForModel(
+			*sceneModel.model,
+			sceneResourceManager_->textureArray(),
+			writeDescriptorSet);
+		sceneModel.model->uploadSkinDescriptorSet2Gpu(writeDescriptorSet);
 	}
 	vkUpdateDescriptorSets(device, static_cast<uint32_t>(writeDescriptorSet.size()), writeDescriptorSet.data(), 0, nullptr);
 	applyDebugLabelsToSceneResources();
@@ -676,7 +685,8 @@ bool VulkanGLTFSampleViewer::initScene()
 	mtlFac_ = std::make_shared<MaterialFactory>(vulkanDevice, descriptorPool);
 	if (!sceneResourceFactory_) sceneResourceFactory_ = std::make_unique<SceneResourceFactory>();
 	if (!sceneResourceManager_) sceneResourceManager_ = std::make_unique<SceneResourceManager>();
-	sceneResourceFactory_->setContext(vulkanDevice, queue, mtlFac_.get());
+	sceneResourceFactory_->setContext(vulkanDevice, queue, mtlFac_.get(), sceneResourceManager_.get());
+	sceneResourceManager_->setDevice(device);
 	sceneResourceManager_->clear();
 
 	skyBox_ = std::make_shared<AnimatedModel>(vulkanDevice, descriptorPool, queue);
@@ -867,30 +877,36 @@ void VulkanGLTFSampleViewer::applyDebugLabelsToSceneResources()
 	if (lightMgr_) lightMgr_->setFrameIndex(rgFrameIndex_);
 	if (enviroment_) enviroment_->setFrameIndex(rgFrameIndex_);
 
-	if (skyBox_) {
-		debugLabel_->setBuffer(skyBox_->vertices.buffer, "Sky.VertexBuffer");
-		debugLabel_->setBuffer(skyBox_->indices.buffer, "Sky.IndexBuffer");
-		for (size_t i = 0; i < skyBox_->images_.size(); ++i) {
-			debugLabel_->setTexture(skyBox_->images_[i], "Sky.Texture." + std::to_string(i));
+	auto labelModelResources = [&](const AnimatedModelPtr& model, const std::string& baseName) {
+		if (!model) return;
+		const ModelResourceBinding* binding = sceneResourceManager_->findBinding(*model);
+		if (!binding) return;
+
+		const Geometry* geometry = sceneResourceManager_->meshArray().tryGet(binding->geometryIndex);
+		if (geometry) {
+			debugLabel_->setBuffer(geometry->vertexBuffer.buffer, baseName + ".VertexBuffer");
+			debugLabel_->setBuffer(geometry->indexBuffer.buffer, baseName + ".IndexBuffer");
 		}
-		for (size_t i = 0; i < skyBox_->materials_.size(); ++i) {
-			debugLabel_->setBuffer(skyBox_->materials_[i].uniformBuffer.buffer, "Sky.Material." + std::to_string(i) + ".UBO");
+		for (uint32_t texIdx = 0; texIdx < binding->textureCount; ++texIdx) {
+			const vks::Texture2D* texture = sceneResourceManager_->textureArray().tryGet(binding->textureOffset + texIdx);
+			if (!texture) continue;
+			debugLabel_->setTexture(*texture, baseName + ".Texture." + std::to_string(texIdx));
 		}
-	}
+		for (uint32_t mtlIdx = 0; mtlIdx < binding->materialCount; ++mtlIdx) {
+			const Material* material = sceneResourceManager_->materialArray().tryGet(binding->materialOffset + mtlIdx);
+			if (!material) continue;
+			debugLabel_->setBuffer(material->uniformBuffer.buffer, baseName + ".Material." + std::to_string(mtlIdx) + ".UBO");
+		}
+	};
+
+	labelModelResources(skyBox_, "Sky");
 
 	for (size_t i = 0; i < sceneModels_.size(); ++i) {
 		const auto& inst = sceneModels_[i];
 		if (!inst.model) continue;
 
 		const std::string baseName = "SceneModel." + std::to_string(i) + "." + inst.debugName;
-		debugLabel_->setBuffer(inst.model->vertices.buffer, baseName + ".VertexBuffer");
-		debugLabel_->setBuffer(inst.model->indices.buffer, baseName + ".IndexBuffer");
-		for (size_t texIdx = 0; texIdx < inst.model->images_.size(); ++texIdx) {
-			debugLabel_->setTexture(inst.model->images_[texIdx], baseName + ".Texture." + std::to_string(texIdx));
-		}
-		for (size_t mtlIdx = 0; mtlIdx < inst.model->materials_.size(); ++mtlIdx) {
-			debugLabel_->setBuffer(inst.model->materials_[mtlIdx].uniformBuffer.buffer, baseName + ".Material." + std::to_string(mtlIdx) + ".UBO");
-		}
+		labelModelResources(inst.model, baseName);
 	}
 }
 

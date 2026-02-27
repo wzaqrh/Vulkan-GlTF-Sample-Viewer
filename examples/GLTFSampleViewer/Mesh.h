@@ -2,14 +2,18 @@
 #include "BoundingBox.h"
 #include "gltfShaderStruct.h"
 #include "uuid.h"
-#include <array>
+
+struct AnimatedModelNode;
 
 struct Primitive
 {
+	gltfviewer::Uuid id;
 	uint32_t firstIndex = 0;
 	uint32_t indexCount = 0;
 	int32_t materialIndex = 0;
 	BoundingBox bbox;
+
+	Primitive();
 };
 
 struct Mesh
@@ -52,4 +56,19 @@ struct Vertex
 	float tangent_w;
 	uchar4 blendIndex;
 	glm::vec4 blendWeight;
+};
+
+class Geometry
+{
+public:
+	gltfviewer::Uuid id;
+	std::vector<Mesh> meshes;
+	std::vector<Primitive> primitives;
+	VertexBuffer vertexBuffer;
+	IndexBuffer indexBuffer;
+
+	Geometry();
+	void destroy(VkDevice device);
+	void clear();
+	void rebuild(const std::vector<AnimatedModelNode*>& roots);
 };

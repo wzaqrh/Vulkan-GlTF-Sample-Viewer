@@ -29,12 +29,13 @@ void VulkanGLTFSampleViewer::buildSceneDrawBatches(std::vector<SceneDrawBatch>& 
 {
 	sceneBatches.clear();
 	sceneBatches.reserve(sceneModels_.size());
+	const MaterialArray& materials = sceneResourceManager_->materialArray();
 	for (const auto& inst : sceneModels_) {
 		if (!inst.model) continue;
 
 		SceneDrawBatch batch;
 		batch.model = inst.model.get();
-		inst.model->getDrawableQueueGroup(batch.drawables, *userCamera_, inst.rootTransform);
+		inst.model->getDrawableQueueGroup(batch.drawables, *userCamera_, materials, inst.rootTransform);
 		sceneBatches.push_back(batch);
 	}
 }
@@ -65,7 +66,7 @@ void VulkanGLTFSampleViewer::recordScenePasses(VkCommandBuffer cmd, int currentB
 		batch.drawables.sortTransmissionQueueByDepth();
 	}
 	DrawableQueueGroup skyDQG;
-	skyBox_->getDrawableQueueGroup(skyDQG, *userCamera_);
+	skyBox_->getDrawableQueueGroup(skyDQG, *userCamera_, sceneResourceManager_->materialArray());
 	recordShadowCasterPass(cmd, sceneBatches);
 
 	const VkViewport viewport = vks::initializers::viewport((float)width, (float)height, 0.0f, 1.0f);
@@ -81,10 +82,14 @@ void VulkanGLTFSampleViewer::recordScenePasses(VkCommandBuffer cmd, int currentB
 		lightMgr_->getDescriptorSet()
 	};
 		
-	auto func_bindVboIbo = [&](AnimatedModel& mdl) {
+	auto func_bindVboIbo = [&](AnimatedModel& mdl) -> bool {
+		if (mdl.geometryIndex_ < 0) return false;
+		const Geometry* geometry = sceneResourceManager_->meshArray().tryGet(static_cast<uint32_t>(mdl.geometryIndex_));
+		if (!geometry) return false;
 		VkDeviceSize offsets[1] = { 0 };
-		vkCmdBindVertexBuffers(cmd, 0, 1, &mdl.vertices.buffer, offsets);
-		vkCmdBindIndexBuffer(cmd, mdl.indices.buffer, 0, VK_INDEX_TYPE_UINT32);
+		vkCmdBindVertexBuffers(cmd, 0, 1, &geometry->vertexBuffer.buffer, offsets);
+		vkCmdBindIndexBuffer(cmd, geometry->indexBuffer.buffer, 0, VK_INDEX_TYPE_UINT32);
+		return true;
 	};
 
 	const auto* mdl_pipe = pipelineMgr_->findModelPipeline(constantValue_, modelShaderMacros_);
@@ -127,7 +132,7 @@ void VulkanGLTFSampleViewer::recordScenePasses(VkCommandBuffer cmd, int currentB
 		func_bindPipeline(mpipe);
 		for (auto& batch : sceneBatches) {
 			if (!batch.model) continue;
-			func_bindVboIbo(*batch.model);
+			if (!func_bindVboIbo(*batch.model)) continue;
 			if (drawOpaque) {
 				for (auto& drawable : batch.drawables.opaqueQueue_)
 					func_draw(drawable, mpipe);
@@ -148,7 +153,7 @@ void VulkanGLTFSampleViewer::recordScenePasses(VkCommandBuffer cmd, int currentB
 		{
 			if (showEnviromentMap_) {
 				func_bindPipeline(*sky_linear_pipe);
-				func_bindVboIbo(*skyBox_);
+				if (!func_bindVboIbo(*skyBox_)) return;
 				for (auto& drawable : skyDQG.opaqueQueue_)
 					func_draw(drawable, *sky_linear_pipe);
 			}
@@ -177,7 +182,7 @@ void VulkanGLTFSampleViewer::recordScenePasses(VkCommandBuffer cmd, int currentB
 			{
 				if (showEnviromentMap_) {
 					func_bindPipeline(*sky_linear_pipe);
-					func_bindVboIbo(*skyBox_);
+					if (!func_bindVboIbo(*skyBox_)) return;
 					for (auto& drawable : skyDQG.opaqueQueue_)
 						func_draw(drawable, *sky_linear_pipe);
 				}
@@ -193,7 +198,7 @@ void VulkanGLTFSampleViewer::recordScenePasses(VkCommandBuffer cmd, int currentB
 			{
 				if (showEnviromentMap_) {
 					func_bindPipeline(*sky_pipe);
-					func_bindVboIbo(*skyBox_);
+					if (!func_bindVboIbo(*skyBox_)) return;
 					for (auto& drawable : skyDQG.opaqueQueue_)
 						func_draw(drawable, *sky_pipe);
 				}
@@ -218,7 +223,7 @@ void VulkanGLTFSampleViewer::recordScenePasses(VkCommandBuffer cmd, int currentB
 			{
 				if (showEnviromentMap_) {
 					func_bindPipeline(*sky_linear_pipe);
-					func_bindVboIbo(*skyBox_);
+					if (!func_bindVboIbo(*skyBox_)) return;
 					for (auto& drawable : skyDQG.opaqueQueue_)
 						func_draw(drawable, *sky_linear_pipe);
 				}
@@ -234,7 +239,7 @@ void VulkanGLTFSampleViewer::recordScenePasses(VkCommandBuffer cmd, int currentB
 			{
 				if (showEnviromentMap_) {
 					func_bindPipeline(*sky_pipe);
-					func_bindVboIbo(*skyBox_);
+					if (!func_bindVboIbo(*skyBox_)) return;
 					for (auto& drawable : skyDQG.opaqueQueue_)
 						func_draw(drawable, *sky_pipe);
 				}
@@ -360,7 +365,7 @@ void VulkanGLTFSampleViewer::recordRenderGraphOpaquePass(VkCommandBuffer cmd)
 		batch.drawables.sortTransmissionQueueByDepth();
 	}
 	DrawableQueueGroup skyDQG;
-	skyBox_->getDrawableQueueGroup(skyDQG, *userCamera_);
+	skyBox_->getDrawableQueueGroup(skyDQG, *userCamera_, sceneResourceManager_->materialArray());
 
 	VkViewport viewport = vks::initializers::viewport((float)width, (float)height, 0.0f, 1.0f);
 	vkCmdSetViewport(cmd, 0, 1, &viewport);
@@ -372,10 +377,14 @@ void VulkanGLTFSampleViewer::recordRenderGraphOpaquePass(VkCommandBuffer cmd)
 		userCamera_->getDescriptorSet(),
 		lightMgr_->getDescriptorSet()
 	};
-	auto func_bindVboIbo = [&](AnimatedModel& mdl) {
+	auto func_bindVboIbo = [&](AnimatedModel& mdl) -> bool {
+		if (mdl.geometryIndex_ < 0) return false;
+		const Geometry* geometry = sceneResourceManager_->meshArray().tryGet(static_cast<uint32_t>(mdl.geometryIndex_));
+		if (!geometry) return false;
 		VkDeviceSize offsets[1] = { 0 };
-		vkCmdBindVertexBuffers(cmd, 0, 1, &mdl.vertices.buffer, offsets);
-		vkCmdBindIndexBuffer(cmd, mdl.indices.buffer, 0, VK_INDEX_TYPE_UINT32);
+		vkCmdBindVertexBuffers(cmd, 0, 1, &geometry->vertexBuffer.buffer, offsets);
+		vkCmdBindIndexBuffer(cmd, geometry->indexBuffer.buffer, 0, VK_INDEX_TYPE_UINT32);
+		return true;
 	};
 	const auto linearConstant = constantValue_.withToneMap(TONEMAP_LINEAR);
 	const auto* mdl_linear_pipe = pipelineMgr_->findModelPipeline(linearConstant, modelShaderMacros_);
@@ -393,7 +402,7 @@ void VulkanGLTFSampleViewer::recordRenderGraphOpaquePass(VkCommandBuffer cmd)
 		func_bindPipeline(mpipe);
 		for (auto& batch : sceneBatches) {
 			if (!batch.model) continue;
-			func_bindVboIbo(*batch.model);
+			if (!func_bindVboIbo(*batch.model)) continue;
 			for (auto& drawable : batch.drawables.opaqueQueue_) func_draw(drawable, mpipe);
 			for (auto& drawable : batch.drawables.transparentQueue_) func_draw(drawable, mpipe);
 		}
@@ -412,7 +421,7 @@ void VulkanGLTFSampleViewer::recordRenderGraphOpaquePass(VkCommandBuffer cmd)
 	{
 		if (showEnviromentMap_) {
 			func_bindPipeline(*sky_linear_pipe);
-			func_bindVboIbo(*skyBox_);
+			if (!func_bindVboIbo(*skyBox_)) return;
 			for (auto& drawable : skyDQG.opaqueQueue_) func_draw(drawable, *sky_linear_pipe);
 		}
 		func_drawModelQueues(*mdl_linear_pipe);
@@ -433,7 +442,7 @@ void VulkanGLTFSampleViewer::recordRenderGraphMainScenePass(VkCommandBuffer cmd,
 		batch.drawables.sortTransmissionQueueByDepth();
 	}
 	DrawableQueueGroup skyDQG;
-	skyBox_->getDrawableQueueGroup(skyDQG, *userCamera_);
+	skyBox_->getDrawableQueueGroup(skyDQG, *userCamera_, sceneResourceManager_->materialArray());
 
 	const VkViewport viewport = vks::initializers::viewport((float)width, (float)height, 0.0f, 1.0f);
 	vkCmdSetViewport(cmd, 0, 1, &viewport);
@@ -445,10 +454,14 @@ void VulkanGLTFSampleViewer::recordRenderGraphMainScenePass(VkCommandBuffer cmd,
 		userCamera_->getDescriptorSet(),
 		lightMgr_->getDescriptorSet()
 	};
-	auto func_bindVboIbo = [&](AnimatedModel& mdl) {
+	auto func_bindVboIbo = [&](AnimatedModel& mdl) -> bool {
+		if (mdl.geometryIndex_ < 0) return false;
+		const Geometry* geometry = sceneResourceManager_->meshArray().tryGet(static_cast<uint32_t>(mdl.geometryIndex_));
+		if (!geometry) return false;
 		VkDeviceSize offsets[1] = { 0 };
-		vkCmdBindVertexBuffers(cmd, 0, 1, &mdl.vertices.buffer, offsets);
-		vkCmdBindIndexBuffer(cmd, mdl.indices.buffer, 0, VK_INDEX_TYPE_UINT32);
+		vkCmdBindVertexBuffers(cmd, 0, 1, &geometry->vertexBuffer.buffer, offsets);
+		vkCmdBindIndexBuffer(cmd, geometry->indexBuffer.buffer, 0, VK_INDEX_TYPE_UINT32);
+		return true;
 	};
 	const auto* mdl_pipe = pipelineMgr_->findModelPipeline(constantValue_, modelShaderMacros_);
 	const auto linearConstant = constantValue_.withToneMap(TONEMAP_LINEAR);
@@ -482,14 +495,14 @@ void VulkanGLTFSampleViewer::recordRenderGraphMainScenePass(VkCommandBuffer cmd,
 		{
 			if (showEnviromentMap_) {
 				func_bindPipeline(*activeSkyPipe);
-				func_bindVboIbo(*skyBox_);
+				if (!func_bindVboIbo(*skyBox_)) return;
 				for (auto& drawable : skyDQG.opaqueQueue_) func_draw(drawable, *activeSkyPipe);
 			}
 
 			func_bindPipeline(*activeMdlPipe);
 			for (auto& batch : sceneBatches) {
 				if (!batch.model) continue;
-				func_bindVboIbo(*batch.model);
+				if (!func_bindVboIbo(*batch.model)) continue;
 				for (auto& drawable : batch.drawables.opaqueQueue_) func_draw(drawable, *activeMdlPipe);
 				for (auto& drawable : batch.drawables.transmissionQueue_) func_draw(drawable, *activeMdlPipe);
 				for (auto& drawable : batch.drawables.transparentQueue_) func_draw(drawable, *activeMdlPipe);

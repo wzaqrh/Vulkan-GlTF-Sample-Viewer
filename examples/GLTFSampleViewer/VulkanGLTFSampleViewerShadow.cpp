@@ -1154,9 +1154,12 @@ void VulkanGLTFSampleViewer::recordShadowCasterPass(VkCommandBuffer cmd, std::ve
 
 			for (auto& batch : sceneBatches) {
 				if (!batch.model) continue;
+				if (batch.model->geometryIndex_ < 0) continue;
+				const Geometry* geometry = sceneResourceManager_->meshArray().tryGet(static_cast<uint32_t>(batch.model->geometryIndex_));
+				if (!geometry) continue;
 				VkDeviceSize offsets[1] = { 0 };
-				vkCmdBindVertexBuffers(cmd, 0, 1, &batch.model->vertices.buffer, offsets);
-				vkCmdBindIndexBuffer(cmd, batch.model->indices.buffer, 0, VK_INDEX_TYPE_UINT32);
+				vkCmdBindVertexBuffers(cmd, 0, 1, &geometry->vertexBuffer.buffer, offsets);
+				vkCmdBindIndexBuffer(cmd, geometry->indexBuffer.buffer, 0, VK_INDEX_TYPE_UINT32);
 				for (auto& drawable : batch.drawables.opaqueQueue_) drawable.draw(cmd, shadowPass_.pipelineLayout);
 				for (auto& drawable : batch.drawables.transmissionQueue_) drawable.draw(cmd, shadowPass_.pipelineLayout);
 				for (auto& drawable : batch.drawables.transparentQueue_) drawable.draw(cmd, shadowPass_.pipelineLayout);
