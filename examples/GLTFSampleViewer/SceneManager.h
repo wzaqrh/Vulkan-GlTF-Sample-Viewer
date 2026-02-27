@@ -11,21 +11,11 @@
 
 class AnimatedModel;
 
-struct ModelResourceBinding
-{
-	AnimatedModel* model = nullptr;
-	uint32_t textureOffset = 0;
-	uint32_t textureCount = 0;
-	uint32_t materialOffset = 0;
-	uint32_t materialCount = 0;
-	uint32_t geometryIndex = 0;
-	uint32_t defaultMaterialIndex = 0;
-};
-
 class TextureArray
 {
 public:
 	uint32_t append(std::vector<vks::Texture2D>&& textures);
+	bool eraseById(const gltfviewer::Uuid& id);
 	void erase(uint32_t offset, uint32_t count);
 	void clear();
 
@@ -43,6 +33,7 @@ class MaterialArray
 {
 public:
 	uint32_t append(std::vector<Material>&& materials);
+	bool eraseById(const gltfviewer::Uuid& id);
 	void erase(uint32_t offset, uint32_t count);
 	void clear();
 
@@ -64,6 +55,7 @@ public:
 	void setDevice(VkDevice device);
 
 	uint32_t append(Geometry&& geometry);
+	bool eraseById(const gltfviewer::Uuid& id);
 	void erase(uint32_t index);
 	void clear();
 
@@ -90,7 +82,6 @@ public:
 	void collectAllRetiredModels();
 	void clearModels();
 
-	const std::vector<HAnimatedModel>& modelHandles() const;
 	const std::string* tryGetModelDebugName(const HAnimatedModel& modelHandle) const;
 
 	bool registerModelResources(
@@ -120,24 +111,15 @@ public:
 	Geometry* findGeometry(const gltfviewer::Uuid& id);
 	const Geometry* findGeometry(const gltfviewer::Uuid& id) const;
 
-	const ModelResourceBinding* findBinding(const AnimatedModel& model) const;
-	const std::vector<ModelResourceBinding>& bindings() const;
-
 private:
-	struct ModelRecord
-	{
-		gltfviewer::Uuid id;
-		std::shared_ptr<AnimatedModel> model;
-		std::string debugName;
-	};
-
-	ModelRecord* findModelRecord(const gltfviewer::Uuid& id);
-	const ModelRecord* findModelRecord(const gltfviewer::Uuid& id) const;
-	ModelRecord* findModelRecord(AnimatedModel* model);
-	const ModelRecord* findModelRecord(const AnimatedModel* model) const;
-	void eraseModelRecord(const gltfviewer::Uuid& id);
-
-	void applyBindingToModel(const ModelResourceBinding& binding) const;
+	void assignModelResources(
+		AnimatedModel& model,
+		uint32_t textureOffset,
+		uint32_t textureCount,
+		uint32_t materialOffset,
+		uint32_t materialCount,
+		uint32_t geometryIndex,
+		uint32_t localDefaultMaterialIndex);
 	void clearModelBinding(AnimatedModel& model) const;
 
 	VkDevice device_ = VK_NULL_HANDLE;
@@ -145,10 +127,8 @@ private:
 	VkDescriptorPool descriptorPool_ = VK_NULL_HANDLE;
 	VkQueue queue_ = VK_NULL_HANDLE;
 
-	std::vector<ModelRecord> modelRecords_{};
-	std::vector<HAnimatedModel> modelHandles_{};
+	std::vector<std::shared_ptr<AnimatedModel>> models_{};
 	std::array<std::vector<std::shared_ptr<AnimatedModel>>, gltfviewer::kMaxFramesInFlight> deferredDestroyedModelsByFrame_{};
-	std::vector<ModelResourceBinding> bindings_{};
 	TextureArray textureArray_{};
 	MaterialArray materialArray_{};
 	MeshArray meshArray_{};
