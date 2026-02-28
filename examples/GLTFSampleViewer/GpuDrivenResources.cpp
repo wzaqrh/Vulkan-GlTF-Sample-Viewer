@@ -346,6 +346,16 @@ bool GpuDrivenResources::createOrResizePerFrameBuffers(vks::VulkanDevice* vulkan
 			drawCountBytes));
 		VK_CHECK_RESULT(frame.drawCountBuffer.map());
 	}
+
+	if (!frame.shadowDrawCountBuffer.buffer || frame.shadowDrawCountBuffer.size < drawCountBytes) {
+		destroyBuffer(frame.shadowDrawCountBuffer);
+		VK_CHECK_RESULT(vulkanDevice->createBuffer(
+			VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,
+			VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+			&frame.shadowDrawCountBuffer,
+			drawCountBytes));
+		VK_CHECK_RESULT(frame.shadowDrawCountBuffer.map());
+	}
 	return true;
 }
 
@@ -356,6 +366,7 @@ void GpuDrivenResources::destroyFrameBuffers(uint32_t frameIndex)
 	destroyBuffer(frame.instanceArrayBuffer);
 	destroyBuffer(frame.indirectCmdBuffer);
 	destroyBuffer(frame.drawCountBuffer);
+	destroyBuffer(frame.shadowDrawCountBuffer);
 	frame.graphicsDescriptorSet = VK_NULL_HANDLE;
 	frame.computeDescriptorSet = VK_NULL_HANDLE;
 	frame.instanceCount = 0;
@@ -486,7 +497,7 @@ void GpuDrivenResources::updateDescriptorSets(SceneManager& sceneManager)
 			frame.computeDescriptorSet,
 			VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
 			GDR_DRAW_COUNT_BINDING,
-			&frame.drawCountBuffer.descriptor));
+			&frame.shadowDrawCountBuffer.descriptor));
 	}
 
 	if (!writes.empty()) vkUpdateDescriptorSets(device_, static_cast<uint32_t>(writes.size()), writes.data(), 0, nullptr);
@@ -494,7 +505,7 @@ void GpuDrivenResources::updateDescriptorSets(SceneManager& sceneManager)
 
 bool GpuDrivenResources::rebuildStaticResources(SceneManager& sceneManager, const std::vector<HAnimatedModel>& models)
 {
-	sceneManager.buildPrimitiveGpuArray(models, primitiveArrayCpu_);
+	sceneManager.buildPrimitiveGpuArrayAll(models, primitiveArrayCpu_);
 	if (!createOrResizeStaticBuffers(vulkanDevice_, sceneManager.materialArray().size(), primitiveArrayCpu_.size())) return false;
 	uploadMaterialArray(sceneManager);
 	uploadPrimitiveArray();
@@ -507,14 +518,16 @@ bool GpuDrivenResources::updatePerFrameResources(uint32_t frameIndex, SceneManag
 	if (frameIndex >= kMaxFramesInFlight) return false;
 
 	std::vector<InstanceGpu> instances;
-	sceneManager.buildInstanceGpuArrayOpaque(models, instances);
+	uint32_t opaqueInstanceCount = 0;
+	sceneManager.buildInstanceGpuArrayAll(models, instances, &opaqueInstanceCount);
 
 	FrameData& frame = frames_[frameIndex];
 	const bool needResize = !frame.instanceArrayBuffer.buffer
 		|| frame.instanceArrayBuffer.size < VkDeviceSize(std::max<size_t>(1, instances.size()) * sizeof(InstanceGpu))
 		|| !frame.indirectCmdBuffer.buffer
 		|| frame.indirectCmdBuffer.size < VkDeviceSize(std::max<size_t>(1, instances.size()) * sizeof(VkDrawIndirectCommand))
-		|| !frame.drawCountBuffer.buffer;
+		|| !frame.drawCountBuffer.buffer
+		|| !frame.shadowDrawCountBuffer.buffer;
 
 	if (!createOrResizePerFrameBuffers(vulkanDevice_, frameIndex, instances.size())) return false;
 	if (needResize) updateDescriptorSets(sceneManager);
@@ -524,8 +537,10 @@ bool GpuDrivenResources::updatePerFrameResources(uint32_t frameIndex, SceneManag
 		frame.instanceArrayBuffer.copyTo(instances.data(), static_cast<VkDeviceSize>(instances.size() * sizeof(InstanceGpu)));
 	}
 
+	frame.drawCountBuffer.copyTo(&opaqueInstanceCount, sizeof(uint32_t));
+
 	uint32_t zeroCount = 0;
-	frame.drawCountBuffer.copyTo(&zeroCount, sizeof(uint32_t));
+	frame.shadowDrawCountBuffer.copyTo(&zeroCount, sizeof(uint32_t));
 	return true;
 }
 
@@ -569,6 +584,12 @@ VkBuffer GpuDrivenResources::getDrawCountBuffer(uint32_t frameIndex) const
 {
 	if (frameIndex >= kMaxFramesInFlight) return VK_NULL_HANDLE;
 	return frames_[frameIndex].drawCountBuffer.buffer;
+}
+
+VkBuffer GpuDrivenResources::getShadowDrawCountBuffer(uint32_t frameIndex) const
+{
+	if (frameIndex >= kMaxFramesInFlight) return VK_NULL_HANDLE;
+	return frames_[frameIndex].shadowDrawCountBuffer.buffer;
 }
 
 VkDeviceSize GpuDrivenResources::getIndirectCmdStride() const
@@ -644,5 +665,6 @@ void GpuDrivenResources::applyDebugLabels(const GLTFDebugLabelHelper* debugLabel
 		debugLabel->setBuffer(frame.instanceArrayBuffer.buffer, "GDR.Buffer.InstanceArray." + std::to_string(frameIndex));
 		debugLabel->setBuffer(frame.indirectCmdBuffer.buffer, "GDR.Buffer.IndirectCmd." + std::to_string(frameIndex));
 		debugLabel->setBuffer(frame.drawCountBuffer.buffer, "GDR.Buffer.DrawCount." + std::to_string(frameIndex));
+		debugLabel->setBuffer(frame.shadowDrawCountBuffer.buffer, "GDR.Buffer.ShadowDrawCount." + std::to_string(frameIndex));
 	}
 }

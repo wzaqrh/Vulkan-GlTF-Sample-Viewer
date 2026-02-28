@@ -23,6 +23,7 @@ public:
 		vks::Buffer instanceArrayBuffer;
 		vks::Buffer indirectCmdBuffer;
 		vks::Buffer drawCountBuffer;
+		vks::Buffer shadowDrawCountBuffer;
 		VkDescriptorSet graphicsDescriptorSet = VK_NULL_HANDLE;
 		VkDescriptorSet computeDescriptorSet = VK_NULL_HANDLE;
 		uint32_t instanceCount = 0;
@@ -54,6 +55,7 @@ public:
 	uint32_t getMaxDrawCount(uint32_t frameIndex) const;
 	VkBuffer getIndirectCmdBuffer(uint32_t frameIndex) const;
 	VkBuffer getDrawCountBuffer(uint32_t frameIndex) const;
+	VkBuffer getShadowDrawCountBuffer(uint32_t frameIndex) const;
 	VkDeviceSize getIndirectCmdStride() const;
 
 	VkDescriptorSet getGraphicsDescriptorSet(uint32_t frameIndex) const;

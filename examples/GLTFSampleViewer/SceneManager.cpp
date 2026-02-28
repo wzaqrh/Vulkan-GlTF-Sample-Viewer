@@ -42,7 +42,21 @@ glm::vec4 computeSphereFromWorldBBox(const BoundingBox& worldBBox)
 	return glm::vec4(center, radius);
 }
 
-void appendOpaqueGpuEntriesByNode(
+enum class GdrQueueType
+{
+	Opaque,
+	Transmission,
+	Transparent,
+};
+
+GdrQueueType classifyGdrQueue(const Material& material)
+{
+	if (material.properties.params.isFeatureEnabled(MTL_TEX_TRANSMISSION_BINDING)) return GdrQueueType::Transmission;
+	if (material.properties.params.u_AlphaMode == ALPHAMODE_OPAQUE) return GdrQueueType::Opaque;
+	return GdrQueueType::Transparent;
+}
+
+void appendGpuEntriesByNode(
 	const AnimatedModel& model,
 	const MaterialArray& materialArray,
 	const AnimatedModelNode* node,
@@ -50,6 +64,7 @@ void appendOpaqueGpuEntriesByNode(
 	const uint64_t vbAddress,
 	const uint64_t ibAddress,
 	const uint32_t vertexStride,
+	GdrQueueType queueType,
 	std::vector<PrimitiveGpu>* primitivesOut,
 	std::vector<InstanceGpu>* instancesOut)
 {
@@ -62,7 +77,7 @@ void appendOpaqueGpuEntriesByNode(
 
 		const Material* material = resolvePrimitiveMaterial(model, primitive);
 		if (!material) continue;
-		if (material->properties.params.u_AlphaMode != ALPHAMODE_OPAQUE) continue;
+		if (classifyGdrQueue(*material) != queueType) continue;
 		if (material->properties.params.isFeatureEnabled(MTL_TEX_TRANSMISSION_BINDING)) continue;
 
 		PrimitiveGpu primitiveGpu{};
@@ -100,7 +115,7 @@ void appendOpaqueGpuEntriesByNode(
 	}
 
 	for (const auto* child : node->children) {
-		appendOpaqueGpuEntriesByNode(
+		appendGpuEntriesByNode(
 			model,
 			materialArray,
 			child,
@@ -108,6 +123,7 @@ void appendOpaqueGpuEntriesByNode(
 			vbAddress,
 			ibAddress,
 			vertexStride,
+			queueType,
 			primitivesOut,
 			instancesOut);
 	}
@@ -510,7 +526,7 @@ void SceneManager::buildPrimitiveGpuArray(const std::vector<HAnimatedModel>& mod
 		if (vbAddress == 0 || ibAddress == 0) continue;
 
 		for (const auto* node : model->nodes_) {
-			appendOpaqueGpuEntriesByNode(
+			appendGpuEntriesByNode(
 				*model,
 				materialArray_,
 				node,
@@ -518,8 +534,48 @@ void SceneManager::buildPrimitiveGpuArray(const std::vector<HAnimatedModel>& mod
 				vbAddress,
 				ibAddress,
 				sizeof(Vertex),
+				GdrQueueType::Opaque,
 				&outPrimitives,
 				nullptr);
+		}
+	}
+}
+
+void SceneManager::buildPrimitiveGpuArrayAll(const std::vector<HAnimatedModel>& models, std::vector<PrimitiveGpu>& outPrimitives) const
+{
+	outPrimitives.clear();
+	const std::array<GdrQueueType, 3> queueTypes = {
+		GdrQueueType::Opaque,
+		GdrQueueType::Transmission,
+		GdrQueueType::Transparent,
+	};
+	for (GdrQueueType queueType : queueTypes) {
+		for (const auto& modelHandle : models) {
+			const AnimatedModel* model = modelHandle.get();
+			if (!model) continue;
+			if (model->hasSkin()) continue;
+
+			const Geometry* geometry = model->geometry_.get();
+			if (!geometry) continue;
+			if (!geometry->vertexBuffer.buffer || !geometry->indexBuffer.buffer) continue;
+
+			const uint64_t vbAddress = getBufferDeviceAddress(device_, geometry->vertexBuffer.buffer);
+			const uint64_t ibAddress = getBufferDeviceAddress(device_, geometry->indexBuffer.buffer);
+			if (vbAddress == 0 || ibAddress == 0) continue;
+
+			for (const auto* node : model->nodes_) {
+				appendGpuEntriesByNode(
+					*model,
+					materialArray_,
+					node,
+					model->rootTransform_,
+					vbAddress,
+					ibAddress,
+					sizeof(Vertex),
+					queueType,
+					&outPrimitives,
+					nullptr);
+			}
 		}
 	}
 }
@@ -541,7 +597,7 @@ void SceneManager::buildInstanceGpuArrayOpaque(const std::vector<HAnimatedModel>
 		if (vbAddress == 0 || ibAddress == 0) continue;
 
 		for (const auto* node : model->nodes_) {
-			appendOpaqueGpuEntriesByNode(
+			appendGpuEntriesByNode(
 				*model,
 				materialArray_,
 				node,
@@ -549,8 +605,53 @@ void SceneManager::buildInstanceGpuArrayOpaque(const std::vector<HAnimatedModel>
 				vbAddress,
 				ibAddress,
 				sizeof(Vertex),
+				GdrQueueType::Opaque,
 				nullptr,
 				&outInstances);
+		}
+	}
+}
+
+void SceneManager::buildInstanceGpuArrayAll(const std::vector<HAnimatedModel>& models, std::vector<InstanceGpu>& outInstances, uint32_t* outOpaqueCount) const
+{
+	outInstances.clear();
+	if (outOpaqueCount) *outOpaqueCount = 0;
+
+	const std::array<GdrQueueType, 3> queueTypes = {
+		GdrQueueType::Opaque,
+		GdrQueueType::Transmission,
+		GdrQueueType::Transparent,
+	};
+	for (GdrQueueType queueType : queueTypes) {
+		for (const auto& modelHandle : models) {
+			const AnimatedModel* model = modelHandle.get();
+			if (!model) continue;
+			if (model->hasSkin()) continue;
+
+			const Geometry* geometry = model->geometry_.get();
+			if (!geometry) continue;
+			if (!geometry->vertexBuffer.buffer || !geometry->indexBuffer.buffer) continue;
+
+			const uint64_t vbAddress = getBufferDeviceAddress(device_, geometry->vertexBuffer.buffer);
+			const uint64_t ibAddress = getBufferDeviceAddress(device_, geometry->indexBuffer.buffer);
+			if (vbAddress == 0 || ibAddress == 0) continue;
+
+			for (const auto* node : model->nodes_) {
+				appendGpuEntriesByNode(
+					*model,
+					materialArray_,
+					node,
+					model->rootTransform_,
+					vbAddress,
+					ibAddress,
+					sizeof(Vertex),
+					queueType,
+					nullptr,
+					&outInstances);
+			}
+		}
+		if (queueType == GdrQueueType::Opaque && outOpaqueCount) {
+			*outOpaqueCount = static_cast<uint32_t>(outInstances.size());
 		}
 	}
 }

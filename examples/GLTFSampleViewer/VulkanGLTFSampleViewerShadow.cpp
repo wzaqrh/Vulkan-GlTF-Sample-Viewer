@@ -1125,7 +1125,7 @@ void VulkanGLTFSampleViewer::recordShadowCasterPass(VkCommandBuffer cmd, std::ve
 
 	if (useGpuDrivenOpaque) {
 		VkBuffer indirectBuffer = gpuDrivenResources_->getIndirectCmdBuffer(frameIndex);
-		VkBuffer drawCountBuffer = gpuDrivenResources_->getDrawCountBuffer(frameIndex);
+		VkBuffer drawCountBuffer = gpuDrivenResources_->getShadowDrawCountBuffer(frameIndex);
 		if (indirectBuffer && drawCountBuffer) {
 			std::array<VkBufferMemoryBarrier, 2> barriers{};
 			barriers[0] = vks::initializers::bufferMemoryBarrier();
@@ -1186,7 +1186,7 @@ void VulkanGLTFSampleViewer::recordShadowCasterPass(VkCommandBuffer cmd, std::ve
 				VkDescriptorSet gdrDescriptorSet = gpuDrivenResources_->getGraphicsDescriptorSet(frameIndex);
 				VkPipeline gdrShadowPipeline = gpuDrivenResources_->getShadowGraphicsPipeline();
 				VkBuffer indirectBuffer = gpuDrivenResources_->getIndirectCmdBuffer(frameIndex);
-				VkBuffer drawCountBuffer = gpuDrivenResources_->getDrawCountBuffer(frameIndex);
+				VkBuffer drawCountBuffer = gpuDrivenResources_->getShadowDrawCountBuffer(frameIndex);
 				const uint32_t maxDrawCount = gpuDrivenResources_->getMaxDrawCount(frameIndex);
 				if (gdrDescriptorSet && gdrShadowPipeline && indirectBuffer && drawCountBuffer && maxDrawCount > 0) {
 					std::array<VkDescriptorSet, 4> descriptorSets = {
@@ -1238,8 +1238,12 @@ void VulkanGLTFSampleViewer::recordShadowCasterPass(VkCommandBuffer cmd, std::ve
 				if (drawOpaqueInLegacy) {
 					for (auto& drawable : batch.drawables.opaqueQueue_) drawable.draw(cmd, shadowPass_.pipelineLayout);
 				}
-				for (auto& drawable : batch.drawables.transmissionQueue_) drawable.draw(cmd, shadowPass_.pipelineLayout);
-				for (auto& drawable : batch.drawables.transparentQueue_) drawable.draw(cmd, shadowPass_.pipelineLayout);
+
+				const bool drawTransparentInLegacy = (!useGpuDrivenOpaque) || batch.model->hasSkin();
+				if (drawTransparentInLegacy) {
+					for (auto& drawable : batch.drawables.transmissionQueue_) drawable.draw(cmd, shadowPass_.pipelineLayout);
+					for (auto& drawable : batch.drawables.transparentQueue_) drawable.draw(cmd, shadowPass_.pipelineLayout);
+				}
 			}
 		}
 		vkCmdEndRenderPass(cmd);
