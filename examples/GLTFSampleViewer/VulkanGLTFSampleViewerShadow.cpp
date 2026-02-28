@@ -859,8 +859,7 @@ bool VulkanGLTFSampleViewer::createShadowPassResources()
 		enviroment_->descriptorSetLayout,
 		cameraFac_->descriptorSetLayout,
 		lightMgr_->descriptorSetLayout,
-		mtlFac_->getDescriptorSetLayout(),
-		model_->skeletonDSLayout
+		mtlFac_->getDescriptorSetLayout()
 	};
 	SAFE_ASSERT(shadowPass_.createPipelineLayout(device, descriptorSetLayouts));
 	SAFE_ASSERT(shadowPass_.createPipeline(device, pipelineCache, shaderMgr_.get(), model_.get(), modelShaderMacros_, constantValue_));

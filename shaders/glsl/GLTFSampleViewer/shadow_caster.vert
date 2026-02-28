@@ -20,8 +20,9 @@ layout(std140, set = CAMERA_SET, binding = CAMERA_BINDING) uniform CameraUniform
 	float u_Exposure;
 };
 
-#define MODEL_SET 4
-#define SKELETON_BINDING 0
+#define MATERIAL_MODEL_SET 3
+#define MODEL_SET MATERIAL_MODEL_SET
+#define SKELETON_BINDING 1
 layout(std140, set = MODEL_SET, binding = SKELETON_BINDING) readonly buffer JointMatrices
 {
 	mat4 jointMatrices[];

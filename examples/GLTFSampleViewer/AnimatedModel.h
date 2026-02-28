@@ -23,7 +23,7 @@ struct Drawable
 	PushConsts pushConstant_;
 	uint32_t firstIndex_ = 0;
 	uint32_t indexCount_ = 0;
-	std::array<VkDescriptorSet, 2> descriptorSets_;
+	std::array<VkDescriptorSet, 1> descriptorSets_;
 
 	bool isValid() const { return indexCount_; }
 	operator bool() const { return isValid(); }
@@ -88,6 +88,7 @@ class AnimatedModel
 {
 public:
 	gltfviewer::Uuid id_{};
+	std::string debugName_;
 	glm::mat4 rootTransform_ = glm::mat4(1.0f);
 	vks::VulkanDevice* vulkanDevice_ = nullptr;
 	VkDescriptorPool descriptorPool_ = VK_NULL_HANDLE;

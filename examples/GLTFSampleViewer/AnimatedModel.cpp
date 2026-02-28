@@ -48,6 +48,7 @@ void AnimatedModel::reset()
 	nodeByIndex_.clear();
 	animations_.clear();
 	animationIndex_ = 0;
+	debugName_.clear();
 	rootTransform_ = glm::mat4(1.0f);
 	geometry_.reset();
 	materials_.clear();
@@ -440,7 +441,7 @@ void Drawable::draw(VkCommandBuffer commandBuffer, VkPipelineLayout pipelineLayo
 {
 	if (!isValid()) return;
 	vkCmdPushConstants(commandBuffer, pipelineLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pushConstant_), &pushConstant_);
-	vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, MATERIAL_SET, descriptorSets_.size(), descriptorSets_.data(), 0, nullptr);
+	vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, MATERIAL_SET, 1, descriptorSets_.data(), 0, nullptr);
 	vkCmdDrawIndexed(commandBuffer, indexCount_, 1, firstIndex_, 0, 0);
 }
 
@@ -468,10 +469,7 @@ void AnimatedModel::getDrawableQueueGroupByNode(
 				drawable.firstIndex_ = primitive.firstIndex;
 				drawable.indexCount_ = primitive.indexCount;
 				
-				drawable.descriptorSets_[0] = mtl->descriptorSet;
-				drawable.descriptorSets_[1] = (node->skinIndex < skins_.size())
-					? skins_[node->skinIndex].descriptorSets[frameIndex_]
-					: dummySkin_.descriptorSets[frameIndex_];
+				drawable.descriptorSets_[0] = mtl->getDescriptorSet(frameIndex_);
 				drawable.pushConstant_.u_ModelMatrix = modelMatrix;
 
 				glm::mat4 mvp = camera.getViewProjectionMatrix() * modelMatrix;
@@ -721,13 +719,13 @@ void AnimatedModel::uploadSkinDescriptorSet2Gpu(std::vector<VkWriteDescriptorSet
 	for (auto& skin : skins_) {
 		for (uint32_t frameIndex = 0; frameIndex < Skin::kMaxFramesInFlight; ++frameIndex) {
 			writeParams.push_back(vks::initializers::writeDescriptorSet(
-				skin.descriptorSets[frameIndex], VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 0, &skin.ssbos[frameIndex].descriptor));
+				skin.descriptorSets[frameIndex], VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, SKELETON_BINDING, &skin.ssbos[frameIndex].descriptor));
 		}
 	}
 	if (skins_.empty()) {
 		for (uint32_t frameIndex = 0; frameIndex < Skin::kMaxFramesInFlight; ++frameIndex) {
 			writeParams.push_back(vks::initializers::writeDescriptorSet(
-				dummySkin_.descriptorSets[frameIndex], VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 0, &dummySkin_.ssbos[frameIndex].descriptor));
+				dummySkin_.descriptorSets[frameIndex], VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, SKELETON_BINDING, &dummySkin_.ssbos[frameIndex].descriptor));
 		}
 	}
 }

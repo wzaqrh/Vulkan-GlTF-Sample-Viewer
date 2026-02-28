@@ -2,7 +2,9 @@
 #include "gltfShaderStruct.h"
 #include "GltfReadUtils.h"
 #include "SceneResourceHandle.h"
+#include "GLTFConfig.h"
 #include "uuid.h"
+#include <algorithm>
 
 using MaterialFlag = unsigned;
 
@@ -26,10 +28,11 @@ public:
 
 	MaterialProperties properties;
 
-	VkDescriptorSet descriptorSet = VK_NULL_HANDLE;
+	std::array<VkDescriptorSet, gltfviewer::kMaxFramesInFlight> descriptorSets{};
 	vks::Buffer uniformBuffer;
 	VkDevice device_ = VK_NULL_HANDLE;
 	VkDescriptorPool descriptorPool_ = VK_NULL_HANDLE;
+	VkDescriptorSetLayout descriptorSetLayout_ = VK_NULL_HANDLE;
 
 public:
 	Material();
@@ -41,7 +44,11 @@ public:
 	void dispose();
 
 	void uploadParams2Gpu();
-	void uploadDescriptorSet2Gpu(const std::vector<HTexture>& textures, std::vector<VkWriteDescriptorSet>& writeParams) const;
+	void uploadDescriptorSet2Gpu(
+		const std::vector<HTexture>& textures,
+		const std::array<const VkDescriptorBufferInfo*, gltfviewer::kMaxFramesInFlight>& skeletonDescriptors,
+		std::vector<VkWriteDescriptorSet>& writeParams) const;
+	VkDescriptorSet getDescriptorSet(uint32_t frameIndex) const;
 
 	bool hasTexture(int binding) const;
 private:
@@ -53,6 +60,7 @@ private:
 
 		properties.textureIndexs[bindingIdx] = texInfo.index;
 		properties.params.getSamplerUVSet(bindingIdx) = (texInfo.index >= 0) ? texInfo.texCoord : -1;
+		properties.params.getSamplerTexIndex(bindingIdx) = std::max(texInfo.index, 0);
 		parseTextureTransform(bindingIdx, texInfo.extensions["KHR_texture_transform"]);
 	}
 	void parseTextureInfo(int bindingIdx, tinygltf::ExtensionMap& extensions, const std::string& extensionKey, const std::string& textureKey, bool checkEnable = false, float* pScaleFactor = nullptr)
@@ -67,6 +75,7 @@ private:
 		const auto& texInfo = extension.Get(textureKey);
 
 		ExtensionReader::getValue(properties.textureIndexs[bindingIdx], texInfo, "index");
+		properties.params.getSamplerTexIndex(bindingIdx) = std::max(properties.textureIndexs[bindingIdx], 0);
 		if (!ExtensionReader::getValue(properties.params.getSamplerUVSet(bindingIdx), texInfo, "texCoord")) {
 			properties.params.getSamplerUVSet(bindingIdx) = 0;
 		}

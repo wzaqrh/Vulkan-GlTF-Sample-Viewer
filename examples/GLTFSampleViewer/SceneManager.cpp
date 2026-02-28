@@ -144,10 +144,22 @@ uint32_t MaterialArray::size() const
 
 void MaterialArray::uploadDescriptorSet2GpuForModel(const AnimatedModel& model, std::vector<VkWriteDescriptorSet>& writeParams) const
 {
+	std::array<const VkDescriptorBufferInfo*, gltfviewer::kMaxFramesInFlight> skeletonDescriptors{};
+	if (!model.skins_.empty()) {
+		const Skin& skin = model.skins_[0];
+		for (uint32_t frameIndex = 0; frameIndex < gltfviewer::kMaxFramesInFlight; ++frameIndex) {
+			skeletonDescriptors[frameIndex] = &skin.ssbos[frameIndex].descriptor;
+		}
+	} else {
+		for (uint32_t frameIndex = 0; frameIndex < gltfviewer::kMaxFramesInFlight; ++frameIndex) {
+			skeletonDescriptors[frameIndex] = &model.dummySkin_.ssbos[frameIndex].descriptor;
+		}
+	}
+
 	for (const HMaterial& materialHandle : model.materials_) {
 		const Material* material = materialHandle.get();
 		if (!material) continue;
-		material->uploadDescriptorSet2Gpu(model.textures_, writeParams);
+		material->uploadDescriptorSet2Gpu(model.textures_, skeletonDescriptors, writeParams);
 	}
 }
 

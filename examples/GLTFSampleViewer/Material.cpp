@@ -17,11 +17,13 @@ void MaterialProperties::reset()
 	id = createResourceUuid();
 	textureIndexs.fill(-1);
 	doubleSided = false;
+	params = {};
 
-	mat3 mat3_identity;
+	mat3 mat3_identity(1.0f);
 	for (int i = 0; i < MATERIAL_TEXTURE_COUNT; ++i) {
 		params.getSamplerUVTransform(i) = mat3_identity;
 		params.getSamplerUVSet(i) = -2;
+		params.getSamplerTexIndex(i) = 0;
 	}
 
 	params.u_BaseColorFactor = vec4(1, 1, 1, 1);
@@ -96,10 +98,14 @@ void Material::createHardware(vks::VulkanDevice* vulkanDevice, VkDescriptorPool 
 {
 	device_ = vulkanDevice->logicalDevice;
 	descriptorPool_ = descriptorPool;
-	VkDescriptorSetAllocateInfo allocInfo = vks::initializers::descriptorSetAllocateInfo(descriptorPool, &dsLayout, 1);
-	VK_CHECK_RESULT(vkAllocateDescriptorSets(device_, &allocInfo, &descriptorSet));
+	descriptorSetLayout_ = dsLayout;
+	std::array<VkDescriptorSetLayout, gltfviewer::kMaxFramesInFlight> layouts{};
+	layouts.fill(dsLayout);
+	VkDescriptorSetAllocateInfo allocInfo = vks::initializers::descriptorSetAllocateInfo(
+		descriptorPool, layouts.data(), static_cast<uint32_t>(layouts.size()));
+	VK_CHECK_RESULT(vkAllocateDescriptorSets(device_, &allocInfo, descriptorSets.data()));
 	VK_CHECK_RESULT(vulkanDevice->createBuffer(
-			VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
+			VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
 			VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
 			&uniformBuffer,
 			sizeof(properties.params)));
@@ -107,8 +113,11 @@ void Material::createHardware(vks::VulkanDevice* vulkanDevice, VkDescriptorPool 
 
 void Material::dispose()
 {
-	vkSafeFreeDescriptorSets(device_, descriptorPool_, 1, descriptorSet);
+	for (auto& descriptorSet : descriptorSets) {
+		vkSafeFreeDescriptorSets(device_, descriptorPool_, 1, descriptorSet);
+	}
 	uniformBuffer.destroy();
+	descriptorSetLayout_ = VK_NULL_HANDLE;
 	device_ = VK_NULL_HANDLE;
 	descriptorPool_ = VK_NULL_HANDLE;
 }
@@ -261,30 +270,52 @@ void Material::uploadParams2Gpu()
 	uniformBuffer.unmap();
 }
 
-void Material::uploadDescriptorSet2Gpu(const std::vector<HTexture>& textures, std::vector<VkWriteDescriptorSet>& writeDescriptorSet) const
+void Material::uploadDescriptorSet2Gpu(
+	const std::vector<HTexture>& textures,
+	const std::array<const VkDescriptorBufferInfo*, gltfviewer::kMaxFramesInFlight>& skeletonDescriptors,
+	std::vector<VkWriteDescriptorSet>& writeDescriptorSet) const
 {
-	writeDescriptorSet.push_back(vks::initializers::writeDescriptorSet(
-		descriptorSet,
-		VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
-		MATERIAL_BINDING,
-		const_cast<VkDescriptorBufferInfo*>(&uniformBuffer.descriptor)));
+	for (uint32_t frameIndex = 0; frameIndex < gltfviewer::kMaxFramesInFlight; ++frameIndex) {
+		const VkDescriptorSet descriptorSet = descriptorSets[frameIndex];
+		if (!descriptorSet) continue;
 
-	for (int i = 0; i < int(properties.textureIndexs.size()); ++i) {
-		const int textureIndex = properties.textureIndexs[i];
-		if (textureIndex < 0 || textureIndex >= int(textures.size())) continue;
+		writeDescriptorSet.push_back(vks::initializers::writeDescriptorSet(
+			descriptorSet,
+			VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+			MATERIAL_BINDING,
+			const_cast<VkDescriptorBufferInfo*>(&uniformBuffer.descriptor)));
 
-		const HTexture& textureHandle = textures[textureIndex];
-		const vks::Texture2D* image = textureHandle.get();
-		if (!image) continue;
-		const int binding = MATERIAL_TEXTURE_FIRST_BINDING + i;
-		const bool hasSRGB = image->hasSRGBView()
-			&& (binding == MTL_TEX_BASE_COLOR_BINDING
-				|| binding == MTL_TEX_SHEEN_COLOR_BINDING
-				|| binding == MTL_TEX_CLEARCOAT_BINDING);
+		if (skeletonDescriptors[frameIndex]) {
+			writeDescriptorSet.push_back(vks::initializers::writeDescriptorSet(
+				descriptorSet,
+				VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+				SKELETON_BINDING,
+				const_cast<VkDescriptorBufferInfo*>(skeletonDescriptors[frameIndex])));
+		}
 
-		VkDescriptorImageInfo* imageDescriptor = hasSRGB ? (VkDescriptorImageInfo*)&image->sRGBDescriptor : (VkDescriptorImageInfo*)&image->descriptor;
-		writeDescriptorSet.push_back(vks::initializers::writeDescriptorSet(descriptorSet, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, binding, imageDescriptor));
+		for (int i = 0; i < int(properties.textureIndexs.size()); ++i) {
+			const int textureIndex = properties.textureIndexs[i];
+			if (textureIndex < 0 || textureIndex >= int(textures.size())) continue;
+
+			const HTexture& textureHandle = textures[textureIndex];
+			const vks::Texture2D* image = textureHandle.get();
+			if (!image) continue;
+			const int binding = MATERIAL_TEXTURE_FIRST_BINDING + i;
+			const bool hasSRGB = image->hasSRGBView()
+				&& (binding == MTL_TEX_BASE_COLOR_BINDING
+					|| binding == MTL_TEX_SHEEN_COLOR_BINDING
+					|| binding == MTL_TEX_CLEARCOAT_BINDING);
+
+			VkDescriptorImageInfo* imageDescriptor = hasSRGB ? (VkDescriptorImageInfo*)&image->sRGBDescriptor : (VkDescriptorImageInfo*)&image->descriptor;
+			writeDescriptorSet.push_back(vks::initializers::writeDescriptorSet(descriptorSet, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, binding, imageDescriptor));
+		}
 	}
+}
+
+VkDescriptorSet Material::getDescriptorSet(uint32_t frameIndex) const
+{
+	const uint32_t safeFrameIndex = frameIndex % gltfviewer::kMaxFramesInFlight;
+	return descriptorSets[safeFrameIndex];
 }
 
 bool Material::hasTexture(int binding) const
@@ -298,7 +329,10 @@ MaterialFactory::MaterialFactory(vks::VulkanDevice* vulkanDevice, VkDescriptorPo
 	device_ = vulkanDevice_->logicalDevice;
 	descriptorPool_ = descriptorPool;
 
-	std::vector<VkDescriptorSetLayoutBinding> setLayoutBinding_Material(1, vks::initializers::descriptorSetLayoutBinding(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_SHADER_STAGE_FRAGMENT_BIT, MATERIAL_BINDING));
+	std::vector<VkDescriptorSetLayoutBinding> setLayoutBinding_Material = {
+		vks::initializers::descriptorSetLayoutBinding(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_FRAGMENT_BIT, MATERIAL_BINDING),
+		vks::initializers::descriptorSetLayoutBinding(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_VERTEX_BIT, SKELETON_BINDING),
+	};
 	for (int binding = MATERIAL_TEXTURE_FIRST_BINDING; binding <= MATERIAL_TEXTURE_LAST_BINDING; binding++) {
 		setLayoutBinding_Material.push_back(vks::initializers::descriptorSetLayoutBinding(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_FRAGMENT_BIT, binding));
 	}
@@ -307,7 +341,8 @@ MaterialFactory::MaterialFactory(vks::VulkanDevice* vulkanDevice, VkDescriptorPo
 	VkDescriptorSetLayoutBindingFlagsCreateInfo dsLayoutBindingFCInfo = {};
 	std::vector<VkDescriptorBindingFlags> bindingFlags;
 	bindingFlags.push_back(0);
-	for (int i = 1; i < int(setLayoutBinding_Material.size()); ++i) {
+	bindingFlags.push_back(0);
+	for (int i = 2; i < int(setLayoutBinding_Material.size()); ++i) {
 		bindingFlags.push_back(VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT);
 	}
 	dsLayoutBindingFCInfo.bindingCount = uint32_t(bindingFlags.size());

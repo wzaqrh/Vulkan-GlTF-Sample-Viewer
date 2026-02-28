@@ -13,7 +13,7 @@ layout (location = 4) in vec3 v_Normal;
 #endif
 #endif
 
-layout(std140, set = MATERIAL_SET, binding = MATERIAL_BINDING) uniform PbrMaterialUniforms
+layout(std140, set = MATERIAL_SET, binding = MATERIAL_BINDING) readonly buffer PbrMaterialUniforms
 {
     int u_BaseColorUVSet;
     int u_NormalUVSet;
@@ -32,6 +32,26 @@ layout(std140, set = MATERIAL_SET, binding = MATERIAL_BINDING) uniform PbrMateri
     int u_DiffuseTransmissionUVSet;
     int u_DiffuseTransmissionColorUVSet;
     int u_AnisotropyUVSet;
+    int u_BaseColorTexIndex;
+    int u_NormalTexIndex;
+    int u_MetallicRoughnessTexIndex;
+    int u_SheenColorTexIndex;
+    int u_SheenRoughnessTexIndex;
+    int u_ClearcoatTexIndex;
+    int u_ClearcoatRoughnessTexIndex;
+    int u_ClearcoatNormalTexIndex;
+    int u_OcclusionTexIndex;
+    int u_EmissiveTexIndex;
+    int u_TransmissionTexIndex;
+    int u_ThicknessTexIndex;
+    int u_IridescenceTexIndex;
+    int u_IridescenceThicknessTexIndex;
+    int u_DiffuseTransmissionTexIndex;
+    int u_DiffuseTransmissionColorTexIndex;
+    int u_AnisotropyTexIndex;
+    int u_TexIndexPadding_0;
+    int u_TexIndexPadding_1;
+    int u_TexIndexPadding_2;
     float u_Ior;
     float u_AlphaCutoff;
     float u_NormalScale;

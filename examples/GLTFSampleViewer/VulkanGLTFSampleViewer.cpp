@@ -631,9 +631,9 @@ void VulkanGLTFSampleViewer::refreshSceneAfterModelReload(tinygltf::Model& gltfC
 
 bool VulkanGLTFSampleViewer::initScene()
 {
-	const int uniformAllocCount = 128;
-	const int storageAllocCount = 128;
-	const int samplerAllocCount = 128;
+	const int uniformAllocCount = 256;
+	const int storageAllocCount = 1024;
+	const int samplerAllocCount = 1024;
 	std::vector<VkDescriptorPoolSize> poolSizes = {
 		vks::initializers::descriptorPoolSize(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, uniformAllocCount),
 		vks::initializers::descriptorPoolSize(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, storageAllocCount),
@@ -919,8 +919,7 @@ void VulkanGLTFSampleViewer::preparePipelines()
 		enviroment_->descriptorSetLayout,
 		cameraFac_->descriptorSetLayout,
 		lightMgr_->descriptorSetLayout,
-		mtlFac_->getDescriptorSetLayout(),
-		model_->skeletonDSLayout
+		mtlFac_->getDescriptorSetLayout()
 	};
 	cfg.vertexAttributes = model_->getVertexAttributesDesc();
 	cfg.vertexStride = sizeof(Vertex);

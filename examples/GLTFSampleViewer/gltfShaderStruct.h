@@ -104,12 +104,14 @@ static_assert(sizeof(PushConsts) == 16 * 4, "");
 #define ENVIROMENT_SET 0
 #define CAMERA_SET 1
 #define LIGHT_SET 2
-#define MATERIAL_SET 3
-#define MODEL_SET 4
-#define LAST_SET 4
+#define MATERIAL_MODEL_SET 3
+#define MATERIAL_SET MATERIAL_MODEL_SET
+#define MODEL_SET MATERIAL_MODEL_SET
+#define LAST_SET 3
 #define SET_COUNT (LAST_SET - FIRST_SET + 1)
 
 #define MATERIAL_BINDING 0
+#define SKELETON_BINDING 1
 #define MATERIAL_TEXTURE_FIRST_BINDING 8
 #define MTL_TEX_BASE_COLOR_BINDING 8
 #define MTL_TEX_NORMAL_BINDING 9
@@ -131,7 +133,6 @@ static_assert(sizeof(PushConsts) == 16 * 4, "");
 #define MATERIAL_TEXTURE_LAST_BINDING 24
 #define MATERIAL_TEXTURE_COUNT (MATERIAL_TEXTURE_LAST_BINDING - MATERIAL_TEXTURE_FIRST_BINDING + 1)
 
-#define SKELETON_BINDING 0
 #define CAMERA_BINDING 0
 #define LIGHT_BINDING 0
 #define LIGHT_SHADOWMAP_BINDING 1
@@ -204,6 +205,28 @@ struct PbrMaterialUniforms
 	int u_DiffuseTransmissionUVSet;
 	int u_DiffuseTransmissionColorUVSet;
 	int u_AnisotropyUVSet;
+
+	int u_BaseColorTexIndex;
+	int u_NormalTexIndex;
+	int u_MetallicRoughnessTexIndex;
+	int u_SheenColorTexIndex;
+	int u_SheenRoughnessTexIndex;
+	int u_ClearcoatTexIndex;
+	int u_ClearcoatRoughnessTexIndex;
+	int u_ClearcoatNormalTexIndex;
+	int u_OcclusionTexIndex;
+	int u_EmissiveTexIndex;
+	int u_TransmissionTexIndex;
+	int u_ThicknessTexIndex;
+	int u_IridescenceTexIndex;
+	int u_IridescenceThicknessTexIndex;
+	int u_DiffuseTransmissionTexIndex;
+	int u_DiffuseTransmissionColorTexIndex;
+	int u_AnisotropyTexIndex;
+	int u_TexIndexPadding_0;
+	int u_TexIndexPadding_1;
+	int u_TexIndexPadding_2;
+
 	float u_Ior;
 	float u_AlphaCutoff;
 	float u_NormalScale;
@@ -266,9 +289,11 @@ struct PbrMaterialUniforms
 	mat3& getSamplerUVTransform(int bindingIdx) { return (&u_BaseColorUVTransform)[bindingIdx]; }
 	int& getSamplerUVSet(int bindingIdx) { return (&u_BaseColorUVSet)[bindingIdx]; }
 	int getSamplerUVSet(int bindingIdx) const { return (&u_BaseColorUVSet)[bindingIdx]; }
+	int& getSamplerTexIndex(int bindingIdx) { return (&u_BaseColorTexIndex)[bindingIdx]; }
+	int getSamplerTexIndex(int bindingIdx) const { return (&u_BaseColorTexIndex)[bindingIdx]; }
 	bool isFeatureEnabled(int binding) const { return (&u_BaseColorUVSet)[binding - MATERIAL_TEXTURE_FIRST_BINDING] >= -1; }
 };
-static_assert(sizeof(PbrMaterialUniforms) == 16 * 66, "");
+static_assert(sizeof(PbrMaterialUniforms) == 16 * 71, "");
 
 struct CameraUniforms 
 {
