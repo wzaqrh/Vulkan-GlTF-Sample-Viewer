@@ -108,7 +108,8 @@ layout(std140, set = MATERIAL_SET, binding = MATERIAL_BINDING) readonly buffer P
 {
 	PbrMaterialUniforms u_MaterialArray[];
 };
-layout(set = MATERIAL_SET, binding = GDR_TEXTURE_ARRAY_BINDING) uniform sampler2D u_TextureArray[];
+layout(set = MATERIAL_SET, binding = GDR_TEXTURE_SRGB_ARRAY_BINDING) uniform sampler2D u_TextureSrgbArray[];
+layout(set = MATERIAL_SET, binding = GDR_TEXTURE_LINEAR_ARRAY_BINDING) uniform sampler2D u_TextureLinearArray[];
 #include "gdr_structs.glsl"
 layout(std430, set = MATERIAL_SET, binding = GDR_PRIMITIVE_ARRAY_BINDING) readonly buffer PrimitiveArrayBuffer
 {

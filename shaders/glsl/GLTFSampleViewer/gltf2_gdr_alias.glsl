@@ -3,7 +3,8 @@ layout(location = 7) flat in int v_MaterialIndex;
 
 #define u_CurMtlIndex max(v_MaterialIndex, 0)
 #define GDR_MATERIAL_FIELD(field) (u_MaterialArray[u_CurMtlIndex].field)
-#define GDR_TEX_BY_INDEX(indexExpr) u_TextureArray[nonuniformEXT(uint(max((indexExpr), 0)))]
+#define GDR_TEX_SRGB_BY_INDEX(indexExpr) u_TextureSrgbArray[nonuniformEXT(uint(max((indexExpr), 0)))]
+#define GDR_TEX_LINEAR_BY_INDEX(indexExpr) u_TextureLinearArray[nonuniformEXT(uint(max((indexExpr), 0)))]
 
 #define u_BaseColorUVSet GDR_MATERIAL_FIELD(u_BaseColorUVSet)
 #define u_NormalUVSet GDR_MATERIAL_FIELD(u_NormalUVSet)
@@ -70,23 +71,23 @@ layout(location = 7) flat in int v_MaterialIndex;
 #define u_SheenRoughnessFactor GDR_MATERIAL_FIELD(u_SheenRoughnessFactor)
 #define u_AlphaMode GDR_MATERIAL_FIELD(u_AlphaMode)
 
-#define u_BaseColorSampler GDR_TEX_BY_INDEX(u_MaterialArray[u_CurMtlIndex].u_BaseColorTexIndex)
-#define u_NormalSampler GDR_TEX_BY_INDEX(u_MaterialArray[u_CurMtlIndex].u_NormalTexIndex)
-#define u_MetallicRoughnessSampler GDR_TEX_BY_INDEX(u_MaterialArray[u_CurMtlIndex].u_MetallicRoughnessTexIndex)
-#define u_SheenColorSampler GDR_TEX_BY_INDEX(u_MaterialArray[u_CurMtlIndex].u_SheenColorTexIndex)
-#define u_SheenRoughnessSampler GDR_TEX_BY_INDEX(u_MaterialArray[u_CurMtlIndex].u_SheenRoughnessTexIndex)
-#define u_ClearcoatSampler GDR_TEX_BY_INDEX(u_MaterialArray[u_CurMtlIndex].u_ClearcoatTexIndex)
-#define u_ClearcoatRoughnessSampler GDR_TEX_BY_INDEX(u_MaterialArray[u_CurMtlIndex].u_ClearcoatRoughnessTexIndex)
-#define u_ClearcoatNormalSampler GDR_TEX_BY_INDEX(u_MaterialArray[u_CurMtlIndex].u_ClearcoatNormalTexIndex)
-#define u_OcclusionSampler GDR_TEX_BY_INDEX(u_MaterialArray[u_CurMtlIndex].u_OcclusionTexIndex)
-#define u_EmissiveSampler GDR_TEX_BY_INDEX(u_MaterialArray[u_CurMtlIndex].u_EmissiveTexIndex)
-#define u_TransmissionSampler GDR_TEX_BY_INDEX(u_MaterialArray[u_CurMtlIndex].u_TransmissionTexIndex)
-#define u_ThicknessSampler GDR_TEX_BY_INDEX(u_MaterialArray[u_CurMtlIndex].u_ThicknessTexIndex)
-#define u_IridescenceSampler GDR_TEX_BY_INDEX(u_MaterialArray[u_CurMtlIndex].u_IridescenceTexIndex)
-#define u_IridescenceThicknessSampler GDR_TEX_BY_INDEX(u_MaterialArray[u_CurMtlIndex].u_IridescenceThicknessTexIndex)
-#define u_DiffuseTransmissionSampler GDR_TEX_BY_INDEX(u_MaterialArray[u_CurMtlIndex].u_DiffuseTransmissionTexIndex)
-#define u_DiffuseTransmissionColorSampler GDR_TEX_BY_INDEX(u_MaterialArray[u_CurMtlIndex].u_DiffuseTransmissionColorTexIndex)
-#define u_AnisotropySampler GDR_TEX_BY_INDEX(u_MaterialArray[u_CurMtlIndex].u_AnisotropyTexIndex)
+#define u_BaseColorSampler GDR_TEX_SRGB_BY_INDEX(u_MaterialArray[u_CurMtlIndex].u_BaseColorTexIndex)
+#define u_NormalSampler GDR_TEX_LINEAR_BY_INDEX(u_MaterialArray[u_CurMtlIndex].u_NormalTexIndex)
+#define u_MetallicRoughnessSampler GDR_TEX_LINEAR_BY_INDEX(u_MaterialArray[u_CurMtlIndex].u_MetallicRoughnessTexIndex)
+#define u_SheenColorSampler GDR_TEX_SRGB_BY_INDEX(u_MaterialArray[u_CurMtlIndex].u_SheenColorTexIndex)
+#define u_SheenRoughnessSampler GDR_TEX_LINEAR_BY_INDEX(u_MaterialArray[u_CurMtlIndex].u_SheenRoughnessTexIndex)
+#define u_ClearcoatSampler GDR_TEX_SRGB_BY_INDEX(u_MaterialArray[u_CurMtlIndex].u_ClearcoatTexIndex)
+#define u_ClearcoatRoughnessSampler GDR_TEX_LINEAR_BY_INDEX(u_MaterialArray[u_CurMtlIndex].u_ClearcoatRoughnessTexIndex)
+#define u_ClearcoatNormalSampler GDR_TEX_LINEAR_BY_INDEX(u_MaterialArray[u_CurMtlIndex].u_ClearcoatNormalTexIndex)
+#define u_OcclusionSampler GDR_TEX_LINEAR_BY_INDEX(u_MaterialArray[u_CurMtlIndex].u_OcclusionTexIndex)
+#define u_EmissiveSampler GDR_TEX_LINEAR_BY_INDEX(u_MaterialArray[u_CurMtlIndex].u_EmissiveTexIndex)
+#define u_TransmissionSampler GDR_TEX_LINEAR_BY_INDEX(u_MaterialArray[u_CurMtlIndex].u_TransmissionTexIndex)
+#define u_ThicknessSampler GDR_TEX_LINEAR_BY_INDEX(u_MaterialArray[u_CurMtlIndex].u_ThicknessTexIndex)
+#define u_IridescenceSampler GDR_TEX_LINEAR_BY_INDEX(u_MaterialArray[u_CurMtlIndex].u_IridescenceTexIndex)
+#define u_IridescenceThicknessSampler GDR_TEX_LINEAR_BY_INDEX(u_MaterialArray[u_CurMtlIndex].u_IridescenceThicknessTexIndex)
+#define u_DiffuseTransmissionSampler GDR_TEX_LINEAR_BY_INDEX(u_MaterialArray[u_CurMtlIndex].u_DiffuseTransmissionTexIndex)
+#define u_DiffuseTransmissionColorSampler GDR_TEX_LINEAR_BY_INDEX(u_MaterialArray[u_CurMtlIndex].u_DiffuseTransmissionColorTexIndex)
+#define u_AnisotropySampler GDR_TEX_LINEAR_BY_INDEX(u_MaterialArray[u_CurMtlIndex].u_AnisotropyTexIndex)
 
 // ?????????????????????????
 #define u_DiffuseFactor u_BaseColorFactor

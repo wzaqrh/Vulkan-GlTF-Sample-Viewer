@@ -104,7 +104,8 @@ private:
 	size_t materialCapacity_ = 0;
 	size_t primitiveCapacity_ = 0;
 	std::vector<PrimitiveGpu> primitiveArrayCpu_;
-	std::vector<VkDescriptorImageInfo> textureImageInfos_;
+	std::vector<VkDescriptorImageInfo> textureSrgbImageInfos_;
+	std::vector<VkDescriptorImageInfo> textureLinearImageInfos_;
 	uint32_t textureDescriptorCount_ = 1;
 	uint32_t maxTextureCount_ = 1024;
 };

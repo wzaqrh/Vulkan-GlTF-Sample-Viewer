@@ -11,8 +11,20 @@ void destroyBuffer(vks::Buffer& buffer)
 	buffer.destroy();
 }
 
-VkDescriptorImageInfo makeDescriptorInfo(const vks::Texture2D& texture)
+bool isValidDescriptor(const VkDescriptorImageInfo& info)
 {
+	return info.imageView != VK_NULL_HANDLE && info.sampler != VK_NULL_HANDLE;
+}
+
+VkDescriptorImageInfo makeSrgbDescriptorInfo(const vks::Texture2D& texture)
+{
+	if (texture.hasSRGBView() && isValidDescriptor(texture.sRGBDescriptor)) return texture.sRGBDescriptor;
+	return texture.descriptor;
+}
+
+VkDescriptorImageInfo makeLinearDescriptorInfo(const vks::Texture2D& texture)
+{
+	if (isValidDescriptor(texture.descriptor)) return texture.descriptor;
 	if (texture.hasSRGBView()) return texture.sRGBDescriptor;
 	return texture.descriptor;
 }
@@ -65,7 +77,8 @@ void GpuDrivenResources::destroy(VkDevice device, VkDescriptorPool descriptorPoo
 	materialCapacity_ = 0;
 	primitiveCapacity_ = 0;
 	primitiveArrayCpu_.clear();
-	textureImageInfos_.clear();
+	textureSrgbImageInfos_.clear();
+	textureLinearImageInfos_.clear();
 
 	vkSafeDestroyPipeline(device, computePipeline_);
 	vkSafeDestroyPipelineLayout(device, computePipelineLayout_);
@@ -87,13 +100,15 @@ bool GpuDrivenResources::createDescriptorSetLayouts(uint32_t maxTextureCount)
 		vks::initializers::descriptorSetLayoutBinding(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_FRAGMENT_BIT, MATERIAL_BINDING),
 		vks::initializers::descriptorSetLayoutBinding(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, GDR_INSTANCE_ARRAY_BINDING),
 		vks::initializers::descriptorSetLayoutBinding(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, GDR_PRIMITIVE_ARRAY_BINDING),
-		vks::initializers::descriptorSetLayoutBinding(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_FRAGMENT_BIT, GDR_TEXTURE_ARRAY_BINDING, maxTextureCount),
+		vks::initializers::descriptorSetLayoutBinding(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_FRAGMENT_BIT, GDR_TEXTURE_SRGB_ARRAY_BINDING, maxTextureCount),
+		vks::initializers::descriptorSetLayoutBinding(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_FRAGMENT_BIT, GDR_TEXTURE_LINEAR_ARRAY_BINDING, maxTextureCount),
 	};
 	VkDescriptorSetLayoutBindingFlagsCreateInfo graphicsFlagsInfo{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO };
 	std::vector<VkDescriptorBindingFlags> graphicsBindingFlags = {
 		0,
 		0,
 		0,
+		VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT,
 		VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT | VK_DESCRIPTOR_BINDING_VARIABLE_DESCRIPTOR_COUNT_BIT,
 	};
 	graphicsFlagsInfo.bindingCount = static_cast<uint32_t>(graphicsBindingFlags.size());
@@ -355,29 +370,45 @@ void GpuDrivenResources::uploadPrimitiveArray()
 
 void GpuDrivenResources::updateDescriptorSets(SceneManager& sceneManager)
 {
-	textureImageInfos_.clear();
-	VkDescriptorImageInfo fallbackTextureInfo{};
-	bool hasFallbackTexture = false;
-	for (const auto& texture : sceneManager.textureArray().textures()) {
-		VkDescriptorImageInfo info = makeDescriptorInfo(texture);
-		if (info.imageView != VK_NULL_HANDLE && info.sampler != VK_NULL_HANDLE) {
-			if (!hasFallbackTexture) {
-				fallbackTextureInfo = info;
-				hasFallbackTexture = true;
-			}
-			textureImageInfos_.push_back(info);
+	const auto& textures = sceneManager.textureArray().textures();
+	textureDescriptorCount_ = static_cast<uint32_t>(std::clamp<size_t>(std::max<size_t>(1, textures.size()), 1, maxTextureCount_));
+
+	textureSrgbImageInfos_.assign(textureDescriptorCount_, VkDescriptorImageInfo{});
+	textureLinearImageInfos_.assign(textureDescriptorCount_, VkDescriptorImageInfo{});
+
+	VkDescriptorImageInfo fallbackSrgb{};
+	VkDescriptorImageInfo fallbackLinear{};
+	fallbackSrgb.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+	fallbackLinear.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+
+	for (const auto& texture : textures) {
+		const VkDescriptorImageInfo srgbInfo = makeSrgbDescriptorInfo(texture);
+		if (!isValidDescriptor(fallbackSrgb) && isValidDescriptor(srgbInfo)) fallbackSrgb = srgbInfo;
+
+		const VkDescriptorImageInfo linearInfo = makeLinearDescriptorInfo(texture);
+		if (!isValidDescriptor(fallbackLinear) && isValidDescriptor(linearInfo)) fallbackLinear = linearInfo;
+
+		if (isValidDescriptor(fallbackSrgb) && isValidDescriptor(fallbackLinear)) break;
+	}
+
+	if (!isValidDescriptor(fallbackSrgb) && isValidDescriptor(fallbackLinear)) fallbackSrgb = fallbackLinear;
+	if (!isValidDescriptor(fallbackLinear) && isValidDescriptor(fallbackSrgb)) fallbackLinear = fallbackSrgb;
+
+	for (uint32_t textureIndex = 0; textureIndex < textureDescriptorCount_; ++textureIndex) {
+		if (textureIndex < textures.size()) {
+			const VkDescriptorImageInfo srgbInfo = makeSrgbDescriptorInfo(textures[textureIndex]);
+			const VkDescriptorImageInfo linearInfo = makeLinearDescriptorInfo(textures[textureIndex]);
+			textureSrgbImageInfos_[textureIndex] = isValidDescriptor(srgbInfo) ? srgbInfo : fallbackSrgb;
+			textureLinearImageInfos_[textureIndex] = isValidDescriptor(linearInfo) ? linearInfo : fallbackLinear;
+			continue;
 		}
+
+		textureSrgbImageInfos_[textureIndex] = fallbackSrgb;
+		textureLinearImageInfos_[textureIndex] = fallbackLinear;
 	}
-	if (!hasFallbackTexture) {
-		fallbackTextureInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-		fallbackTextureInfo.imageView = VK_NULL_HANDLE;
-		fallbackTextureInfo.sampler = VK_NULL_HANDLE;
-	}
-	if (textureImageInfos_.empty()) textureImageInfos_.push_back(fallbackTextureInfo);
-	textureDescriptorCount_ = static_cast<uint32_t>(std::clamp<size_t>(std::max<size_t>(1, textureImageInfos_.size()), 1, maxTextureCount_));
 
 	std::vector<VkWriteDescriptorSet> writes;
-	writes.reserve(kMaxFramesInFlight * 8);
+	writes.reserve(kMaxFramesInFlight * 9);
 	for (uint32_t frameIndex = 0; frameIndex < kMaxFramesInFlight; ++frameIndex) {
 		FrameData& frame = frames_[frameIndex];
 		if (!frame.graphicsDescriptorSet || !frame.computeDescriptorSet) continue;
@@ -388,14 +419,23 @@ void GpuDrivenResources::updateDescriptorSets(SceneManager& sceneManager)
 			MATERIAL_BINDING,
 			&materialArrayBuffer_.descriptor));
 
-		VkWriteDescriptorSet textureWrite = vks::initializers::writeDescriptorSet(
+		VkWriteDescriptorSet textureSrgbWrite = vks::initializers::writeDescriptorSet(
 			frame.graphicsDescriptorSet,
 			VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-			GDR_TEXTURE_ARRAY_BINDING,
-			textureImageInfos_.data(),
+			GDR_TEXTURE_SRGB_ARRAY_BINDING,
+			textureSrgbImageInfos_.data(),
 			textureDescriptorCount_);
-		textureWrite.descriptorCount = textureDescriptorCount_;
-		writes.push_back(textureWrite);
+		textureSrgbWrite.descriptorCount = textureDescriptorCount_;
+		writes.push_back(textureSrgbWrite);
+
+		VkWriteDescriptorSet textureLinearWrite = vks::initializers::writeDescriptorSet(
+			frame.graphicsDescriptorSet,
+			VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+			GDR_TEXTURE_LINEAR_ARRAY_BINDING,
+			textureLinearImageInfos_.data(),
+			textureDescriptorCount_);
+		textureLinearWrite.descriptorCount = textureDescriptorCount_;
+		writes.push_back(textureLinearWrite);
 
 		writes.push_back(vks::initializers::writeDescriptorSet(
 			frame.graphicsDescriptorSet,
