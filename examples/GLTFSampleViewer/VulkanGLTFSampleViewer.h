@@ -12,6 +12,7 @@
 #include "GLTFDebugLabelHelper.h"
 #include "SceneResourceFactory.h"
 #include "SceneManager.h"
+#include "GpuDrivenResources.h"
 #include "GLTFConfig.h"
 #include <array>
 #include <memory>
@@ -180,6 +181,7 @@ public:
 	std::unique_ptr<GLTFDebugLabelHelper> debugLabel_;
 	std::unique_ptr<SceneResourceFactory> sceneResourceFactory_;
 	std::unique_ptr<SceneManager> sceneManager_;
+	std::unique_ptr<GpuDrivenResources> gpuDrivenResources_;
 	std::unique_ptr<crg::GraphContext> rgContext_;
 	std::unique_ptr<crg::ResourceHandler> rgResources_;
 	std::unique_ptr<crg::FrameGraph> rgGraph_;
@@ -226,6 +228,9 @@ public:
 	ShadowPassResources shadowPass_;
 	SMAAPassResources smaaPass_;
 	bool smaaEnabled_ = true;
+	bool gpuDrivenSupported_ = false;
+	bool gpuDrivenEnabled_ = true;
+	VkPhysicalDeviceVulkan12Features gpuVulkan12Features_{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES };
 
 	std::shared_ptr<vks::Framebuffer> rgTransmissionFramebuffer_;
 	std::array<VkSemaphore, kMaxFramesInFlight> rgAcquireSemaphores_{};
@@ -292,6 +297,7 @@ public:
 	void renderWithRenderGraph();
 	void recordRenderGraphShadowPass(VkCommandBuffer cmd);
 	void recordRenderGraphOpaquePass(VkCommandBuffer cmd);
+	void recordRenderGraphGpuCullPass(VkCommandBuffer cmd);
 	void recordRenderGraphMainScenePass(VkCommandBuffer cmd, int currentBufferIn);
 	void recordRenderGraphSmaaEdgePass(VkCommandBuffer cmd);
 	void recordRenderGraphSmaaBlendPass(VkCommandBuffer cmd);

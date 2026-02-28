@@ -284,22 +284,44 @@ namespace vks
 
 		VkPhysicalDeviceDescriptorIndexingFeatures descriptorIndexingFeatures = {};
 		if (enableBindingPartiallyBound) {
-			descriptorIndexingFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES;
-			descriptorIndexingFeatures.pNext = nullptr;
-			descriptorIndexingFeatures.descriptorBindingPartiallyBound = VK_TRUE; // ÆôÓÃÌØÐÔ
-			if (!pNextChain) {
-				physicalDeviceFeatures2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
-				physicalDeviceFeatures2.features = enabledFeatures;
-				physicalDeviceFeatures2.pNext = &descriptorIndexingFeatures;
+			VkPhysicalDeviceDescriptorIndexingFeatures* descriptorIndexingFeaturesInChain = nullptr;
+			VkPhysicalDeviceVulkan12Features* vulkan12FeaturesInChain = nullptr;
+			if (pNextChain) {
+				for (VkBaseOutStructure* pChain = (VkBaseOutStructure*)pNextChain; pChain; pChain = pChain->pNext) {
+					if (pChain->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES) {
+						descriptorIndexingFeaturesInChain = reinterpret_cast<VkPhysicalDeviceDescriptorIndexingFeatures*>(pChain);
+						break;
+					}
+					if (pChain->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES) {
+						vulkan12FeaturesInChain = reinterpret_cast<VkPhysicalDeviceVulkan12Features*>(pChain);
+					}
+				}
+			}
 
-				deviceCreateInfo.pEnabledFeatures = nullptr;
-				deviceCreateInfo.pNext = &physicalDeviceFeatures2;
+			if (descriptorIndexingFeaturesInChain) {
+				descriptorIndexingFeaturesInChain->descriptorBindingPartiallyBound = VK_TRUE;
+			}
+			else if (vulkan12FeaturesInChain) {
+				vulkan12FeaturesInChain->descriptorBindingPartiallyBound = VK_TRUE;
 			}
 			else {
-				for (VkBaseOutStructure* pTailChain = (VkBaseOutStructure*)&physicalDeviceFeatures2; pTailChain; pTailChain = pTailChain->pNext) {
-					if (!pTailChain->pNext) {
-						pTailChain->pNext = (VkBaseOutStructure*)&descriptorIndexingFeatures;
-						break;
+				descriptorIndexingFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES;
+				descriptorIndexingFeatures.pNext = nullptr;
+				descriptorIndexingFeatures.descriptorBindingPartiallyBound = VK_TRUE;
+				if (!pNextChain) {
+					physicalDeviceFeatures2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+					physicalDeviceFeatures2.features = enabledFeatures;
+					physicalDeviceFeatures2.pNext = &descriptorIndexingFeatures;
+
+					deviceCreateInfo.pEnabledFeatures = nullptr;
+					deviceCreateInfo.pNext = &physicalDeviceFeatures2;
+				}
+				else {
+					for (VkBaseOutStructure* pTailChain = (VkBaseOutStructure*)&physicalDeviceFeatures2; pTailChain; pTailChain = pTailChain->pNext) {
+						if (!pTailChain->pNext) {
+							pTailChain->pNext = (VkBaseOutStructure*)&descriptorIndexingFeatures;
+							break;
+						}
 					}
 				}
 			}

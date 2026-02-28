@@ -2,6 +2,7 @@
 #include "Material.h"
 #include "Mesh.h"
 #include "SceneResourceHandle.h"
+#include "GpuDrivenStructs.h"
 #include "GLTFConfig.h"
 #include <array>
 #include <cstdint>
@@ -97,6 +98,8 @@ public:
 	TextureArray& textureArray();
 	MaterialArray& materialArray();
 	MeshArray& meshArray();
+	void buildPrimitiveGpuArray(const std::vector<HAnimatedModel>& models, std::vector<PrimitiveGpu>& outPrimitives) const;
+	void buildInstanceGpuArrayOpaque(const std::vector<HAnimatedModel>& models, std::vector<InstanceGpu>& outInstances) const;
 
 	const TextureArray& textureArray() const;
 	const MaterialArray& materialArray() const;

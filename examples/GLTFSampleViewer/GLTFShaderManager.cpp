@@ -3,7 +3,6 @@
 #include "VulkanDebug.h"
 #include "md5.h"
 #include <cassert>
-#include <cctype>
 #include <cstring>
 #include <fstream>
 #include <iostream>
@@ -138,6 +137,8 @@ std::array<VkPipelineShaderStageCreateInfo, 2> GLTFShaderManager::loadShaderStag
 ShaderVariant& GLTFShaderManager::loadOrReloadShader(const std::string& shaderName, const ShaderMacros& macros)
 {
 	Shader& shader = getOrCreateShader(shaderName);
+	const std::string macroKey = buildMacroKey(macros);
+	const std::string variantName = shortenCacheName(shaderName, macros);
 	ShaderVariantKey key;
 	key.shaderName = shaderName;
 	key.macros = macros;
@@ -149,20 +150,31 @@ ShaderVariant& GLTFShaderManager::loadOrReloadShader(const std::string& shaderNa
 	auto& rec = it->second;
 	const std::filesystem::path sourcePath = makeSourcePath(shaderName);
 	const std::filesystem::path cacheSpvPath = buildCacheSpvPath(shaderName, macros);
+	const std::filesystem::path localSpvPath = sourcePath.parent_path() / (shortenCacheName(shaderName, macros) + ".spv");
 
 	const bool sourceExists = std::filesystem::exists(sourcePath);
 	const std::filesystem::file_time_type sourceTime = sourceExists ? getNewestDependencyTime(sourcePath) : std::filesystem::file_time_type::min();
-	
-	const std::filesystem::path localSpvPath = sourcePath.string() + ".spv";
+
 	const bool localSpvExists = std::filesystem::exists(localSpvPath);
 	const std::filesystem::file_time_type localSpvTime = localSpvExists ? std::filesystem::last_write_time(localSpvPath) : std::filesystem::file_time_type::min();
 	
 	bool cacheSpvExists = std::filesystem::exists(cacheSpvPath);
 	std::filesystem::file_time_type cacheSpvTime = cacheSpvExists ? std::filesystem::last_write_time(cacheSpvPath) : std::filesystem::file_time_type::min();
-	bool sourceIsNewest = sourceExists && (sourceTime >= localSpvTime) && (sourceTime >= cacheSpvTime);
-	if (sourceIsNewest) {
+	if (bool sourceIsNewest = sourceExists && (sourceTime >= localSpvTime) && (sourceTime >= cacheSpvTime)) {
+		std::cout
+			<< "[ShaderManager] compile variant=" << variantName
+			<< " shader=" << shaderName
+			<< " macros={" << (macroKey.empty() ? "none" : macroKey) << "}"
+			<< " source=" << sourcePath.string()
+			<< " output=" << cacheSpvPath.string()
+			<< std::endl;
 		if (!compileToSpv(sourcePath, cacheSpvPath, macros)) {
-			std::cout << "shader compile failed, abort load: " << sourcePath.string() << std::endl;
+			std::cout
+				<< "[ShaderManager] compile failed variant=" << variantName
+				<< " shader=" << shaderName
+				<< " macros={" << (macroKey.empty() ? "none" : macroKey) << "}"
+				<< " source=" << sourcePath.string()
+				<< std::endl;
 			rec.destroy(device_);
 			rec.setCacheSpvPath({});
 			rec.setSpvTime(std::filesystem::file_time_type::min());
@@ -175,18 +187,31 @@ ShaderVariant& GLTFShaderManager::loadOrReloadShader(const std::string& shaderNa
 
 	std::filesystem::path selectedSpvPath;
 	std::filesystem::file_time_type selectedSpvTime = std::filesystem::file_time_type::min();
-	if (localSpvExists && (!cacheSpvExists || localSpvTime >= cacheSpvTime)) {
+	if (localSpvExists && (localSpvTime >= cacheSpvTime && localSpvTime >= sourceTime)) {
 		selectedSpvPath = localSpvPath;
 		selectedSpvTime = localSpvTime;
 	}
-	else if (cacheSpvExists) {
+	else if (cacheSpvExists && cacheSpvTime >= sourceTime) {
 		selectedSpvPath = cacheSpvPath;
 		selectedSpvTime = cacheSpvTime;
 	}
 	if (selectedSpvPath.empty()) {
-		std::cout << "no available spv for shader: " << shaderName << std::endl;
+		std::cout
+			<< "[ShaderManager] no_spv variant=" << variantName
+			<< " shader=" << shaderName
+			<< " macros={" << (macroKey.empty() ? "none" : macroKey) << "}"
+			<< " local=" << localSpvPath.string()
+			<< " cache=" << cacheSpvPath.string()
+			<< std::endl;
 		return rec;
 	}
+	std::cout
+		<< "[ShaderManager] load variant=" << variantName
+		<< " shader=" << shaderName
+		<< " macros={" << (macroKey.empty() ? "none" : macroKey) << "}"
+		<< " selected=" << selectedSpvPath.string()
+		<< " sourceNewest=" << (sourceExists && (sourceTime >= localSpvTime) && (sourceTime >= cacheSpvTime) ? "true" : "false")
+		<< std::endl;
 
 	const bool needReloadModule = (rec.module() == VK_NULL_HANDLE) || (rec.cacheSpvPath() != selectedSpvPath.string()) || (rec.spvTime() < selectedSpvTime);
 	if (needReloadModule) {
@@ -194,7 +219,12 @@ ShaderVariant& GLTFShaderManager::loadOrReloadShader(const std::string& shaderNa
 		const VkShaderModule module = vks::tools::loadShader(selectedSpvPath.string().c_str(), device_);
 		rec.setModule(module);
 		if (module == VK_NULL_HANDLE) {
-			std::cout << "load shader module failed: " << selectedSpvPath.string() << std::endl;
+			std::cout
+				<< "[ShaderManager] module_load_failed variant=" << variantName
+				<< " shader=" << shaderName
+				<< " macros={" << (macroKey.empty() ? "none" : macroKey) << "}"
+				<< " selected=" << selectedSpvPath.string()
+				<< std::endl;
 			return rec;
 		}
 		vks::debugutils::setDebugName(device_, reinterpret_cast<uint64_t>(module), VK_OBJECT_TYPE_SHADER_MODULE, buildModuleDebugName(shaderName, macros));
@@ -223,45 +253,22 @@ std::string GLTFShaderManager::buildCacheSpvPath(const std::string& shaderName, 
 
 std::string GLTFShaderManager::shortenCacheName(const std::string& shaderName, const ShaderMacros& macros) const
 {
-	constexpr size_t kMaxLen = 72;
-	std::string safe = shaderName;
-	for (char& c : safe) {
-		if (!(std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '-' || c == '.')) c = '_';
-	}
-	const std::string macroKey = buildMacroKey(macros);
-	if (macroKey.empty() && safe.size() <= kMaxLen) return safe;
+	if (macros.empty()) return shaderName;
 
-	std::string name = safe;
-	bool truncated = safe.size() > kMaxLen;
-	if (!macroKey.empty()) {
-		name += "__";
-		std::vector<std::string> pairs;
-		macros.buildSortedPairs(pairs);
-		bool appendedAll = true;
+	std::vector<std::string> pairs;
+	macros.buildSortedPairs(pairs);
+	if (pairs.empty()) return shaderName;
+
+	std::string suffix;
+	if (pairs.size() >= 3) suffix = calcMD5Hex(shaderName + "|" + buildMacroKey(macros));
+	else {
 		for (size_t i = 0; i < pairs.size(); ++i) {
-			const std::string& pair = pairs[i];
-			const size_t extra = pair.size() + (i + 1 < pairs.size() ? 1 : 0);
-			if (name.size() + extra > kMaxLen) {
-				appendedAll = false;
-				break;
-			}
-			name += pair;
-			if (i + 1 < pairs.size()) name += "_";
+			if (i > 0) suffix += "_";
+			suffix += pairs[i];
 		}
-		if (!appendedAll) truncated = true;
 	}
-
-	const std::string md5 = calcMD5Hex(safe + "|" + macroKey);
-	const size_t md5SuffixLen = 1 + md5.size();
-	size_t maxBaseLen = (kMaxLen > md5SuffixLen) ? (kMaxLen - md5SuffixLen) : 0;
-	if (name.size() > maxBaseLen) {
-		name = name.substr(0, maxBaseLen);
-		truncated = true;
-	}
-	if (truncated || name.size() > kMaxLen || !macroKey.empty()) {
-		name += "_" + md5;
-	}
-	return name;
+	if (suffix.empty()) return shaderName;
+	return shaderName + "__" + suffix;
 }
 
 std::string GLTFShaderManager::buildModuleDebugName(const std::string& shaderName, const ShaderMacros& macros) const

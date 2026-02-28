@@ -28,6 +28,7 @@ public:
 	void setRenderPass(VkRenderPass renderPass, const std::string& name) const;
 	void setPipeline(VkPipeline pipeline, const std::string& name) const;
 	void setPipelineLayout(VkPipelineLayout pipelineLayout, const std::string& name) const;
+	void setDescriptorSetLayout(VkDescriptorSetLayout descriptorSetLayout, const std::string& name) const;
 	void setTexture(const vks::Texture& texture, const std::string& name) const;
 
 	void beginCmdLabel(VkCommandBuffer cmd, const std::string& caption, const glm::vec4& color = glm::vec4(0.2f, 0.6f, 0.95f, 1.0f)) const;

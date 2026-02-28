@@ -4,6 +4,115 @@
 #include <algorithm>
 #include <cassert>
 
+namespace
+{
+uint64_t getBufferDeviceAddress(VkDevice device, VkBuffer buffer)
+{
+	if (!device || !buffer) return 0;
+	VkBufferDeviceAddressInfo addressInfo{ VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO };
+	addressInfo.buffer = buffer;
+	return vkGetBufferDeviceAddress(device, &addressInfo);
+}
+
+const Material* resolvePrimitiveMaterial(const AnimatedModel& model, const Primitive& primitive)
+{
+	const Material* material = nullptr;
+	if (primitive.materialIndex >= 0 && primitive.materialIndex < int32_t(model.materials_.size())) {
+		material = model.materials_[primitive.materialIndex].get();
+	}
+	if (!material) material = model.defaultMaterial_.get();
+	return material;
+}
+
+uint32_t resolveMaterialArrayIndex(const MaterialArray& materialArray, const Material* material)
+{
+	if (!material) return 0;
+	const auto& materials = materialArray.materials();
+	for (uint32_t i = 0; i < materials.size(); ++i) {
+		if (materials[i].properties.id == material->properties.id) return i;
+	}
+	return 0;
+}
+
+glm::vec4 computeSphereFromWorldBBox(const BoundingBox& worldBBox)
+{
+	if (!worldBBox) return glm::vec4(0.0f);
+	const glm::vec3 center = worldBBox.center();
+	const float radius = glm::distance(worldBBox.max, center);
+	return glm::vec4(center, radius);
+}
+
+void appendOpaqueGpuEntriesByNode(
+	const AnimatedModel& model,
+	const MaterialArray& materialArray,
+	const AnimatedModelNode* node,
+	const glm::mat4& rootTransform,
+	const uint64_t vbAddress,
+	const uint64_t ibAddress,
+	const uint32_t vertexStride,
+	std::vector<PrimitiveGpu>* primitivesOut,
+	std::vector<InstanceGpu>* instancesOut)
+{
+	if (!node) return;
+	const glm::mat4 modelMatrix = rootTransform * node->getWorldMatrix();
+	const glm::mat4 normalMatrix = glm::transpose(glm::inverse(modelMatrix));
+
+	for (const Primitive& primitive : node->mesh.primitives) {
+		if (primitive.indexCount == 0) continue;
+
+		const Material* material = resolvePrimitiveMaterial(model, primitive);
+		if (!material) continue;
+		if (material->properties.params.u_AlphaMode != ALPHAMODE_OPAQUE) continue;
+
+		PrimitiveGpu primitiveGpu{};
+		primitiveGpu.vertexBufferAddress = vbAddress;
+		primitiveGpu.indexBufferAddress = ibAddress;
+		primitiveGpu.vertexStride = vertexStride;
+		primitiveGpu.indexStride = sizeof(uint32_t);
+		primitiveGpu.vertexStart = 0;
+		primitiveGpu.indexStart = primitive.firstIndex;
+		primitiveGpu.vertexCount = primitive.indexCount;
+		primitiveGpu.indexCount = primitive.indexCount;
+		primitiveGpu.materialIndex = resolveMaterialArrayIndex(materialArray, material);
+		primitiveGpu.flags = model.hasSkin() ? 1u : 0u;
+		primitiveGpu.sphereBounds = computeSphereFromWorldBBox(primitive.bbox.transform(modelMatrix));
+
+		uint32_t primitiveIndex = 0;
+		if (primitivesOut) {
+			primitiveIndex = static_cast<uint32_t>(primitivesOut->size());
+			primitivesOut->push_back(primitiveGpu);
+		}
+		else if (instancesOut) {
+			primitiveIndex = static_cast<uint32_t>(instancesOut->size());
+		}
+
+		if (instancesOut) {
+			InstanceGpu instance{};
+			instance.model = modelMatrix;
+			instance.normal = normalMatrix;
+			instance.primitiveIndex = primitiveIndex;
+			instance.materialIndex = primitiveGpu.materialIndex;
+			instance.instanceFlags = primitiveGpu.flags;
+			instance.objectId = primitiveIndex;
+			instancesOut->push_back(instance);
+		}
+	}
+
+	for (const auto* child : node->children) {
+		appendOpaqueGpuEntriesByNode(
+			model,
+			materialArray,
+			child,
+			rootTransform,
+			vbAddress,
+			ibAddress,
+			vertexStride,
+			primitivesOut,
+			instancesOut);
+	}
+}
+}
+
 uint32_t TextureArray::append(std::vector<vks::Texture2D>&& textures)
 {
 	const uint32_t offset = static_cast<uint32_t>(textures_.size());
@@ -381,6 +490,68 @@ const MaterialArray& SceneManager::materialArray() const
 const MeshArray& SceneManager::meshArray() const
 {
 	return meshArray_;
+}
+
+void SceneManager::buildPrimitiveGpuArray(const std::vector<HAnimatedModel>& models, std::vector<PrimitiveGpu>& outPrimitives) const
+{
+	outPrimitives.clear();
+	for (const auto& modelHandle : models) {
+		const AnimatedModel* model = modelHandle.get();
+		if (!model) continue;
+		if (model->hasSkin()) continue;
+
+		const Geometry* geometry = model->geometry_.get();
+		if (!geometry) continue;
+		if (!geometry->vertexBuffer.buffer || !geometry->indexBuffer.buffer) continue;
+
+		const uint64_t vbAddress = getBufferDeviceAddress(device_, geometry->vertexBuffer.buffer);
+		const uint64_t ibAddress = getBufferDeviceAddress(device_, geometry->indexBuffer.buffer);
+		if (vbAddress == 0 || ibAddress == 0) continue;
+
+		for (const auto* node : model->nodes_) {
+			appendOpaqueGpuEntriesByNode(
+				*model,
+				materialArray_,
+				node,
+				model->rootTransform_,
+				vbAddress,
+				ibAddress,
+				sizeof(Vertex),
+				&outPrimitives,
+				nullptr);
+		}
+	}
+}
+
+void SceneManager::buildInstanceGpuArrayOpaque(const std::vector<HAnimatedModel>& models, std::vector<InstanceGpu>& outInstances) const
+{
+	outInstances.clear();
+	for (const auto& modelHandle : models) {
+		const AnimatedModel* model = modelHandle.get();
+		if (!model) continue;
+		if (model->hasSkin()) continue;
+
+		const Geometry* geometry = model->geometry_.get();
+		if (!geometry) continue;
+		if (!geometry->vertexBuffer.buffer || !geometry->indexBuffer.buffer) continue;
+
+		const uint64_t vbAddress = getBufferDeviceAddress(device_, geometry->vertexBuffer.buffer);
+		const uint64_t ibAddress = getBufferDeviceAddress(device_, geometry->indexBuffer.buffer);
+		if (vbAddress == 0 || ibAddress == 0) continue;
+
+		for (const auto* node : model->nodes_) {
+			appendOpaqueGpuEntriesByNode(
+				*model,
+				materialArray_,
+				node,
+				model->rootTransform_,
+				vbAddress,
+				ibAddress,
+				sizeof(Vertex),
+				nullptr,
+				&outInstances);
+		}
+	}
 }
 
 void SceneManager::assignModelResources(

@@ -2,6 +2,8 @@
 #include "BoundingBox.h"
 #include "gltfShaderStruct.h"
 #include "uuid.h"
+#include <cstddef>
+#include <type_traits>
 
 struct AnimatedModelNode;
 
@@ -57,6 +59,18 @@ struct Vertex
 	uchar4 blendIndex;
 	glm::vec4 blendWeight;
 };
+
+static_assert(std::is_standard_layout<Vertex>::value, "Vertex must be standard layout");
+static_assert(offsetof(Vertex, pos) == 0, "Vertex.pos offset mismatch");
+static_assert(offsetof(Vertex, normal) == 12, "Vertex.normal offset mismatch");
+static_assert(offsetof(Vertex, color) == 24, "Vertex.color offset mismatch");
+static_assert(offsetof(Vertex, uv) == 28, "Vertex.uv offset mismatch");
+static_assert(offsetof(Vertex, uv1) == 36, "Vertex.uv1 offset mismatch");
+static_assert(offsetof(Vertex, tangent) == 44, "Vertex.tangent offset mismatch");
+static_assert(offsetof(Vertex, tangent_w) == 56, "Vertex.tangent_w offset mismatch");
+static_assert(offsetof(Vertex, blendIndex) == 60, "Vertex.blendIndex offset mismatch");
+static_assert(offsetof(Vertex, blendWeight) == 64, "Vertex.blendWeight offset mismatch");
+static_assert(sizeof(Vertex) == 80, "Vertex size mismatch");
 
 class Geometry
 {

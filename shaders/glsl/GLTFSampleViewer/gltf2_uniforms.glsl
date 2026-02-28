@@ -13,103 +13,115 @@ layout (location = 4) in vec3 v_Normal;
 #endif
 #endif
 
+#define DECLARE_PBR_MATERIAL_FIELDS \
+    int u_BaseColorUVSet; \
+    int u_NormalUVSet; \
+    int u_MetallicRoughnessUVSet; \
+    int u_SheenColorUVSet; \
+    int u_SheenRoughnessUVSet; \
+    int u_ClearcoatUVSet; \
+    int u_ClearcoatRoughnessUVSet; \
+    int u_ClearcoatNormalUVSet; \
+    int u_OcclusionUVSet; \
+    int u_EmissiveUVSet; \
+    int u_TransmissionUVSet; \
+    int u_ThicknessUVSet; \
+    int u_IridescenceUVSet; \
+    int u_IridescenceThicknessUVSet; \
+    int u_DiffuseTransmissionUVSet; \
+    int u_DiffuseTransmissionColorUVSet; \
+    int u_AnisotropyUVSet; \
+    int u_BaseColorTexIndex; \
+    int u_NormalTexIndex; \
+    int u_MetallicRoughnessTexIndex; \
+    int u_SheenColorTexIndex; \
+    int u_SheenRoughnessTexIndex; \
+    int u_ClearcoatTexIndex; \
+    int u_ClearcoatRoughnessTexIndex; \
+    int u_ClearcoatNormalTexIndex; \
+    int u_OcclusionTexIndex; \
+    int u_EmissiveTexIndex; \
+    int u_TransmissionTexIndex; \
+    int u_ThicknessTexIndex; \
+    int u_IridescenceTexIndex; \
+    int u_IridescenceThicknessTexIndex; \
+    int u_DiffuseTransmissionTexIndex; \
+    int u_DiffuseTransmissionColorTexIndex; \
+    int u_AnisotropyTexIndex; \
+    int u_TexIndexPadding_0; \
+    int u_TexIndexPadding_1; \
+    int u_TexIndexPadding_2; \
+    float u_Ior; \
+    float u_AlphaCutoff; \
+    float u_NormalScale; \
+    mat3 u_BaseColorUVTransform; \
+    mat3 u_NormalUVTransform; \
+    mat3 u_MetallicRoughnessUVTransform; \
+    mat3 u_SheenColorUVTransform; \
+    mat3 u_SheenRoughnessUVTransform; \
+    mat3 u_ClearcoatUVTransform; \
+    mat3 u_ClearcoatRoughnessUVTransform; \
+    mat3 u_ClearcoatNormalUVTransform; \
+    mat3 u_OcclusionUVTransform; \
+    mat3 u_EmissiveUVTransform; \
+    mat3 u_TransmissionUVTransform; \
+    mat3 u_ThicknessUVTransform; \
+    mat3 u_IridescenceUVTransform; \
+    mat3 u_IridescenceThicknessUVTransform; \
+    mat3 u_DiffuseTransmissionUVTransform; \
+    mat3 u_DiffuseTransmissionColorUVTransform; \
+    mat3 u_AnisotropyUVTransform; \
+    vec4 u_BaseColorFactor; \
+    vec3 u_Anisotropy; \
+    float u_Dispersion; \
+    vec3 u_DiffuseTransmissionColorFactor; \
+    float u_DiffuseTransmissionFactor; \
+    float u_IridescenceIor; \
+    float u_IridescenceThicknessMinimum; \
+    float u_IridescenceThicknessMaximum; \
+    float u_IridescenceFactor; \
+    vec3 u_AttenuationColor; \
+    float u_AttenuationDistance; \
+    float u_ThicknessFactor; \
+    float u_TransmissionFactor; \
+    float u_RoughnessFactor; \
+    float u_MetallicFactor; \
+    vec3 u_EmissiveFactor; \
+    float u_EmissiveStrength; \
+    float u_OcclusionStrength; \
+    float u_ClearcoatNormalScale; \
+    float u_ClearcoatRoughnessFactor; \
+    float u_ClearcoatFactor; \
+    vec3 u_SheenColorFactor; \
+    float u_SheenRoughnessFactor; \
+    int u_AlphaMode; \
+    int u_mtl_padding_0; \
+    int u_mtl_padding_1; \
+    int u_mtl_padding_2;
+
+#if defined(GDR_INDIRECT)
+struct PbrMaterialUniforms
+{
+	DECLARE_PBR_MATERIAL_FIELDS
+};
+layout(std140, set = MATERIAL_SET, binding = MATERIAL_BINDING) readonly buffer PbrMaterialArrayBuffer
+{
+	PbrMaterialUniforms u_MaterialArray[];
+};
+layout(set = MATERIAL_SET, binding = GDR_TEXTURE_ARRAY_BINDING) uniform sampler2D u_TextureArray[];
+#include "gdr_structs.glsl"
+layout(std430, set = MATERIAL_SET, binding = GDR_PRIMITIVE_ARRAY_BINDING) readonly buffer PrimitiveArrayBuffer
+{
+	PrimitiveGpu u_PrimitiveArray[];
+};
+layout(std430, set = MATERIAL_SET, binding = GDR_INSTANCE_ARRAY_BINDING) readonly buffer InstanceArrayBuffer
+{
+	InstanceGpu u_InstanceArray[];
+};
+#else
 layout(std140, set = MATERIAL_SET, binding = MATERIAL_BINDING) readonly buffer PbrMaterialUniforms
 {
-    int u_BaseColorUVSet;
-    int u_NormalUVSet;
-    int u_MetallicRoughnessUVSet;
-    int u_SheenColorUVSet;
-    int u_SheenRoughnessUVSet;
-    int u_ClearcoatUVSet;
-    int u_ClearcoatRoughnessUVSet;
-    int u_ClearcoatNormalUVSet;
-    int u_OcclusionUVSet;
-    int u_EmissiveUVSet;
-    int u_TransmissionUVSet;
-    int u_ThicknessUVSet;
-    int u_IridescenceUVSet;
-    int u_IridescenceThicknessUVSet;
-    int u_DiffuseTransmissionUVSet;
-    int u_DiffuseTransmissionColorUVSet;
-    int u_AnisotropyUVSet;
-    int u_BaseColorTexIndex;
-    int u_NormalTexIndex;
-    int u_MetallicRoughnessTexIndex;
-    int u_SheenColorTexIndex;
-    int u_SheenRoughnessTexIndex;
-    int u_ClearcoatTexIndex;
-    int u_ClearcoatRoughnessTexIndex;
-    int u_ClearcoatNormalTexIndex;
-    int u_OcclusionTexIndex;
-    int u_EmissiveTexIndex;
-    int u_TransmissionTexIndex;
-    int u_ThicknessTexIndex;
-    int u_IridescenceTexIndex;
-    int u_IridescenceThicknessTexIndex;
-    int u_DiffuseTransmissionTexIndex;
-    int u_DiffuseTransmissionColorTexIndex;
-    int u_AnisotropyTexIndex;
-    int u_TexIndexPadding_0;
-    int u_TexIndexPadding_1;
-    int u_TexIndexPadding_2;
-    float u_Ior;
-    float u_AlphaCutoff;
-    float u_NormalScale;
-    
-    mat3 u_BaseColorUVTransform;
-    mat3 u_NormalUVTransform;
-    mat3 u_MetallicRoughnessUVTransform;
-    mat3 u_SheenColorUVTransform;
-    mat3 u_SheenRoughnessUVTransform;
-    mat3 u_ClearcoatUVTransform;
-    mat3 u_ClearcoatRoughnessUVTransform;
-    mat3 u_ClearcoatNormalUVTransform;
-    mat3 u_OcclusionUVTransform;
-    mat3 u_EmissiveUVTransform;
-    mat3 u_TransmissionUVTransform;
-    mat3 u_ThicknessUVTransform;
-    mat3 u_IridescenceUVTransform;
-    mat3 u_IridescenceThicknessUVTransform;
-    mat3 u_DiffuseTransmissionUVTransform;
-    mat3 u_DiffuseTransmissionColorUVTransform;
-    mat3 u_AnisotropyUVTransform;
-    
-    vec4 u_BaseColorFactor;
-    
-    vec3 u_Anisotropy;
-    float u_Dispersion;
-    
-    vec3 u_DiffuseTransmissionColorFactor;
-    float u_DiffuseTransmissionFactor;
-    
-    float u_IridescenceIor;
-    float u_IridescenceThicknessMinimum;
-    float u_IridescenceThicknessMaximum;
-    float u_IridescenceFactor;
-    
-    vec3 u_AttenuationColor;
-    float u_AttenuationDistance;
-    
-    float u_ThicknessFactor;
-    float u_TransmissionFactor;
-    float u_RoughnessFactor;
-    float u_MetallicFactor;
-    
-    vec3 u_EmissiveFactor;
-    float u_EmissiveStrength;
-    
-    float u_OcclusionStrength;
-    float u_ClearcoatNormalScale;
-    float u_ClearcoatRoughnessFactor;
-    float u_ClearcoatFactor;
-    
-    vec3 u_SheenColorFactor;
-    float u_SheenRoughnessFactor;
-    
-    int u_AlphaMode;
-    int u_mtl_padding_0;
-    int u_mtl_padding_1;
-    int u_mtl_padding_2;
+	DECLARE_PBR_MATERIAL_FIELDS
 };
 layout(set = MATERIAL_SET, binding = MTL_TEX_BASE_COLOR_BINDING) uniform sampler2D u_BaseColorSampler; 
 layout(set = MATERIAL_SET, binding = MTL_TEX_NORMAL_BINDING) uniform sampler2D u_NormalSampler;
@@ -128,6 +140,10 @@ layout(set = MATERIAL_SET, binding = MTL_TEX_IRIDESCENE_THICKNESS_BINDING) unifo
 layout(set = MATERIAL_SET, binding = MTL_TEX_DIFFUSE_TRANSIMISSION_BINDING) uniform sampler2D u_DiffuseTransmissionSampler;
 layout(set = MATERIAL_SET, binding = MTL_TEX_DIFFUSE_TRANSIMISSION_COLOR_BINDING) uniform sampler2D u_DiffuseTransmissionColorSampler;
 layout(set = MATERIAL_SET, binding = MTL_TEX_ANISOTROPY_BINDING) uniform sampler2D u_AnisotropySampler;
+#endif
+
+#include "gltf2_gdr_alias.glsl"
+#undef DECLARE_PBR_MATERIAL_FIELDS
 
 //#define HAS_DIFFUSE_MAP
 //#define HAS_SPECULAR_MAP

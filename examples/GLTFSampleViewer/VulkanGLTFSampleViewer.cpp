@@ -37,6 +37,7 @@ VulkanGLTFSampleViewer::VulkanGLTFSampleViewer()
 	debugLabel_ = std::make_unique<GLTFDebugLabelHelper>();
 	sceneResourceFactory_ = std::make_unique<SceneResourceFactory>();
 	sceneManager_ = std::make_unique<SceneManager>();
+	gpuDrivenResources_ = std::make_unique<GpuDrivenResources>();
 
 	modelFilleName_ = "ToyCar";
 	enviromentName_ = "neutral";
@@ -56,6 +57,7 @@ VulkanGLTFSampleViewer::~VulkanGLTFSampleViewer()
 {
 	destroyRenderGraph();
 	destroyRenderGraphSyncObjects();
+	if (gpuDrivenResources_) gpuDrivenResources_->destroy(device, descriptorPool);
 	if (pipelineMgr_) pipelineMgr_->destroy();
 	if (shaderMgr_) shaderMgr_->destroy();
 	shadowPass_.destroy(device, descriptorPool);
@@ -84,6 +86,38 @@ void VulkanGLTFSampleViewer::getEnabledFeatures()
 {
 	// Fill mode non solid is required for wireframe display
 	if (deviceFeatures.fillModeNonSolid) enabledFeatures.fillModeNonSolid = VK_TRUE;
+
+	gpuDrivenSupported_ = false;
+	gpuVulkan12Features_ = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES };
+	deviceCreatepNextChain = nullptr;
+
+	VkPhysicalDeviceVulkan12Features vulkan12Support{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES };
+	VkPhysicalDeviceFeatures2 features2{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 };
+	features2.pNext = &vulkan12Support;
+	vkGetPhysicalDeviceFeatures2(physicalDevice, &features2);
+
+	const bool hasRequiredDescriptorIndexing =
+		vulkan12Support.descriptorIndexing &&
+		vulkan12Support.runtimeDescriptorArray &&
+		vulkan12Support.descriptorBindingPartiallyBound &&
+		vulkan12Support.descriptorBindingVariableDescriptorCount &&
+		vulkan12Support.shaderSampledImageArrayNonUniformIndexing;
+	const bool hasBda = (vulkan12Support.bufferDeviceAddress == VK_TRUE);
+	const bool hasDrawIndirectCount = (vulkan12Support.drawIndirectCount == VK_TRUE);
+	if (hasBda && hasRequiredDescriptorIndexing && hasDrawIndirectCount)
+	{
+		gpuVulkan12Features_.descriptorIndexing = VK_TRUE;
+		gpuVulkan12Features_.bufferDeviceAddress = VK_TRUE;
+		gpuVulkan12Features_.runtimeDescriptorArray = VK_TRUE;
+		gpuVulkan12Features_.descriptorBindingPartiallyBound = VK_TRUE;
+		gpuVulkan12Features_.descriptorBindingVariableDescriptorCount = VK_TRUE;
+		gpuVulkan12Features_.shaderSampledImageArrayNonUniformIndexing = VK_TRUE;
+		gpuVulkan12Features_.drawIndirectCount = VK_TRUE;
+
+		deviceCreatepNextChain = &gpuVulkan12Features_;
+		gpuDrivenSupported_ = true;
+	}
+	if (deviceFeatures.shaderInt64) enabledFeatures.shaderInt64 = VK_TRUE;
 }
 std::string VulkanGLTFSampleViewer::getSampleShadersPath() const
 {
@@ -621,6 +655,9 @@ void VulkanGLTFSampleViewer::refreshSceneAfterModelReload(tinygltf::Model& gltfC
 		sceneModel->uploadSkinDescriptorSet2Gpu(writeDescriptorSet);
 	}
 	vkUpdateDescriptorSets(device, static_cast<uint32_t>(writeDescriptorSet.size()), writeDescriptorSet.data(), 0, nullptr);
+	if (gpuDrivenResources_ && gpuDrivenResources_->isReady() && gpuDrivenEnabled_ && gpuDrivenSupported_) {
+		gpuDrivenResources_->rebuildStaticResources(*sceneManager_, sceneModels_);
+	}
 	applyDebugLabelsToSceneResources();
 
 	if (graphNeedsRebuild) {
@@ -869,6 +906,7 @@ void VulkanGLTFSampleViewer::applyDebugLabelsToSceneResources()
 		const std::string baseName = "SceneModel." + std::to_string(i) + "." + (debugName ? *debugName : "Model");
 		labelModelResources(modelHandle, baseName);
 	}
+	if (gpuDrivenResources_) gpuDrivenResources_->applyDebugLabels(debugLabel_.get());
 }
 
 BoundingBox VulkanGLTFSampleViewer::getSceneBoundingBox() const
@@ -972,6 +1010,39 @@ void VulkanGLTFSampleViewer::preparePipelines()
 	}
 	SAFE_ASSERT(createShadowPassResources());
 	SAFE_ASSERT(createSmaaPassResources());
+
+	if (gpuDrivenResources_) {
+		gpuDrivenResources_->destroy(device, descriptorPool);
+	}
+	gpuDrivenEnabled_ = gpuDrivenSupported_;
+	if (gpuDrivenEnabled_ && gpuDrivenResources_) {
+		const std::array<VkDescriptorSetLayout, 3> sharedSetLayouts = {
+			enviroment_->descriptorSetLayout,
+			cameraFac_->descriptorSetLayout,
+			lightMgr_->descriptorSetLayout
+		};
+		const uint32_t maxTextureCount = std::max<uint32_t>(1u, sceneManager_ ? sceneManager_->textureArray().size() : 1u);
+		const bool created = gpuDrivenResources_->create(
+			device,
+			vulkanDevice,
+			descriptorPool,
+			mainPass_.renderPass,
+			pipelineCache,
+			sampleCount_,
+			(deviceFeatures.fillModeNonSolid == VK_TRUE),
+			sharedSetLayouts,
+			shaderMgr_.get(),
+			modelShaderMacros_,
+			constantValue_,
+			maxTextureCount);
+		if (!created) {
+			gpuDrivenEnabled_ = false;
+		}
+		else if (sceneManager_) {
+			gpuDrivenResources_->rebuildStaticResources(*sceneManager_, sceneModels_);
+			if (debugLabel_) gpuDrivenResources_->applyDebugLabels(debugLabel_.get());
+		}
+	}
 }
 #pragma endregion
 

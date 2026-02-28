@@ -3,5 +3,5 @@
 
 namespace gltfviewer
 {
-	static constexpr uint32_t kMaxFramesInFlight = 2u;
+	static constexpr uint32_t kMaxFramesInFlight = 1u;
 }

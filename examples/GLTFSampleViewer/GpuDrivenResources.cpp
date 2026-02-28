@@ -1,0 +1,583 @@
+#include "GpuDrivenResources.h"
+#include "GLTFDebugLabelHelper.h"
+#include "GLTFShaderManager.h"
+#include "SceneManager.h"
+#include <algorithm>
+
+namespace
+{
+void destroyBuffer(vks::Buffer& buffer)
+{
+	buffer.destroy();
+}
+
+VkDescriptorImageInfo makeDescriptorInfo(const vks::Texture2D& texture)
+{
+	if (texture.hasSRGBView()) return texture.sRGBDescriptor;
+	return texture.descriptor;
+}
+
+ShaderMacros buildGpuDrivenMacros(const ShaderMacros& baseMacros)
+{
+	ShaderMacros macros = baseMacros;
+	macros.set("GDR_INDIRECT", 1);
+	return macros;
+}
+}
+
+bool GpuDrivenResources::create(
+	VkDevice device,
+	vks::VulkanDevice* vulkanDevice,
+	VkDescriptorPool descriptorPool,
+	VkRenderPass renderPass,
+	VkPipelineCache pipelineCache,
+	VkSampleCountFlagBits sampleCount,
+	bool fillModeNonSolid,
+	const std::array<VkDescriptorSetLayout, 3>& sharedSetLayouts,
+	GLTFShaderManager* shaderMgr,
+	const ShaderMacros& baseMacros,
+	const ConstantValue& constants,
+	uint32_t maxTextureCount)
+{
+	device_ = device;
+	vulkanDevice_ = vulkanDevice;
+	maxTextureCount_ = std::max(1u, maxTextureCount);
+	textureDescriptorCount_ = 1;
+
+	if (!device_ || !vulkanDevice_ || !shaderMgr || !renderPass) return false;
+	if (!createDescriptorSetLayouts(maxTextureCount_)) return false;
+	if (!allocateDescriptorSets(descriptorPool)) return false;
+	for (uint32_t frameIndex = 0; frameIndex < kMaxFramesInFlight; ++frameIndex) {
+		if (!createOrResizePerFrameBuffers(vulkanDevice_, frameIndex, 1u)) return false;
+	}
+	if (!createPipelines(shaderMgr, baseMacros, constants, renderPass, pipelineCache, sampleCount, fillModeNonSolid, sharedSetLayouts)) return false;
+	return true;
+}
+
+void GpuDrivenResources::destroy(VkDevice device, VkDescriptorPool descriptorPool)
+{
+	(void)descriptorPool;
+	for (uint32_t frameIndex = 0; frameIndex < kMaxFramesInFlight; ++frameIndex) {
+		destroyFrameBuffers(frameIndex);
+	}
+	destroyBuffer(materialArrayBuffer_);
+	destroyBuffer(primitiveArrayBuffer_);
+	materialCapacity_ = 0;
+	primitiveCapacity_ = 0;
+	primitiveArrayCpu_.clear();
+	textureImageInfos_.clear();
+
+	vkSafeDestroyPipeline(device, computePipeline_);
+	vkSafeDestroyPipelineLayout(device, computePipelineLayout_);
+	vkSafeDestroyPipeline(device, graphicsPipelineSolid_);
+	vkSafeDestroyPipeline(device, graphicsPipelineWireframe_);
+	vkSafeDestroyPipeline(device, graphicsPipelineSolidLinear_);
+	vkSafeDestroyPipeline(device, graphicsPipelineWireframeLinear_);
+	vkSafeDestroyPipelineLayout(device, graphicsPipelineLayout_);
+	vkSafeDestroyDescriptorSetLayout(device, graphicsDescriptorSetLayout_);
+	vkSafeDestroyDescriptorSetLayout(device, computeDescriptorSetLayout_);
+
+	device_ = VK_NULL_HANDLE;
+	vulkanDevice_ = nullptr;
+}
+
+bool GpuDrivenResources::createDescriptorSetLayouts(uint32_t maxTextureCount)
+{
+	std::vector<VkDescriptorSetLayoutBinding> graphicsBindings = {
+		vks::initializers::descriptorSetLayoutBinding(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_FRAGMENT_BIT, MATERIAL_BINDING),
+		vks::initializers::descriptorSetLayoutBinding(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, GDR_INSTANCE_ARRAY_BINDING),
+		vks::initializers::descriptorSetLayoutBinding(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, GDR_PRIMITIVE_ARRAY_BINDING),
+		vks::initializers::descriptorSetLayoutBinding(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_FRAGMENT_BIT, GDR_TEXTURE_ARRAY_BINDING, maxTextureCount),
+	};
+	VkDescriptorSetLayoutBindingFlagsCreateInfo graphicsFlagsInfo{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO };
+	std::vector<VkDescriptorBindingFlags> graphicsBindingFlags = {
+		0,
+		0,
+		0,
+		VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT | VK_DESCRIPTOR_BINDING_VARIABLE_DESCRIPTOR_COUNT_BIT,
+	};
+	graphicsFlagsInfo.bindingCount = static_cast<uint32_t>(graphicsBindingFlags.size());
+	graphicsFlagsInfo.pBindingFlags = graphicsBindingFlags.data();
+	VkDescriptorSetLayoutCreateInfo graphicsLayoutCI = vks::initializers::descriptorSetLayoutCreateInfo(graphicsBindings.data(), static_cast<uint32_t>(graphicsBindings.size()));
+	graphicsLayoutCI.pNext = &graphicsFlagsInfo;
+	VK_CHECK_RESULT(vkCreateDescriptorSetLayout(device_, &graphicsLayoutCI, nullptr, &graphicsDescriptorSetLayout_));
+
+	std::vector<VkDescriptorSetLayoutBinding> computeBindings = {
+		vks::initializers::descriptorSetLayoutBinding(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_COMPUTE_BIT, GDR_PRIMITIVE_ARRAY_BINDING),
+		vks::initializers::descriptorSetLayoutBinding(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_COMPUTE_BIT, GDR_INSTANCE_ARRAY_BINDING),
+		vks::initializers::descriptorSetLayoutBinding(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_COMPUTE_BIT, GDR_INDIRECT_CMD_BINDING),
+		vks::initializers::descriptorSetLayoutBinding(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_COMPUTE_BIT, GDR_DRAW_COUNT_BINDING),
+	};
+	VkDescriptorSetLayoutCreateInfo computeLayoutCI = vks::initializers::descriptorSetLayoutCreateInfo(computeBindings.data(), static_cast<uint32_t>(computeBindings.size()));
+	VK_CHECK_RESULT(vkCreateDescriptorSetLayout(device_, &computeLayoutCI, nullptr, &computeDescriptorSetLayout_));
+	return true;
+}
+
+bool GpuDrivenResources::allocateDescriptorSets(VkDescriptorPool descriptorPool)
+{
+	std::array<VkDescriptorSetLayout, kMaxFramesInFlight> graphicsLayouts{};
+	graphicsLayouts.fill(graphicsDescriptorSetLayout_);
+	std::array<VkDescriptorSetLayout, kMaxFramesInFlight> computeLayouts{};
+	computeLayouts.fill(computeDescriptorSetLayout_);
+	std::array<uint32_t, kMaxFramesInFlight> variableCounts{};
+	variableCounts.fill(maxTextureCount_);
+
+	VkDescriptorSetVariableDescriptorCountAllocateInfo variableInfo{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_VARIABLE_DESCRIPTOR_COUNT_ALLOCATE_INFO };
+	variableInfo.descriptorSetCount = kMaxFramesInFlight;
+	variableInfo.pDescriptorCounts = variableCounts.data();
+
+	VkDescriptorSetAllocateInfo graphicsAllocInfo = vks::initializers::descriptorSetAllocateInfo(
+		descriptorPool,
+		graphicsLayouts.data(),
+		static_cast<uint32_t>(graphicsLayouts.size()));
+	graphicsAllocInfo.pNext = &variableInfo;
+	std::array<VkDescriptorSet, kMaxFramesInFlight> graphicsSets{};
+	VK_CHECK_RESULT(vkAllocateDescriptorSets(device_, &graphicsAllocInfo, graphicsSets.data()));
+
+	VkDescriptorSetAllocateInfo computeAllocInfo = vks::initializers::descriptorSetAllocateInfo(
+		descriptorPool,
+		computeLayouts.data(),
+		static_cast<uint32_t>(computeLayouts.size()));
+	std::array<VkDescriptorSet, kMaxFramesInFlight> computeSets{};
+	VK_CHECK_RESULT(vkAllocateDescriptorSets(device_, &computeAllocInfo, computeSets.data()));
+
+	for (uint32_t frameIndex = 0; frameIndex < kMaxFramesInFlight; ++frameIndex) {
+		frames_[frameIndex].graphicsDescriptorSet = graphicsSets[frameIndex];
+		frames_[frameIndex].computeDescriptorSet = computeSets[frameIndex];
+	}
+	return true;
+}
+
+bool GpuDrivenResources::createPipelines(
+	GLTFShaderManager* shaderMgr,
+	const ShaderMacros& baseMacros,
+	const ConstantValue& constants,
+	VkRenderPass renderPass,
+	VkPipelineCache pipelineCache,
+	VkSampleCountFlagBits sampleCount,
+	bool fillModeNonSolid,
+	const std::array<VkDescriptorSetLayout, 3>& sharedSetLayouts)
+{
+	std::array<VkDescriptorSetLayout, 4> graphicsSetLayouts = {
+		sharedSetLayouts[0],
+		sharedSetLayouts[1],
+		sharedSetLayouts[2],
+		graphicsDescriptorSetLayout_,
+	};
+	VkPipelineLayoutCreateInfo graphicsLayoutCI = vks::initializers::pipelineLayoutCreateInfo(
+		graphicsSetLayouts.data(),
+		static_cast<uint32_t>(graphicsSetLayouts.size()));
+	VkPushConstantRange graphicsPushRange = vks::initializers::pushConstantRange(
+		VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+		sizeof(PushConsts),
+		0);
+	graphicsLayoutCI.pushConstantRangeCount = 1;
+	graphicsLayoutCI.pPushConstantRanges = &graphicsPushRange;
+	VK_CHECK_RESULT(vkCreatePipelineLayout(device_, &graphicsLayoutCI, nullptr, &graphicsPipelineLayout_));
+
+	VkPipelineLayoutCreateInfo computeLayoutCI = vks::initializers::pipelineLayoutCreateInfo(&computeDescriptorSetLayout_, 1);
+	VkPushConstantRange computePushRange = vks::initializers::pushConstantRange(
+		VK_SHADER_STAGE_COMPUTE_BIT,
+		sizeof(GpuCullPushConstants),
+		0);
+	computeLayoutCI.pushConstantRangeCount = 1;
+	computeLayoutCI.pPushConstantRanges = &computePushRange;
+	VK_CHECK_RESULT(vkCreatePipelineLayout(device_, &computeLayoutCI, nullptr, &computePipelineLayout_));
+
+	ShaderMacros macros = buildGpuDrivenMacros(baseMacros);
+	VkPipelineShaderStageCreateInfo vertStage = shaderMgr->loadShaderStage("gltf_gdr.vert", macros);
+	VkPipelineShaderStageCreateInfo fragStage = shaderMgr->loadShaderStage("gltf2.frag", macros);
+	std::array<VkPipelineShaderStageCreateInfo, 2> graphicsStages = { vertStage, fragStage };
+
+	std::vector<VkSpecializationMapEntry> entries;
+	entries.reserve(ConstantValue::kCount);
+	for (size_t constantId = 0; constantId < ConstantValue::kCount; ++constantId) {
+		entries.push_back(vks::initializers::specializationMapEntry(
+			static_cast<uint32_t>(constantId),
+			static_cast<uint32_t>(sizeof(int) * constantId),
+			sizeof(int)));
+	}
+	VkPipelineVertexInputStateCreateInfo vertexInputStateCI = vks::initializers::pipelineVertexInputStateCreateInfo();
+	VkPipelineInputAssemblyStateCreateInfo inputAssemblyStateCI = vks::initializers::pipelineInputAssemblyStateCreateInfo(VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, 0, VK_FALSE);
+	VkPipelineRasterizationStateCreateInfo rasterizationStateCI = vks::initializers::pipelineRasterizationStateCreateInfo(VK_POLYGON_MODE_FILL, VK_CULL_MODE_BACK_BIT, VK_FRONT_FACE_COUNTER_CLOCKWISE, 0);
+	VkPipelineColorBlendAttachmentState blendAttachmentStateCI = vks::initializers::pipelineColorBlendAttachmentState(0xf, VK_FALSE);
+	VkPipelineColorBlendStateCreateInfo colorBlendStateCI = vks::initializers::pipelineColorBlendStateCreateInfo(1, &blendAttachmentStateCI);
+	VkPipelineDepthStencilStateCreateInfo depthStencilStateCI = vks::initializers::pipelineDepthStencilStateCreateInfo(VK_TRUE, VK_TRUE, VK_COMPARE_OP_LESS_OR_EQUAL);
+	VkPipelineViewportStateCreateInfo viewportStateCI = vks::initializers::pipelineViewportStateCreateInfo(1, 1, 0);
+	VkPipelineMultisampleStateCreateInfo multisampleStateCI = vks::initializers::pipelineMultisampleStateCreateInfo(sampleCount, 0);
+	const std::vector<VkDynamicState> dynamicStateEnables = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR };
+	VkPipelineDynamicStateCreateInfo dynamicStateCI = vks::initializers::pipelineDynamicStateCreateInfo(dynamicStateEnables.data(), static_cast<uint32_t>(dynamicStateEnables.size()), 0);
+
+	VkGraphicsPipelineCreateInfo graphicsPipelineCI = vks::initializers::pipelineCreateInfo(graphicsPipelineLayout_, renderPass, 0);
+	graphicsPipelineCI.pVertexInputState = &vertexInputStateCI;
+	graphicsPipelineCI.pInputAssemblyState = &inputAssemblyStateCI;
+	graphicsPipelineCI.pRasterizationState = &rasterizationStateCI;
+	graphicsPipelineCI.pColorBlendState = &colorBlendStateCI;
+	graphicsPipelineCI.pMultisampleState = &multisampleStateCI;
+	graphicsPipelineCI.pViewportState = &viewportStateCI;
+	graphicsPipelineCI.pDepthStencilState = &depthStencilStateCI;
+	graphicsPipelineCI.pDynamicState = &dynamicStateCI;
+	graphicsPipelineCI.stageCount = static_cast<uint32_t>(graphicsStages.size());
+	graphicsPipelineCI.pStages = graphicsStages.data();
+
+	auto createGraphicsForConstants = [&](const ConstantValue& pipelineConstants, VkPipeline& outSolid, VkPipeline& outWireframe) {
+		VkSpecializationInfo specInfo = vks::initializers::specializationInfo(entries, pipelineConstants.byteSize(), pipelineConstants.data());
+		graphicsStages[1].pSpecializationInfo = &specInfo;
+
+		rasterizationStateCI.polygonMode = VK_POLYGON_MODE_FILL;
+		VK_CHECK_RESULT(vkCreateGraphicsPipelines(device_, pipelineCache, 1, &graphicsPipelineCI, nullptr, &outSolid));
+		if (fillModeNonSolid) {
+			rasterizationStateCI.polygonMode = VK_POLYGON_MODE_LINE;
+			VK_CHECK_RESULT(vkCreateGraphicsPipelines(device_, pipelineCache, 1, &graphicsPipelineCI, nullptr, &outWireframe));
+		}
+	};
+	createGraphicsForConstants(constants, graphicsPipelineSolid_, graphicsPipelineWireframe_);
+
+	ConstantValue linearConstants = constants;
+	linearConstants.toneMap() = TONEMAP_LINEAR;
+	createGraphicsForConstants(linearConstants, graphicsPipelineSolidLinear_, graphicsPipelineWireframeLinear_);
+
+	VkPipelineShaderStageCreateInfo computeStage = shaderMgr->loadShaderStage("gdr_cull.comp", macros);
+	VkComputePipelineCreateInfo computeCI{ VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO };
+	computeCI.layout = computePipelineLayout_;
+	computeCI.stage = computeStage;
+	VK_CHECK_RESULT(vkCreateComputePipelines(device_, pipelineCache, 1, &computeCI, nullptr, &computePipeline_));
+	return true;
+}
+
+bool GpuDrivenResources::createOrResizeStaticBuffers(vks::VulkanDevice* vulkanDevice, size_t materialCount, size_t primitiveCount)
+{
+	const size_t safeMaterialCount = std::max<size_t>(1, materialCount);
+	const size_t safePrimitiveCount = std::max<size_t>(1, primitiveCount);
+
+	if (materialCapacity_ < safeMaterialCount || !materialArrayBuffer_.buffer) {
+		destroyBuffer(materialArrayBuffer_);
+		materialCapacity_ = safeMaterialCount;
+		VK_CHECK_RESULT(vulkanDevice->createBuffer(
+			VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+			VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+			&materialArrayBuffer_,
+			materialCapacity_ * sizeof(PbrMaterialUniforms)));
+		VK_CHECK_RESULT(materialArrayBuffer_.map());
+	}
+
+	if (primitiveCapacity_ < safePrimitiveCount || !primitiveArrayBuffer_.buffer) {
+		destroyBuffer(primitiveArrayBuffer_);
+		primitiveCapacity_ = safePrimitiveCount;
+		VK_CHECK_RESULT(vulkanDevice->createBuffer(
+			VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+			VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+			&primitiveArrayBuffer_,
+			primitiveCapacity_ * sizeof(PrimitiveGpu)));
+		VK_CHECK_RESULT(primitiveArrayBuffer_.map());
+	}
+	return true;
+}
+
+bool GpuDrivenResources::createOrResizePerFrameBuffers(vks::VulkanDevice* vulkanDevice, uint32_t frameIndex, size_t instanceCount)
+{
+	if (frameIndex >= kMaxFramesInFlight) return false;
+	FrameData& frame = frames_[frameIndex];
+	const size_t safeInstanceCount = std::max<size_t>(1, instanceCount);
+	const VkDeviceSize instanceBytes = static_cast<VkDeviceSize>(safeInstanceCount * sizeof(InstanceGpu));
+	const VkDeviceSize indirectBytes = static_cast<VkDeviceSize>(safeInstanceCount * sizeof(VkDrawIndirectCommand));
+	const VkDeviceSize drawCountBytes = static_cast<VkDeviceSize>(sizeof(uint32_t));
+
+	if (!frame.instanceArrayBuffer.buffer || frame.instanceArrayBuffer.size < instanceBytes) {
+		destroyBuffer(frame.instanceArrayBuffer);
+		VK_CHECK_RESULT(vulkanDevice->createBuffer(
+			VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+			VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+			&frame.instanceArrayBuffer,
+			instanceBytes));
+		VK_CHECK_RESULT(frame.instanceArrayBuffer.map());
+	}
+
+	if (!frame.indirectCmdBuffer.buffer || frame.indirectCmdBuffer.size < indirectBytes) {
+		destroyBuffer(frame.indirectCmdBuffer);
+		VK_CHECK_RESULT(vulkanDevice->createBuffer(
+			VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,
+			VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+			&frame.indirectCmdBuffer,
+			indirectBytes));
+		VK_CHECK_RESULT(frame.indirectCmdBuffer.map());
+	}
+
+	if (!frame.drawCountBuffer.buffer || frame.drawCountBuffer.size < drawCountBytes) {
+		destroyBuffer(frame.drawCountBuffer);
+		VK_CHECK_RESULT(vulkanDevice->createBuffer(
+			VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,
+			VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+			&frame.drawCountBuffer,
+			drawCountBytes));
+		VK_CHECK_RESULT(frame.drawCountBuffer.map());
+	}
+	return true;
+}
+
+void GpuDrivenResources::destroyFrameBuffers(uint32_t frameIndex)
+{
+	if (frameIndex >= kMaxFramesInFlight) return;
+	FrameData& frame = frames_[frameIndex];
+	destroyBuffer(frame.instanceArrayBuffer);
+	destroyBuffer(frame.indirectCmdBuffer);
+	destroyBuffer(frame.drawCountBuffer);
+	frame.graphicsDescriptorSet = VK_NULL_HANDLE;
+	frame.computeDescriptorSet = VK_NULL_HANDLE;
+	frame.instanceCount = 0;
+}
+
+void GpuDrivenResources::uploadMaterialArray(SceneManager& sceneManager)
+{
+	std::vector<PbrMaterialUniforms> materials;
+	const auto& materialArray = sceneManager.materialArray().materials();
+	if (materialArray.empty()) {
+		materials.resize(1);
+		materials[0] = PbrMaterialUniforms{};
+	} else {
+		materials.resize(materialArray.size());
+		for (size_t i = 0; i < materialArray.size(); ++i) {
+			materials[i] = materialArray[i].properties.params;
+		}
+	}
+	materialArrayBuffer_.copyTo(materials.data(), static_cast<VkDeviceSize>(materials.size() * sizeof(PbrMaterialUniforms)));
+}
+
+void GpuDrivenResources::uploadPrimitiveArray()
+{
+	if (primitiveArrayCpu_.empty()) {
+		PrimitiveGpu dummy{};
+		primitiveArrayBuffer_.copyTo(&dummy, sizeof(dummy));
+		return;
+	}
+	primitiveArrayBuffer_.copyTo(primitiveArrayCpu_.data(), static_cast<VkDeviceSize>(primitiveArrayCpu_.size() * sizeof(PrimitiveGpu)));
+}
+
+void GpuDrivenResources::updateDescriptorSets(SceneManager& sceneManager)
+{
+	textureImageInfos_.clear();
+	VkDescriptorImageInfo fallbackTextureInfo{};
+	bool hasFallbackTexture = false;
+	for (const auto& texture : sceneManager.textureArray().textures()) {
+		VkDescriptorImageInfo info = makeDescriptorInfo(texture);
+		if (info.imageView != VK_NULL_HANDLE && info.sampler != VK_NULL_HANDLE) {
+			if (!hasFallbackTexture) {
+				fallbackTextureInfo = info;
+				hasFallbackTexture = true;
+			}
+			textureImageInfos_.push_back(info);
+		}
+	}
+	if (!hasFallbackTexture) {
+		fallbackTextureInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+		fallbackTextureInfo.imageView = VK_NULL_HANDLE;
+		fallbackTextureInfo.sampler = VK_NULL_HANDLE;
+	}
+	if (textureImageInfos_.empty()) textureImageInfos_.push_back(fallbackTextureInfo);
+	textureDescriptorCount_ = static_cast<uint32_t>(std::clamp<size_t>(std::max<size_t>(1, textureImageInfos_.size()), 1, maxTextureCount_));
+
+	std::vector<VkWriteDescriptorSet> writes;
+	writes.reserve(kMaxFramesInFlight * 8);
+	for (uint32_t frameIndex = 0; frameIndex < kMaxFramesInFlight; ++frameIndex) {
+		FrameData& frame = frames_[frameIndex];
+		if (!frame.graphicsDescriptorSet || !frame.computeDescriptorSet) continue;
+
+		writes.push_back(vks::initializers::writeDescriptorSet(
+			frame.graphicsDescriptorSet,
+			VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+			MATERIAL_BINDING,
+			&materialArrayBuffer_.descriptor));
+
+		VkWriteDescriptorSet textureWrite = vks::initializers::writeDescriptorSet(
+			frame.graphicsDescriptorSet,
+			VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+			GDR_TEXTURE_ARRAY_BINDING,
+			textureImageInfos_.data(),
+			textureDescriptorCount_);
+		textureWrite.descriptorCount = textureDescriptorCount_;
+		writes.push_back(textureWrite);
+
+		writes.push_back(vks::initializers::writeDescriptorSet(
+			frame.graphicsDescriptorSet,
+			VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+			GDR_PRIMITIVE_ARRAY_BINDING,
+			&primitiveArrayBuffer_.descriptor));
+		writes.push_back(vks::initializers::writeDescriptorSet(
+			frame.graphicsDescriptorSet,
+			VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+			GDR_INSTANCE_ARRAY_BINDING,
+			&frame.instanceArrayBuffer.descriptor));
+
+		writes.push_back(vks::initializers::writeDescriptorSet(
+			frame.computeDescriptorSet,
+			VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+			GDR_PRIMITIVE_ARRAY_BINDING,
+			&primitiveArrayBuffer_.descriptor));
+		writes.push_back(vks::initializers::writeDescriptorSet(
+			frame.computeDescriptorSet,
+			VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+			GDR_INSTANCE_ARRAY_BINDING,
+			&frame.instanceArrayBuffer.descriptor));
+		writes.push_back(vks::initializers::writeDescriptorSet(
+			frame.computeDescriptorSet,
+			VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+			GDR_INDIRECT_CMD_BINDING,
+			&frame.indirectCmdBuffer.descriptor));
+		writes.push_back(vks::initializers::writeDescriptorSet(
+			frame.computeDescriptorSet,
+			VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+			GDR_DRAW_COUNT_BINDING,
+			&frame.drawCountBuffer.descriptor));
+	}
+
+	if (!writes.empty()) vkUpdateDescriptorSets(device_, static_cast<uint32_t>(writes.size()), writes.data(), 0, nullptr);
+}
+
+bool GpuDrivenResources::rebuildStaticResources(SceneManager& sceneManager, const std::vector<HAnimatedModel>& models)
+{
+	sceneManager.buildPrimitiveGpuArray(models, primitiveArrayCpu_);
+	if (!createOrResizeStaticBuffers(vulkanDevice_, sceneManager.materialArray().size(), primitiveArrayCpu_.size())) return false;
+	uploadMaterialArray(sceneManager);
+	uploadPrimitiveArray();
+	updateDescriptorSets(sceneManager);
+	return true;
+}
+
+bool GpuDrivenResources::updatePerFrameResources(uint32_t frameIndex, SceneManager& sceneManager, const std::vector<HAnimatedModel>& models)
+{
+	if (frameIndex >= kMaxFramesInFlight) return false;
+
+	std::vector<InstanceGpu> instances;
+	sceneManager.buildInstanceGpuArrayOpaque(models, instances);
+
+	FrameData& frame = frames_[frameIndex];
+	const bool needResize = !frame.instanceArrayBuffer.buffer
+		|| frame.instanceArrayBuffer.size < VkDeviceSize(std::max<size_t>(1, instances.size()) * sizeof(InstanceGpu))
+		|| !frame.indirectCmdBuffer.buffer
+		|| frame.indirectCmdBuffer.size < VkDeviceSize(std::max<size_t>(1, instances.size()) * sizeof(VkDrawIndirectCommand))
+		|| !frame.drawCountBuffer.buffer;
+
+	if (!createOrResizePerFrameBuffers(vulkanDevice_, frameIndex, instances.size())) return false;
+	if (needResize) updateDescriptorSets(sceneManager);
+
+	frame.instanceCount = static_cast<uint32_t>(instances.size());
+	if (!instances.empty()) {
+		frame.instanceArrayBuffer.copyTo(instances.data(), static_cast<VkDeviceSize>(instances.size() * sizeof(InstanceGpu)));
+	}
+
+	uint32_t zeroCount = 0;
+	frame.drawCountBuffer.copyTo(&zeroCount, sizeof(uint32_t));
+	return true;
+}
+
+bool GpuDrivenResources::isReady() const
+{
+	return graphicsPipelineSolid_ != VK_NULL_HANDLE
+		&& computePipeline_ != VK_NULL_HANDLE
+		&& graphicsPipelineLayout_ != VK_NULL_HANDLE
+		&& computePipelineLayout_ != VK_NULL_HANDLE
+		&& graphicsDescriptorSetLayout_ != VK_NULL_HANDLE
+		&& computeDescriptorSetLayout_ != VK_NULL_HANDLE;
+}
+
+bool GpuDrivenResources::hasDrawableInstances(uint32_t frameIndex) const
+{
+	if (frameIndex >= kMaxFramesInFlight) return false;
+	return frames_[frameIndex].instanceCount > 0;
+}
+
+uint32_t GpuDrivenResources::getInstanceCount(uint32_t frameIndex) const
+{
+	if (frameIndex >= kMaxFramesInFlight) return 0;
+	return frames_[frameIndex].instanceCount;
+}
+
+uint32_t GpuDrivenResources::getMaxDrawCount(uint32_t frameIndex) const
+{
+	if (frameIndex >= kMaxFramesInFlight) return 0;
+	const FrameData& frame = frames_[frameIndex];
+	if (!frame.indirectCmdBuffer.buffer) return 0;
+	return static_cast<uint32_t>(frame.indirectCmdBuffer.size / sizeof(VkDrawIndirectCommand));
+}
+
+VkBuffer GpuDrivenResources::getIndirectCmdBuffer(uint32_t frameIndex) const
+{
+	if (frameIndex >= kMaxFramesInFlight) return VK_NULL_HANDLE;
+	return frames_[frameIndex].indirectCmdBuffer.buffer;
+}
+
+VkBuffer GpuDrivenResources::getDrawCountBuffer(uint32_t frameIndex) const
+{
+	if (frameIndex >= kMaxFramesInFlight) return VK_NULL_HANDLE;
+	return frames_[frameIndex].drawCountBuffer.buffer;
+}
+
+VkDeviceSize GpuDrivenResources::getIndirectCmdStride() const
+{
+	return sizeof(VkDrawIndirectCommand);
+}
+
+VkDescriptorSet GpuDrivenResources::getGraphicsDescriptorSet(uint32_t frameIndex) const
+{
+	if (frameIndex >= kMaxFramesInFlight) return VK_NULL_HANDLE;
+	return frames_[frameIndex].graphicsDescriptorSet;
+}
+
+VkDescriptorSet GpuDrivenResources::getComputeDescriptorSet(uint32_t frameIndex) const
+{
+	if (frameIndex >= kMaxFramesInFlight) return VK_NULL_HANDLE;
+	return frames_[frameIndex].computeDescriptorSet;
+}
+
+VkPipelineLayout GpuDrivenResources::getGraphicsPipelineLayout() const
+{
+	return graphicsPipelineLayout_;
+}
+
+VkPipeline GpuDrivenResources::getGraphicsPipeline(bool wireframe, bool linearToneMap) const
+{
+	if (linearToneMap) {
+		if (wireframe && graphicsPipelineWireframeLinear_) return graphicsPipelineWireframeLinear_;
+		if (graphicsPipelineSolidLinear_) return graphicsPipelineSolidLinear_;
+	}
+	if (wireframe && graphicsPipelineWireframe_) return graphicsPipelineWireframe_;
+	return graphicsPipelineSolid_;
+}
+
+VkPipelineLayout GpuDrivenResources::getComputePipelineLayout() const
+{
+	return computePipelineLayout_;
+}
+
+VkPipeline GpuDrivenResources::getComputePipeline() const
+{
+	return computePipeline_;
+}
+
+const std::vector<PrimitiveGpu>& GpuDrivenResources::primitiveArrayCpu() const
+{
+	return primitiveArrayCpu_;
+}
+
+void GpuDrivenResources::applyDebugLabels(const GLTFDebugLabelHelper* debugLabel) const
+{
+	if (!debugLabel) return;
+	debugLabel->setDescriptorSetLayout(graphicsDescriptorSetLayout_, "GDR.DescriptorSetLayout.Graphics");
+	debugLabel->setDescriptorSetLayout(computeDescriptorSetLayout_, "GDR.DescriptorSetLayout.Compute");
+	debugLabel->setPipelineLayout(graphicsPipelineLayout_, "GDR.PipelineLayout.Graphics");
+	debugLabel->setPipelineLayout(computePipelineLayout_, "GDR.PipelineLayout.Compute");
+	debugLabel->setPipeline(graphicsPipelineSolid_, "GDR.Pipeline.Graphics.Solid");
+	debugLabel->setPipeline(graphicsPipelineWireframe_, "GDR.Pipeline.Graphics.Wireframe");
+	debugLabel->setPipeline(graphicsPipelineSolidLinear_, "GDR.Pipeline.Graphics.Linear.Solid");
+	debugLabel->setPipeline(graphicsPipelineWireframeLinear_, "GDR.Pipeline.Graphics.Linear.Wireframe");
+	debugLabel->setPipeline(computePipeline_, "GDR.Pipeline.Compute.Cull");
+
+	debugLabel->setBuffer(materialArrayBuffer_.buffer, "GDR.Buffer.MaterialArray");
+	debugLabel->setBuffer(primitiveArrayBuffer_.buffer, "GDR.Buffer.PrimitiveArray");
+	for (uint32_t frameIndex = 0; frameIndex < kMaxFramesInFlight; ++frameIndex) {
+		const FrameData& frame = frames_[frameIndex];
+		debugLabel->setBuffer(frame.instanceArrayBuffer.buffer, "GDR.Buffer.InstanceArray." + std::to_string(frameIndex));
+		debugLabel->setBuffer(frame.indirectCmdBuffer.buffer, "GDR.Buffer.IndirectCmd." + std::to_string(frameIndex));
+		debugLabel->setBuffer(frame.drawCountBuffer.buffer, "GDR.Buffer.DrawCount." + std::to_string(frameIndex));
+	}
+}

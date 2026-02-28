@@ -67,6 +67,11 @@ void GLTFDebugLabelHelper::setPipelineLayout(VkPipelineLayout pipelineLayout, co
 	setObjectName(reinterpret_cast<uint64_t>(pipelineLayout), VK_OBJECT_TYPE_PIPELINE_LAYOUT, name);
 }
 
+void GLTFDebugLabelHelper::setDescriptorSetLayout(VkDescriptorSetLayout descriptorSetLayout, const std::string& name) const
+{
+	setObjectName(reinterpret_cast<uint64_t>(descriptorSetLayout), VK_OBJECT_TYPE_DESCRIPTOR_SET_LAYOUT, name);
+}
+
 void GLTFDebugLabelHelper::setTexture(const vks::Texture& texture, const std::string& name) const
 {
 	if (!texture) return;
