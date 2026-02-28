@@ -1,4 +1,5 @@
 ﻿#include "VulkanGLTFSampleViewer.h"
+#include "StringHelper.h"
 #include "RenderGraph/FrameGraph.hpp"
 #include "RenderGraph/FrameGraphFunctions.hpp"
 #include "RenderGraph/GraphContext.hpp"
@@ -393,16 +394,31 @@ void VulkanGLTFSampleViewer::recordRenderGraphOpaquePass(VkCommandBuffer cmd)
 		vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, wireframe_ ? mpipe.wireframe : mpipe.solid);
 		vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, mpipe.layout, ENVIROMENT_SET, descriptorSets.size(), descriptorSets.data(), 0, nullptr);
 	};
-	auto func_draw = [&](Drawable& drawable, const GLTFPipelineSet& mpipe) {
+	auto func_drawWithLabel = [&](Drawable& drawable, const GLTFPipelineSet& mpipe, const std::string& drawLabel) {
+		if (debugLabel_) debugLabel_->beginCmdLabel(cmd, drawLabel);
 		drawable.draw(cmd, mpipe.layout);
+		if (debugLabel_) debugLabel_->endCmdLabel(cmd);
 	};
 	auto func_drawModelQueues = [&](const GLTFPipelineSet& mpipe) {
 		func_bindPipeline(mpipe);
-		for (auto& batch : sceneBatches) {
+		for (size_t batchIndex = 0; batchIndex < sceneBatches.size(); ++batchIndex) {
+			auto& batch = sceneBatches[batchIndex];
 			if (!batch.model) continue;
 			if (!func_bindVboIbo(*batch.model)) continue;
-			for (auto& drawable : batch.drawables.opaqueQueue_) func_draw(drawable, mpipe);
-			for (auto& drawable : batch.drawables.transparentQueue_) func_draw(drawable, mpipe);
+
+			const std::string modelName = batch.model->debugName_.empty()
+				? ("Model." + std::to_string(batchIndex))
+				: batch.model->debugName_;
+			for (size_t drawIndex = 0; drawIndex < batch.drawables.opaqueQueue_.size(); ++drawIndex) {
+				Drawable& drawable = batch.drawables.opaqueQueue_[drawIndex];
+				const std::string label = vks::StringHelper::strFormat("RGOpaquePass.Draw.%s.Opaque.%zu", modelName.c_str(), drawIndex);
+				func_drawWithLabel(drawable, mpipe, label);
+			}
+			for (size_t drawIndex = 0; drawIndex < batch.drawables.transparentQueue_.size(); ++drawIndex) {
+				Drawable& drawable = batch.drawables.transparentQueue_[drawIndex];
+				const std::string label = vks::StringHelper::strFormat("RGOpaquePass.Draw.%s.Transparent.%zu", modelName.c_str(), drawIndex);
+				func_drawWithLabel(drawable, mpipe, label);
+			}
 		}
 	};
 
@@ -419,8 +435,13 @@ void VulkanGLTFSampleViewer::recordRenderGraphOpaquePass(VkCommandBuffer cmd)
 	{
 		if (showEnviromentMap_) {
 			func_bindPipeline(*sky_linear_pipe);
-			if (!func_bindVboIbo(*skyBox_)) return;
-			for (auto& drawable : skyDQG.opaqueQueue_) func_draw(drawable, *sky_linear_pipe);
+			if (func_bindVboIbo(*skyBox_)) {
+				for (size_t drawIndex = 0; drawIndex < skyDQG.opaqueQueue_.size(); ++drawIndex) {
+					Drawable& drawable = skyDQG.opaqueQueue_[drawIndex];
+					const std::string label = vks::StringHelper::strFormat("RGOpaquePass.Draw.Skybox.Opaque.%zu", drawIndex);
+					func_drawWithLabel(drawable, *sky_linear_pipe, label);
+				}
+			}
 		}
 		func_drawModelQueues(*mdl_linear_pipe);
 	}
@@ -521,8 +542,10 @@ void VulkanGLTFSampleViewer::recordRenderGraphMainScenePass(VkCommandBuffer cmd,
 		vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, wireframe_ ? mpipe.wireframe : mpipe.solid);
 		vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, mpipe.layout, ENVIROMENT_SET, descriptorSets.size(), descriptorSets.data(), 0, nullptr);
 	};
-	auto func_draw = [&](Drawable& drawable, const GLTFPipelineSet& mpipe) {
+	auto func_drawWithLabel = [&](Drawable& drawable, const GLTFPipelineSet& mpipe, const std::string& drawLabel) {
+		if (debugLabel_) debugLabel_->beginCmdLabel(cmd, drawLabel);
 		drawable.draw(cmd, mpipe.layout);
+		if (debugLabel_) debugLabel_->endCmdLabel(cmd);
 	};
 
 	auto recordMainScene = [&](VkRenderPass targetPass, VkFramebuffer targetFb, const std::string& caption, bool withOverlay) {
@@ -540,7 +563,11 @@ void VulkanGLTFSampleViewer::recordRenderGraphMainScenePass(VkCommandBuffer cmd,
 			if (showEnviromentMap_) {
 				func_bindPipeline(*activeSkyPipe);
 				if (!func_bindVboIbo(*skyBox_)) return;
-				for (auto& drawable : skyDQG.opaqueQueue_) func_draw(drawable, *activeSkyPipe);
+				for (size_t drawIndex = 0; drawIndex < skyDQG.opaqueQueue_.size(); ++drawIndex) {
+					Drawable& drawable = skyDQG.opaqueQueue_[drawIndex];
+					const std::string label = vks::StringHelper::strFormat("%s.Draw.Skybox.Opaque.%zu", caption.c_str(), drawIndex);
+					func_drawWithLabel(drawable, *activeSkyPipe, label);
+				}
 			}
 
 			if (useGpuDrivenOpaque) {
@@ -566,6 +593,7 @@ void VulkanGLTFSampleViewer::recordRenderGraphMainScenePass(VkCommandBuffer cmd,
 						gdrDescriptorSets.data(),
 						0,
 						nullptr);
+					if (debugLabel_) debugLabel_->beginCmdLabel(cmd, vks::StringHelper::strFormat("%s.Draw.GpuDrivenIndirectCount", caption.c_str()));
 					vkCmdDrawIndirectCount(
 						cmd,
 						indirectBuffer,
@@ -574,19 +602,36 @@ void VulkanGLTFSampleViewer::recordRenderGraphMainScenePass(VkCommandBuffer cmd,
 						0,
 						maxDrawCount,
 						static_cast<uint32_t>(gpuDrivenResources_->getIndirectCmdStride()));
+					if (debugLabel_) debugLabel_->endCmdLabel(cmd);
 				}
 			}
 
 			func_bindPipeline(*activeMdlPipe);
-			for (auto& batch : sceneBatches) {
+			for (size_t batchIndex = 0; batchIndex < sceneBatches.size(); ++batchIndex) {
+				auto& batch = sceneBatches[batchIndex];
 				if (!batch.model) continue;
 				if (!func_bindVboIbo(*batch.model)) continue;
+				const std::string modelName = batch.model->debugName_.empty()
+					? ("Model." + std::to_string(batchIndex))
+					: batch.model->debugName_;
 				const bool drawOpaqueInLegacy = (!useGpuDrivenOpaque) || batch.model->hasSkin();
 				if (drawOpaqueInLegacy) {
-					for (auto& drawable : batch.drawables.opaqueQueue_) func_draw(drawable, *activeMdlPipe);
+					for (size_t drawIndex = 0; drawIndex < batch.drawables.opaqueQueue_.size(); ++drawIndex) {
+						Drawable& drawable = batch.drawables.opaqueQueue_[drawIndex];
+						const std::string label = vks::StringHelper::strFormat("%s.Draw.%s.Opaque.%zu", caption.c_str(), modelName.c_str(), drawIndex);
+						func_drawWithLabel(drawable, *activeMdlPipe, label);
+					}
 				}
-				for (auto& drawable : batch.drawables.transmissionQueue_) func_draw(drawable, *activeMdlPipe);
-				for (auto& drawable : batch.drawables.transparentQueue_) func_draw(drawable, *activeMdlPipe);
+				for (size_t drawIndex = 0; drawIndex < batch.drawables.transmissionQueue_.size(); ++drawIndex) {
+					Drawable& drawable = batch.drawables.transmissionQueue_[drawIndex];
+					const std::string label = vks::StringHelper::strFormat("%s.Draw.%s.Transmission.%zu", caption.c_str(), modelName.c_str(), drawIndex);
+					func_drawWithLabel(drawable, *activeMdlPipe, label);
+				}
+				for (size_t drawIndex = 0; drawIndex < batch.drawables.transparentQueue_.size(); ++drawIndex) {
+					Drawable& drawable = batch.drawables.transparentQueue_[drawIndex];
+					const std::string label = vks::StringHelper::strFormat("%s.Draw.%s.Transparent.%zu", caption.c_str(), modelName.c_str(), drawIndex);
+					func_drawWithLabel(drawable, *activeMdlPipe, label);
+				}
 			}
 			if (withOverlay) drawUI(cmd);
 		}
