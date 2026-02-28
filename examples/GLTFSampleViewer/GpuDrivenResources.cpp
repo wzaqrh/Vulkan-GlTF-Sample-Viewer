@@ -42,6 +42,7 @@ bool GpuDrivenResources::create(
 	vks::VulkanDevice* vulkanDevice,
 	VkDescriptorPool descriptorPool,
 	VkRenderPass renderPass,
+	VkRenderPass shadowRenderPass,
 	VkPipelineCache pipelineCache,
 	VkSampleCountFlagBits sampleCount,
 	bool fillModeNonSolid,
@@ -62,7 +63,7 @@ bool GpuDrivenResources::create(
 	for (uint32_t frameIndex = 0; frameIndex < kMaxFramesInFlight; ++frameIndex) {
 		if (!createOrResizePerFrameBuffers(vulkanDevice_, frameIndex, 1u)) return false;
 	}
-	if (!createPipelines(shaderMgr, baseMacros, constants, renderPass, pipelineCache, sampleCount, fillModeNonSolid, sharedSetLayouts)) return false;
+	if (!createPipelines(shaderMgr, baseMacros, constants, renderPass, shadowRenderPass, pipelineCache, sampleCount, fillModeNonSolid, sharedSetLayouts)) return false;
 	return true;
 }
 
@@ -86,6 +87,7 @@ void GpuDrivenResources::destroy(VkDevice device, VkDescriptorPool descriptorPoo
 	vkSafeDestroyPipeline(device, graphicsPipelineWireframe_);
 	vkSafeDestroyPipeline(device, graphicsPipelineSolidLinear_);
 	vkSafeDestroyPipeline(device, graphicsPipelineWireframeLinear_);
+	vkSafeDestroyPipeline(device, shadowGraphicsPipeline_);
 	vkSafeDestroyPipelineLayout(device, graphicsPipelineLayout_);
 	vkSafeDestroyDescriptorSetLayout(device, graphicsDescriptorSetLayout_);
 	vkSafeDestroyDescriptorSetLayout(device, computeDescriptorSetLayout_);
@@ -168,6 +170,7 @@ bool GpuDrivenResources::createPipelines(
 	const ShaderMacros& baseMacros,
 	const ConstantValue& constants,
 	VkRenderPass renderPass,
+	VkRenderPass shadowRenderPass,
 	VkPipelineCache pipelineCache,
 	VkSampleCountFlagBits sampleCount,
 	bool fillModeNonSolid,
@@ -251,6 +254,22 @@ bool GpuDrivenResources::createPipelines(
 	ConstantValue linearConstants = constants;
 	linearConstants.toneMap() = TONEMAP_LINEAR;
 	createGraphicsForConstants(linearConstants, graphicsPipelineSolidLinear_, graphicsPipelineWireframeLinear_);
+
+	if (shadowRenderPass) {
+		VkPipelineShaderStageCreateInfo shadowVertStage = shaderMgr->loadShaderStage("shadow_gdr.vert", macros);
+		VkPipelineShaderStageCreateInfo shadowFragStage = shaderMgr->loadShaderStage("shadow_caster.frag", macros);
+		std::array<VkPipelineShaderStageCreateInfo, 2> shadowStages = { shadowVertStage, shadowFragStage };
+
+		VkPipelineMultisampleStateCreateInfo shadowMultisampleStateCI = vks::initializers::pipelineMultisampleStateCreateInfo(VK_SAMPLE_COUNT_1_BIT, 0);
+		VkGraphicsPipelineCreateInfo shadowPipelineCI = graphicsPipelineCI;
+		shadowPipelineCI.renderPass = shadowRenderPass;
+		shadowPipelineCI.pMultisampleState = &shadowMultisampleStateCI;
+		shadowPipelineCI.stageCount = static_cast<uint32_t>(shadowStages.size());
+		shadowPipelineCI.pStages = shadowStages.data();
+
+		rasterizationStateCI.polygonMode = VK_POLYGON_MODE_FILL;
+		VK_CHECK_RESULT(vkCreateGraphicsPipelines(device_, pipelineCache, 1, &shadowPipelineCI, nullptr, &shadowGraphicsPipeline_));
+	}
 
 	VkPipelineShaderStageCreateInfo computeStage = shaderMgr->loadShaderStage("gdr_cull.comp", macros);
 	VkComputePipelineCreateInfo computeCI{ VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO };
@@ -584,6 +603,11 @@ VkPipeline GpuDrivenResources::getGraphicsPipeline(bool wireframe, bool linearTo
 	return graphicsPipelineSolid_;
 }
 
+VkPipeline GpuDrivenResources::getShadowGraphicsPipeline() const
+{
+	return shadowGraphicsPipeline_;
+}
+
 VkPipelineLayout GpuDrivenResources::getComputePipelineLayout() const
 {
 	return computePipelineLayout_;
@@ -610,6 +634,7 @@ void GpuDrivenResources::applyDebugLabels(const GLTFDebugLabelHelper* debugLabel
 	debugLabel->setPipeline(graphicsPipelineWireframe_, "GDR.Pipeline.Graphics.Wireframe");
 	debugLabel->setPipeline(graphicsPipelineSolidLinear_, "GDR.Pipeline.Graphics.Linear.Solid");
 	debugLabel->setPipeline(graphicsPipelineWireframeLinear_, "GDR.Pipeline.Graphics.Linear.Wireframe");
+	debugLabel->setPipeline(shadowGraphicsPipeline_, "GDR.Pipeline.Graphics.Shadow");
 	debugLabel->setPipeline(computePipeline_, "GDR.Pipeline.Compute.Cull");
 
 	debugLabel->setBuffer(materialArrayBuffer_.buffer, "GDR.Buffer.MaterialArray");

@@ -1115,6 +1115,44 @@ void VulkanGLTFSampleViewer::recordShadowCasterPass(VkCommandBuffer cmd, std::ve
 
 	updateShadowCamera();
 
+	const uint32_t frameIndex = rgFrameIndex_;
+	const bool useGpuDrivenOpaque =
+		gpuDrivenEnabled_ &&
+		gpuDrivenResources_ &&
+		gpuDrivenResources_->isReady() &&
+		gpuDrivenResources_->hasDrawableInstances(frameIndex) &&
+		gpuDrivenResources_->getShadowGraphicsPipeline() != VK_NULL_HANDLE;
+
+	if (useGpuDrivenOpaque) {
+		VkBuffer indirectBuffer = gpuDrivenResources_->getIndirectCmdBuffer(frameIndex);
+		VkBuffer drawCountBuffer = gpuDrivenResources_->getDrawCountBuffer(frameIndex);
+		if (indirectBuffer && drawCountBuffer) {
+			std::array<VkBufferMemoryBarrier, 2> barriers{};
+			barriers[0] = vks::initializers::bufferMemoryBarrier();
+			barriers[0].srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+			barriers[0].dstAccessMask = VK_ACCESS_INDIRECT_COMMAND_READ_BIT;
+			barriers[0].buffer = indirectBuffer;
+			barriers[0].offset = 0;
+			barriers[0].size = VK_WHOLE_SIZE;
+
+			barriers[1] = vks::initializers::bufferMemoryBarrier();
+			barriers[1].srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+			barriers[1].dstAccessMask = VK_ACCESS_INDIRECT_COMMAND_READ_BIT;
+			barriers[1].buffer = drawCountBuffer;
+			barriers[1].offset = 0;
+			barriers[1].size = VK_WHOLE_SIZE;
+
+			vkCmdPipelineBarrier(
+				cmd,
+				VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+				VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,
+				0,
+				0, nullptr,
+				static_cast<uint32_t>(barriers.size()), barriers.data(),
+				0, nullptr);
+		}
+	}
+
 	const uint32_t cascadeCount = std::clamp(shadowPass_.cascadeCount, 1u, uint32_t(SHADOW_CASCADE_MAX));
 	const VkViewport viewport = vks::initializers::viewport(
 		static_cast<float>(shadowPass_.mapSize),
@@ -1144,6 +1182,43 @@ void VulkanGLTFSampleViewer::recordShadowCasterPass(VkCommandBuffer cmd, std::ve
 			vkCmdSetViewport(cmd, 0, 1, &viewport);
 			vkCmdSetScissor(cmd, 0, 1, &scissor);
 
+			if (useGpuDrivenOpaque && enviroment_ && lightMgr_) {
+				VkDescriptorSet gdrDescriptorSet = gpuDrivenResources_->getGraphicsDescriptorSet(frameIndex);
+				VkPipeline gdrShadowPipeline = gpuDrivenResources_->getShadowGraphicsPipeline();
+				VkBuffer indirectBuffer = gpuDrivenResources_->getIndirectCmdBuffer(frameIndex);
+				VkBuffer drawCountBuffer = gpuDrivenResources_->getDrawCountBuffer(frameIndex);
+				const uint32_t maxDrawCount = gpuDrivenResources_->getMaxDrawCount(frameIndex);
+				if (gdrDescriptorSet && gdrShadowPipeline && indirectBuffer && drawCountBuffer && maxDrawCount > 0) {
+					std::array<VkDescriptorSet, 4> descriptorSets = {
+						enviroment_->getDescriptorSet(),
+						shadowPass_.cameraDescriptorSets[rgFrameIndex_][cascadeIndex],
+						lightMgr_->getDescriptorSet(),
+						gdrDescriptorSet
+					};
+
+					vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, gdrShadowPipeline);
+					vkCmdBindDescriptorSets(
+						cmd,
+						VK_PIPELINE_BIND_POINT_GRAPHICS,
+						gpuDrivenResources_->getGraphicsPipelineLayout(),
+						ENVIROMENT_SET,
+						static_cast<uint32_t>(descriptorSets.size()),
+						descriptorSets.data(),
+						0,
+						nullptr);
+					if (debugLabel_) debugLabel_->beginCmdLabel(cmd, "ShadowPass.Draw.GpuDrivenIndirectCount");
+					vkCmdDrawIndirectCount(
+						cmd,
+						indirectBuffer,
+						0,
+						drawCountBuffer,
+						0,
+						maxDrawCount,
+						static_cast<uint32_t>(gpuDrivenResources_->getIndirectCmdStride()));
+					if (debugLabel_) debugLabel_->endCmdLabel(cmd);
+				}
+			}
+
 			vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, shadowPass_.pipeline);
 			vkCmdBindDescriptorSets(
 				cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
@@ -1158,7 +1233,11 @@ void VulkanGLTFSampleViewer::recordShadowCasterPass(VkCommandBuffer cmd, std::ve
 				VkDeviceSize offsets[1] = { 0 };
 				vkCmdBindVertexBuffers(cmd, 0, 1, &geometry->vertexBuffer.buffer, offsets);
 				vkCmdBindIndexBuffer(cmd, geometry->indexBuffer.buffer, 0, VK_INDEX_TYPE_UINT32);
-				for (auto& drawable : batch.drawables.opaqueQueue_) drawable.draw(cmd, shadowPass_.pipelineLayout);
+
+				const bool drawOpaqueInLegacy = (!useGpuDrivenOpaque) || batch.model->hasSkin();
+				if (drawOpaqueInLegacy) {
+					for (auto& drawable : batch.drawables.opaqueQueue_) drawable.draw(cmd, shadowPass_.pipelineLayout);
+				}
 				for (auto& drawable : batch.drawables.transmissionQueue_) drawable.draw(cmd, shadowPass_.pipelineLayout);
 				for (auto& drawable : batch.drawables.transparentQueue_) drawable.draw(cmd, shadowPass_.pipelineLayout);
 			}

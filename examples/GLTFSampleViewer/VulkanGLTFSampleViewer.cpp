@@ -1027,6 +1027,7 @@ void VulkanGLTFSampleViewer::preparePipelines()
 			vulkanDevice,
 			descriptorPool,
 			mainPass_.renderPass,
+			shadowPass_.renderPass,
 			pipelineCache,
 			sampleCount_,
 			(deviceFeatures.fillModeNonSolid == VK_TRUE),

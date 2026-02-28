@@ -34,6 +34,7 @@ public:
 		vks::VulkanDevice* vulkanDevice,
 		VkDescriptorPool descriptorPool,
 		VkRenderPass renderPass,
+		VkRenderPass shadowRenderPass,
 		VkPipelineCache pipelineCache,
 		VkSampleCountFlagBits sampleCount,
 		bool fillModeNonSolid,
@@ -59,6 +60,7 @@ public:
 	VkDescriptorSet getComputeDescriptorSet(uint32_t frameIndex) const;
 	VkPipelineLayout getGraphicsPipelineLayout() const;
 	VkPipeline getGraphicsPipeline(bool wireframe, bool linearToneMap) const;
+	VkPipeline getShadowGraphicsPipeline() const;
 	VkPipelineLayout getComputePipelineLayout() const;
 	VkPipeline getComputePipeline() const;
 
@@ -74,6 +76,7 @@ private:
 		const ShaderMacros& baseMacros,
 		const ConstantValue& constants,
 		VkRenderPass renderPass,
+		VkRenderPass shadowRenderPass,
 		VkPipelineCache pipelineCache,
 		VkSampleCountFlagBits sampleCount,
 		bool fillModeNonSolid,
@@ -95,6 +98,7 @@ private:
 	VkPipeline graphicsPipelineWireframe_ = VK_NULL_HANDLE;
 	VkPipeline graphicsPipelineSolidLinear_ = VK_NULL_HANDLE;
 	VkPipeline graphicsPipelineWireframeLinear_ = VK_NULL_HANDLE;
+	VkPipeline shadowGraphicsPipeline_ = VK_NULL_HANDLE;
 	VkPipelineLayout computePipelineLayout_ = VK_NULL_HANDLE;
 	VkPipeline computePipeline_ = VK_NULL_HANDLE;
 

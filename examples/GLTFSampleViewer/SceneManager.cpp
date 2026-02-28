@@ -63,6 +63,7 @@ void appendOpaqueGpuEntriesByNode(
 		const Material* material = resolvePrimitiveMaterial(model, primitive);
 		if (!material) continue;
 		if (material->properties.params.u_AlphaMode != ALPHAMODE_OPAQUE) continue;
+		if (material->properties.params.isFeatureEnabled(MTL_TEX_TRANSMISSION_BINDING)) continue;
 
 		PrimitiveGpu primitiveGpu{};
 		primitiveGpu.vertexBufferAddress = vbAddress;

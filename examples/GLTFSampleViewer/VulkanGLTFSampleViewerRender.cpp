@@ -390,6 +390,13 @@ void VulkanGLTFSampleViewer::recordRenderGraphOpaquePass(VkCommandBuffer cmd)
 	const auto* sky_linear_pipe = pipelineMgr_->findSkyboxPipeline(linearConstant, skyboxShaderMacros_);
 	if (!mdl_linear_pipe || !sky_linear_pipe) return;
 
+	const uint32_t frameIndex = rgFrameIndex_;
+	const bool useGpuDrivenOpaque =
+		gpuDrivenEnabled_ &&
+		gpuDrivenResources_ &&
+		gpuDrivenResources_->isReady() &&
+		gpuDrivenResources_->hasDrawableInstances(frameIndex);
+
 	auto func_bindPipeline = [&](const GLTFPipelineSet& mpipe) {
 		vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, wireframe_ ? mpipe.wireframe : mpipe.solid);
 		vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, mpipe.layout, ENVIROMENT_SET, descriptorSets.size(), descriptorSets.data(), 0, nullptr);
@@ -406,14 +413,19 @@ void VulkanGLTFSampleViewer::recordRenderGraphOpaquePass(VkCommandBuffer cmd)
 			if (!batch.model) continue;
 			if (!func_bindVboIbo(*batch.model)) continue;
 
+			const bool drawOpaqueInLegacy = (!useGpuDrivenOpaque) || batch.model->hasSkin();
 			const std::string modelName = batch.model->debugName_.empty()
 				? ("Model." + std::to_string(batchIndex))
 				: batch.model->debugName_;
-			for (size_t drawIndex = 0; drawIndex < batch.drawables.opaqueQueue_.size(); ++drawIndex) {
-				Drawable& drawable = batch.drawables.opaqueQueue_[drawIndex];
-				const std::string label = vks::StringHelper::strFormat("RGOpaquePass.Draw.%s.Opaque.%zu", modelName.c_str(), drawIndex);
-				func_drawWithLabel(drawable, mpipe, label);
+
+			if (drawOpaqueInLegacy) {
+				for (size_t drawIndex = 0; drawIndex < batch.drawables.opaqueQueue_.size(); ++drawIndex) {
+					Drawable& drawable = batch.drawables.opaqueQueue_[drawIndex];
+					const std::string label = vks::StringHelper::strFormat("RGOpaquePass.Draw.%s.Opaque.%zu", modelName.c_str(), drawIndex);
+					func_drawWithLabel(drawable, mpipe, label);
+				}
 			}
+
 			for (size_t drawIndex = 0; drawIndex < batch.drawables.transparentQueue_.size(); ++drawIndex) {
 				Drawable& drawable = batch.drawables.transparentQueue_[drawIndex];
 				const std::string label = vks::StringHelper::strFormat("RGOpaquePass.Draw.%s.Transparent.%zu", modelName.c_str(), drawIndex);
@@ -421,6 +433,36 @@ void VulkanGLTFSampleViewer::recordRenderGraphOpaquePass(VkCommandBuffer cmd)
 			}
 		}
 	};
+
+	if (useGpuDrivenOpaque) {
+		VkBuffer indirectBuffer = gpuDrivenResources_->getIndirectCmdBuffer(frameIndex);
+		VkBuffer drawCountBuffer = gpuDrivenResources_->getDrawCountBuffer(frameIndex);
+		if (indirectBuffer && drawCountBuffer) {
+			std::array<VkBufferMemoryBarrier, 2> barriers{};
+			barriers[0] = vks::initializers::bufferMemoryBarrier();
+			barriers[0].srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+			barriers[0].dstAccessMask = VK_ACCESS_INDIRECT_COMMAND_READ_BIT;
+			barriers[0].buffer = indirectBuffer;
+			barriers[0].offset = 0;
+			barriers[0].size = VK_WHOLE_SIZE;
+
+			barriers[1] = vks::initializers::bufferMemoryBarrier();
+			barriers[1].srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+			barriers[1].dstAccessMask = VK_ACCESS_INDIRECT_COMMAND_READ_BIT;
+			barriers[1].buffer = drawCountBuffer;
+			barriers[1].offset = 0;
+			barriers[1].size = VK_WHOLE_SIZE;
+
+			vkCmdPipelineBarrier(
+				cmd,
+				VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+				VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,
+				0,
+				0, nullptr,
+				static_cast<uint32_t>(barriers.size()), barriers.data(),
+				0, nullptr);
+		}
+	}
 
 	VkRenderPassBeginInfo renderPassBeginInfo = vks::initializers::renderPassBeginInfo();
 	renderPassBeginInfo.renderPass = rgTransmissionFramebuffer_->renderPass;
@@ -443,6 +485,43 @@ void VulkanGLTFSampleViewer::recordRenderGraphOpaquePass(VkCommandBuffer cmd)
 				}
 			}
 		}
+
+		if (useGpuDrivenOpaque) {
+			VkDescriptorSet gdrDescriptorSet = gpuDrivenResources_->getGraphicsDescriptorSet(frameIndex);
+			VkPipeline gdrPipeline = gpuDrivenResources_->getGraphicsPipeline(wireframe_, true);
+			VkBuffer indirectBuffer = gpuDrivenResources_->getIndirectCmdBuffer(frameIndex);
+			VkBuffer drawCountBuffer = gpuDrivenResources_->getDrawCountBuffer(frameIndex);
+			const uint32_t maxDrawCount = gpuDrivenResources_->getMaxDrawCount(frameIndex);
+			if (gdrDescriptorSet && gdrPipeline && indirectBuffer && drawCountBuffer && maxDrawCount > 0) {
+				std::array<VkDescriptorSet, 4> gdrDescriptorSets = {
+					enviroment_->getDescriptorSet(),
+					userCamera_->getDescriptorSet(),
+					lightMgr_->getDescriptorSet(),
+					gdrDescriptorSet
+				};
+				vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, gdrPipeline);
+				vkCmdBindDescriptorSets(
+					cmd,
+					VK_PIPELINE_BIND_POINT_GRAPHICS,
+					gpuDrivenResources_->getGraphicsPipelineLayout(),
+					ENVIROMENT_SET,
+					static_cast<uint32_t>(gdrDescriptorSets.size()),
+					gdrDescriptorSets.data(),
+					0,
+					nullptr);
+				if (debugLabel_) debugLabel_->beginCmdLabel(cmd, "RGOpaquePass.Draw.GpuDrivenIndirectCount");
+				vkCmdDrawIndirectCount(
+					cmd,
+					indirectBuffer,
+					0,
+					drawCountBuffer,
+					0,
+					maxDrawCount,
+					static_cast<uint32_t>(gpuDrivenResources_->getIndirectCmdStride()));
+				if (debugLabel_) debugLabel_->endCmdLabel(cmd);
+			}
+		}
+
 		func_drawModelQueues(*mdl_linear_pipe);
 	}
 	vkCmdEndRenderPass(cmd);
@@ -922,7 +1001,6 @@ void VulkanGLTFSampleViewer::initRenderGraph()
 		};
 		return std::make_unique<crg::RunnablePass>(pass, context, graph, callbacks);
 	});
-	opaquePass.addInputTransfer(*shadowDone);
 	if (rgTransmissionView.data) opaquePass.addOutputColourTarget(rgTransmissionView);
 	auto* opaqueDone = opaquePass.addOutputTransferImage(rgOpaqueTokenView);
 
@@ -943,8 +1021,10 @@ void VulkanGLTFSampleViewer::initRenderGraph()
 		};
 		return std::make_unique<crg::RunnablePass>(pass, context, graph, callbacks);
 	});
-	gpuCullPass.addInputTransfer(*opaqueDone);
 	auto* gpuCullDone = gpuCullPass.addOutputTransferImage(rgGpuCullTokenView);
+
+	shadowPass.addInputTransfer(*gpuCullDone);
+	opaquePass.addInputTransfer(*shadowDone);
 
 	auto& mainScenePass = rgGraph_->createPass("MainScenePass", [this](crg::FramePass const& pass, crg::GraphContext& context, crg::RunnableGraph& graph)
 	{
@@ -963,7 +1043,7 @@ void VulkanGLTFSampleViewer::initRenderGraph()
 		};
 		return std::make_unique<crg::RunnablePass>(pass, context, graph, callbacks);
 	});
-	mainScenePass.addInputTransfer(*gpuCullDone);
+	mainScenePass.addInputTransfer(*opaqueDone);
 	if (rgTransmissionView.data) mainScenePass.addInputSampledImage(rgTransmissionView, 0u);
 	auto* mainSceneDone = mainScenePass.addOutputTransferImage(rgMainSceneTokenView);
 
