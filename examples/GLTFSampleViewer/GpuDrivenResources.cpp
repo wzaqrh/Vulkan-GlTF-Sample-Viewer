@@ -165,12 +165,15 @@ bool GpuDrivenResources::allocateDescriptorSets(VkDescriptorPool descriptorPool)
 		descriptorPool,
 		computeLayouts.data(),
 		static_cast<uint32_t>(computeLayouts.size()));
-	std::array<VkDescriptorSet, kMaxFramesInFlight> computeSets{};
-	VK_CHECK_RESULT(vkAllocateDescriptorSets(device_, &computeAllocInfo, computeSets.data()));
+	std::array<VkDescriptorSet, kMaxFramesInFlight> computeMainSets{};
+	VK_CHECK_RESULT(vkAllocateDescriptorSets(device_, &computeAllocInfo, computeMainSets.data()));
+	std::array<VkDescriptorSet, kMaxFramesInFlight> computeShadowSets{};
+	VK_CHECK_RESULT(vkAllocateDescriptorSets(device_, &computeAllocInfo, computeShadowSets.data()));
 
 	for (uint32_t frameIndex = 0; frameIndex < kMaxFramesInFlight; ++frameIndex) {
 		frames_[frameIndex].graphicsDescriptorSet = graphicsSets[frameIndex];
-		frames_[frameIndex].computeDescriptorSet = computeSets[frameIndex];
+		frames_[frameIndex].computeDescriptorSetMain = computeMainSets[frameIndex];
+		frames_[frameIndex].computeDescriptorSetShadow = computeShadowSets[frameIndex];
 	}
 	return true;
 }
@@ -337,24 +340,34 @@ bool GpuDrivenResources::createOrResizePerFrameBuffers(vks::VulkanDevice* vulkan
 		VK_CHECK_RESULT(frame.instanceArrayBuffer.map());
 	}
 
-	if (!frame.indirectCmdBuffer.buffer || frame.indirectCmdBuffer.size < indirectBytes) {
-		destroyBuffer(frame.indirectCmdBuffer);
+	if (!frame.mainIndirectCmdBuffer.buffer || frame.mainIndirectCmdBuffer.size < indirectBytes) {
+		destroyBuffer(frame.mainIndirectCmdBuffer);
 		VK_CHECK_RESULT(vulkanDevice->createBuffer(
 			VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,
 			VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-			&frame.indirectCmdBuffer,
+			&frame.mainIndirectCmdBuffer,
 			indirectBytes));
-		VK_CHECK_RESULT(frame.indirectCmdBuffer.map());
+		VK_CHECK_RESULT(frame.mainIndirectCmdBuffer.map());
 	}
 
-	if (!frame.drawCountBuffer.buffer || frame.drawCountBuffer.size < drawCountBytes) {
-		destroyBuffer(frame.drawCountBuffer);
+	if (!frame.mainDrawCountBuffer.buffer || frame.mainDrawCountBuffer.size < drawCountBytes) {
+		destroyBuffer(frame.mainDrawCountBuffer);
 		VK_CHECK_RESULT(vulkanDevice->createBuffer(
 			VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,
 			VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-			&frame.drawCountBuffer,
+			&frame.mainDrawCountBuffer,
 			drawCountBytes));
-		VK_CHECK_RESULT(frame.drawCountBuffer.map());
+		VK_CHECK_RESULT(frame.mainDrawCountBuffer.map());
+	}
+
+	if (!frame.shadowIndirectCmdBuffer.buffer || frame.shadowIndirectCmdBuffer.size < indirectBytes) {
+		destroyBuffer(frame.shadowIndirectCmdBuffer);
+		VK_CHECK_RESULT(vulkanDevice->createBuffer(
+			VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,
+			VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+			&frame.shadowIndirectCmdBuffer,
+			indirectBytes));
+		VK_CHECK_RESULT(frame.shadowIndirectCmdBuffer.map());
 	}
 
 	if (!frame.shadowDrawCountBuffer.buffer || frame.shadowDrawCountBuffer.size < drawCountBytes) {
@@ -374,11 +387,13 @@ void GpuDrivenResources::destroyFrameBuffers(uint32_t frameIndex)
 	if (frameIndex >= kMaxFramesInFlight) return;
 	FrameData& frame = frames_[frameIndex];
 	destroyBuffer(frame.instanceArrayBuffer);
-	destroyBuffer(frame.indirectCmdBuffer);
-	destroyBuffer(frame.drawCountBuffer);
+	destroyBuffer(frame.mainIndirectCmdBuffer);
+	destroyBuffer(frame.mainDrawCountBuffer);
+	destroyBuffer(frame.shadowIndirectCmdBuffer);
 	destroyBuffer(frame.shadowDrawCountBuffer);
 	frame.graphicsDescriptorSet = VK_NULL_HANDLE;
-	frame.computeDescriptorSet = VK_NULL_HANDLE;
+	frame.computeDescriptorSetMain = VK_NULL_HANDLE;
+	frame.computeDescriptorSetShadow = VK_NULL_HANDLE;
 	frame.instanceCount = 0;
 }
 
@@ -448,10 +463,10 @@ void GpuDrivenResources::updateDescriptorSets(SceneManager& sceneManager)
 	}
 
 	std::vector<VkWriteDescriptorSet> writes;
-	writes.reserve(kMaxFramesInFlight * 9);
+	writes.reserve(kMaxFramesInFlight * 13);
 	for (uint32_t frameIndex = 0; frameIndex < kMaxFramesInFlight; ++frameIndex) {
 		FrameData& frame = frames_[frameIndex];
-		if (!frame.graphicsDescriptorSet || !frame.computeDescriptorSet) continue;
+		if (!frame.graphicsDescriptorSet || !frame.computeDescriptorSetMain || !frame.computeDescriptorSetShadow) continue;
 
 		writes.push_back(vks::initializers::writeDescriptorSet(
 			frame.graphicsDescriptorSet,
@@ -489,22 +504,43 @@ void GpuDrivenResources::updateDescriptorSets(SceneManager& sceneManager)
 			&frame.instanceArrayBuffer.descriptor));
 
 		writes.push_back(vks::initializers::writeDescriptorSet(
-			frame.computeDescriptorSet,
+			frame.computeDescriptorSetMain,
 			VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
 			GDR_PRIMITIVE_ARRAY_BINDING,
 			&primitiveArrayBuffer_.descriptor));
 		writes.push_back(vks::initializers::writeDescriptorSet(
-			frame.computeDescriptorSet,
+			frame.computeDescriptorSetMain,
 			VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
 			GDR_INSTANCE_ARRAY_BINDING,
 			&frame.instanceArrayBuffer.descriptor));
 		writes.push_back(vks::initializers::writeDescriptorSet(
-			frame.computeDescriptorSet,
+			frame.computeDescriptorSetMain,
 			VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
 			GDR_INDIRECT_CMD_BINDING,
-			&frame.indirectCmdBuffer.descriptor));
+			&frame.mainIndirectCmdBuffer.descriptor));
 		writes.push_back(vks::initializers::writeDescriptorSet(
-			frame.computeDescriptorSet,
+			frame.computeDescriptorSetMain,
+			VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+			GDR_DRAW_COUNT_BINDING,
+			&frame.mainDrawCountBuffer.descriptor));
+
+		writes.push_back(vks::initializers::writeDescriptorSet(
+			frame.computeDescriptorSetShadow,
+			VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+			GDR_PRIMITIVE_ARRAY_BINDING,
+			&primitiveArrayBuffer_.descriptor));
+		writes.push_back(vks::initializers::writeDescriptorSet(
+			frame.computeDescriptorSetShadow,
+			VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+			GDR_INSTANCE_ARRAY_BINDING,
+			&frame.instanceArrayBuffer.descriptor));
+		writes.push_back(vks::initializers::writeDescriptorSet(
+			frame.computeDescriptorSetShadow,
+			VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+			GDR_INDIRECT_CMD_BINDING,
+			&frame.shadowIndirectCmdBuffer.descriptor));
+		writes.push_back(vks::initializers::writeDescriptorSet(
+			frame.computeDescriptorSetShadow,
 			VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
 			GDR_DRAW_COUNT_BINDING,
 			&frame.shadowDrawCountBuffer.descriptor));
@@ -569,9 +605,11 @@ bool GpuDrivenResources::updatePerFrameResources(uint32_t frameIndex, SceneManag
 	FrameData& frame = frames_[frameIndex];
 	const bool needResize = !frame.instanceArrayBuffer.buffer
 		|| frame.instanceArrayBuffer.size < VkDeviceSize(std::max<size_t>(1, instances.size()) * sizeof(InstanceGpu))
-		|| !frame.indirectCmdBuffer.buffer
-		|| frame.indirectCmdBuffer.size < VkDeviceSize(std::max<size_t>(1, instances.size()) * sizeof(VkDrawIndirectCommand))
-		|| !frame.drawCountBuffer.buffer
+		|| !frame.mainIndirectCmdBuffer.buffer
+		|| frame.mainIndirectCmdBuffer.size < VkDeviceSize(std::max<size_t>(1, instances.size()) * sizeof(VkDrawIndirectCommand))
+		|| !frame.mainDrawCountBuffer.buffer
+		|| !frame.shadowIndirectCmdBuffer.buffer
+		|| frame.shadowIndirectCmdBuffer.size < VkDeviceSize(std::max<size_t>(1, instances.size()) * sizeof(VkDrawIndirectCommand))
 		|| !frame.shadowDrawCountBuffer.buffer;
 
 	if (!createOrResizePerFrameBuffers(vulkanDevice_, frameIndex, instances.size())) return false;
@@ -582,10 +620,9 @@ bool GpuDrivenResources::updatePerFrameResources(uint32_t frameIndex, SceneManag
 		frame.instanceArrayBuffer.copyTo(instances.data(), static_cast<VkDeviceSize>(instances.size() * sizeof(InstanceGpu)));
 	}
 
-	frame.drawCountBuffer.copyTo(&opaqueInstanceCount, sizeof(uint32_t));
+	frame.mainDrawCountBuffer.copyTo(&opaqueInstanceCount, sizeof(uint32_t));
 
-	uint32_t zeroCount = 0;
-	frame.shadowDrawCountBuffer.copyTo(&zeroCount, sizeof(uint32_t));
+	frame.shadowDrawCountBuffer.copyTo(&opaqueInstanceCount, sizeof(uint32_t));
 	return true;
 }
 
@@ -611,24 +648,38 @@ uint32_t GpuDrivenResources::getInstanceCount(uint32_t frameIndex) const
 	return frames_[frameIndex].instanceCount;
 }
 
-uint32_t GpuDrivenResources::getMaxDrawCount(uint32_t frameIndex) const
+uint32_t GpuDrivenResources::getMainMaxDrawCount(uint32_t frameIndex) const
 {
 	if (frameIndex >= kMaxFramesInFlight) return 0;
 	const FrameData& frame = frames_[frameIndex];
-	if (!frame.indirectCmdBuffer.buffer) return 0;
-	return static_cast<uint32_t>(frame.indirectCmdBuffer.size / sizeof(VkDrawIndirectCommand));
+	if (!frame.mainIndirectCmdBuffer.buffer) return 0;
+	return static_cast<uint32_t>(frame.mainIndirectCmdBuffer.size / sizeof(VkDrawIndirectCommand));
 }
 
-VkBuffer GpuDrivenResources::getIndirectCmdBuffer(uint32_t frameIndex) const
+uint32_t GpuDrivenResources::getShadowMaxDrawCount(uint32_t frameIndex) const
 {
-	if (frameIndex >= kMaxFramesInFlight) return VK_NULL_HANDLE;
-	return frames_[frameIndex].indirectCmdBuffer.buffer;
+	if (frameIndex >= kMaxFramesInFlight) return 0;
+	const FrameData& frame = frames_[frameIndex];
+	if (!frame.shadowIndirectCmdBuffer.buffer) return 0;
+	return static_cast<uint32_t>(frame.shadowIndirectCmdBuffer.size / sizeof(VkDrawIndirectCommand));
 }
 
-VkBuffer GpuDrivenResources::getDrawCountBuffer(uint32_t frameIndex) const
+VkBuffer GpuDrivenResources::getMainIndirectCmdBuffer(uint32_t frameIndex) const
 {
 	if (frameIndex >= kMaxFramesInFlight) return VK_NULL_HANDLE;
-	return frames_[frameIndex].drawCountBuffer.buffer;
+	return frames_[frameIndex].mainIndirectCmdBuffer.buffer;
+}
+
+VkBuffer GpuDrivenResources::getMainDrawCountBuffer(uint32_t frameIndex) const
+{
+	if (frameIndex >= kMaxFramesInFlight) return VK_NULL_HANDLE;
+	return frames_[frameIndex].mainDrawCountBuffer.buffer;
+}
+
+VkBuffer GpuDrivenResources::getShadowIndirectCmdBuffer(uint32_t frameIndex) const
+{
+	if (frameIndex >= kMaxFramesInFlight) return VK_NULL_HANDLE;
+	return frames_[frameIndex].shadowIndirectCmdBuffer.buffer;
 }
 
 VkBuffer GpuDrivenResources::getShadowDrawCountBuffer(uint32_t frameIndex) const
@@ -648,10 +699,16 @@ VkDescriptorSet GpuDrivenResources::getGraphicsDescriptorSet(uint32_t frameIndex
 	return frames_[frameIndex].graphicsDescriptorSet;
 }
 
-VkDescriptorSet GpuDrivenResources::getComputeDescriptorSet(uint32_t frameIndex) const
+VkDescriptorSet GpuDrivenResources::getMainComputeDescriptorSet(uint32_t frameIndex) const
 {
 	if (frameIndex >= kMaxFramesInFlight) return VK_NULL_HANDLE;
-	return frames_[frameIndex].computeDescriptorSet;
+	return frames_[frameIndex].computeDescriptorSetMain;
+}
+
+VkDescriptorSet GpuDrivenResources::getShadowComputeDescriptorSet(uint32_t frameIndex) const
+{
+	if (frameIndex >= kMaxFramesInFlight) return VK_NULL_HANDLE;
+	return frames_[frameIndex].computeDescriptorSetShadow;
 }
 
 VkPipelineLayout GpuDrivenResources::getGraphicsPipelineLayout() const
@@ -708,8 +765,29 @@ void GpuDrivenResources::applyDebugLabels(const GLTFDebugLabelHelper* debugLabel
 	for (uint32_t frameIndex = 0; frameIndex < kMaxFramesInFlight; ++frameIndex) {
 		const FrameData& frame = frames_[frameIndex];
 		debugLabel->setBuffer(frame.instanceArrayBuffer.buffer, "GDR.Buffer.InstanceArray." + std::to_string(frameIndex));
-		debugLabel->setBuffer(frame.indirectCmdBuffer.buffer, "GDR.Buffer.IndirectCmd." + std::to_string(frameIndex));
-		debugLabel->setBuffer(frame.drawCountBuffer.buffer, "GDR.Buffer.DrawCount." + std::to_string(frameIndex));
+		debugLabel->setBuffer(frame.mainIndirectCmdBuffer.buffer, "GDR.Buffer.MainIndirectCmd." + std::to_string(frameIndex));
+		debugLabel->setBuffer(frame.mainDrawCountBuffer.buffer, "GDR.Buffer.MainDrawCount." + std::to_string(frameIndex));
+		debugLabel->setBuffer(frame.shadowIndirectCmdBuffer.buffer, "GDR.Buffer.ShadowIndirectCmd." + std::to_string(frameIndex));
 		debugLabel->setBuffer(frame.shadowDrawCountBuffer.buffer, "GDR.Buffer.ShadowDrawCount." + std::to_string(frameIndex));
 	}
+}
+
+uint32_t GpuDrivenResources::getMaxDrawCount(uint32_t frameIndex) const
+{
+	return getMainMaxDrawCount(frameIndex);
+}
+
+VkBuffer GpuDrivenResources::getIndirectCmdBuffer(uint32_t frameIndex) const
+{
+	return getMainIndirectCmdBuffer(frameIndex);
+}
+
+VkBuffer GpuDrivenResources::getDrawCountBuffer(uint32_t frameIndex) const
+{
+	return getMainDrawCountBuffer(frameIndex);
+}
+
+VkDescriptorSet GpuDrivenResources::getComputeDescriptorSet(uint32_t frameIndex) const
+{
+	return getMainComputeDescriptorSet(frameIndex);
 }

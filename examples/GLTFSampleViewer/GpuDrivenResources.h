@@ -21,11 +21,13 @@ public:
 	struct FrameData
 	{
 		vks::Buffer instanceArrayBuffer;
-		vks::Buffer indirectCmdBuffer;
-		vks::Buffer drawCountBuffer;
+		vks::Buffer mainIndirectCmdBuffer;
+		vks::Buffer mainDrawCountBuffer;
+		vks::Buffer shadowIndirectCmdBuffer;
 		vks::Buffer shadowDrawCountBuffer;
 		VkDescriptorSet graphicsDescriptorSet = VK_NULL_HANDLE;
-		VkDescriptorSet computeDescriptorSet = VK_NULL_HANDLE;
+		VkDescriptorSet computeDescriptorSetMain = VK_NULL_HANDLE;
+		VkDescriptorSet computeDescriptorSetShadow = VK_NULL_HANDLE;
 		uint32_t instanceCount = 0;
 	};
 
@@ -53,14 +55,17 @@ public:
 	bool isReady() const;
 	bool hasDrawableInstances(uint32_t frameIndex) const;
 	uint32_t getInstanceCount(uint32_t frameIndex) const;
-	uint32_t getMaxDrawCount(uint32_t frameIndex) const;
-	VkBuffer getIndirectCmdBuffer(uint32_t frameIndex) const;
-	VkBuffer getDrawCountBuffer(uint32_t frameIndex) const;
+	uint32_t getMainMaxDrawCount(uint32_t frameIndex) const;
+	uint32_t getShadowMaxDrawCount(uint32_t frameIndex) const;
+	VkBuffer getMainIndirectCmdBuffer(uint32_t frameIndex) const;
+	VkBuffer getMainDrawCountBuffer(uint32_t frameIndex) const;
+	VkBuffer getShadowIndirectCmdBuffer(uint32_t frameIndex) const;
 	VkBuffer getShadowDrawCountBuffer(uint32_t frameIndex) const;
 	VkDeviceSize getIndirectCmdStride() const;
 
 	VkDescriptorSet getGraphicsDescriptorSet(uint32_t frameIndex) const;
-	VkDescriptorSet getComputeDescriptorSet(uint32_t frameIndex) const;
+	VkDescriptorSet getMainComputeDescriptorSet(uint32_t frameIndex) const;
+	VkDescriptorSet getShadowComputeDescriptorSet(uint32_t frameIndex) const;
 	VkPipelineLayout getGraphicsPipelineLayout() const;
 	VkPipeline getGraphicsPipeline(bool wireframe, bool linearToneMap) const;
 	VkPipeline getShadowGraphicsPipeline() const;
@@ -70,6 +75,11 @@ public:
 	const std::vector<PrimitiveGpu>& primitiveArrayCpu() const;
 
 	void applyDebugLabels(const GLTFDebugLabelHelper* debugLabel) const;
+
+	uint32_t getMaxDrawCount(uint32_t frameIndex) const;
+	VkBuffer getIndirectCmdBuffer(uint32_t frameIndex) const;
+	VkBuffer getDrawCountBuffer(uint32_t frameIndex) const;
+	VkDescriptorSet getComputeDescriptorSet(uint32_t frameIndex) const;
 
 private:
 	bool createDescriptorSetLayouts(uint32_t maxTextureCount);
