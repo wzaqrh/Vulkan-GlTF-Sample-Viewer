@@ -3,6 +3,7 @@
 #include "RenderGraph/GraphContext.hpp"
 #include "RenderGraph/ResourceHandler.hpp"
 #include "RenderGraph/RunnableGraph.hpp"
+#include "TinyGltfTool.h"
 #include <filesystem>
 #if defined(_WIN32)
 #include <windows.h>
@@ -489,17 +490,7 @@ static EnvTransmissionSource GetTransmissionSource(
 
 static bool LoadGltfModelFromFile(tinygltf::Model& gltfMdl, const std::string& filename)
 {
-	gltfMdl = tinygltf::Model();
-
-	tinygltf::TinyGLTF gltfContext;
-	std::string error, warning;
-	bool result;
-	if (vks::tools::getFileNameExtension(filename) == "gltf") {
-		result = gltfContext.LoadASCIIFromFile(&gltfMdl, &error, &warning, filename);
-	}
-	else {
-		result = gltfContext.LoadBinaryFromFile(&gltfMdl, &error, &warning, filename);
-	}
+	const bool result = TinyGltfTool::loadModelFromFile(gltfMdl, filename, true);
 	if (!result) {
 		MessageBox(NULL, ("load model file " + filename + " failed!").c_str(), "LoadGltfModelFromFile error", MB_OK);
 	}

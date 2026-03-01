@@ -2043,3 +2043,19 @@ ShadowPass ???? legacy draw call ????????????? Opaque ????? draw call???????????
 
 ### Notes
 - 无
+
+## 2026-03-03
+
+### Task
+优化 GLTFSampleViewer 的 glb/gltf 加载路径，接入异步图片解码。
+
+### Changes
+- 新增 `base/TinyGltfTool.h` 与 `base/TinyGltfTool.cpp`，实现 `TinyGltfTool::loadModelFromFile`，在 `SetImageLoader` 回调阶段只做图片元信息采集，解码在模型解析完成后并行执行。
+- `examples/GLTFSampleViewer/VulkanGLTFSampleViewer.cpp` 的模型加载入口改为调用 `TinyGltfTool::loadModelFromFile`。
+- 保持 `AnimatedModel` 路径相关文件改动最小，未改动 `base/VulkanglTFModel.cpp`。
+
+### Rationale
+图片解码从 glTF 主解析流程拆出后，CPU 密集的 `stbi` 解码可并行执行，减少大模型加载阻塞；同时避免在不使用的旧加载路径上引入额外改造，降低回归风险。
+
+### Notes
+- 已执行 `cmake --build build --target GLTFSampleViewer --config Debug`，构建通过。
