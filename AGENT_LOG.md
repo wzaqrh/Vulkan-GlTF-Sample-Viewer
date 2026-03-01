@@ -2059,3 +2059,37 @@ ShadowPass ???? legacy draw call ????????????? Opaque ????? draw call???????????
 
 ### Notes
 - 已执行 `cmake --build build --target GLTFSampleViewer --config Debug`，构建通过。
+
+## 2026-03-03
+
+### Task
+为 glb/gltf 加载流程增加可视化进度条能力并接入当前模型加载路径。
+
+### Changes
+- 新增 `examples/GLTFSampleViewer/ModelLoadProgress.h` 与 `examples/GLTFSampleViewer/ModelLoadProgress.cpp`，实现 Win32 加载进度窗口与进度更新接口。
+- `examples/GLTFSampleViewer/VulkanGLTFSampleViewer.cpp` 增加进度回调透传，主模型加载时显示并刷新进度。
+- 保持现有加载逻辑，进度条仅作为可选显示层，不改变资源创建与场景重建顺序。
+
+### Rationale
+大型模型加载阶段缺少用户反馈，容易被误判为卡死；在不改动渲染主循环结构的前提下增加独立进度窗口，能快速提升可观测性且改动面可控。
+
+### Notes
+- 已执行 `cmake --build build --target GLTFSampleViewer --config Debug`，构建通过。
+
+
+
+## 2026-03-03
+
+### Task
+修复 GpuDrivenResources 在“无纹理模型”场景下的描述符更新错误。
+
+### Changes
+- `examples/GLTFSampleViewer/GpuDrivenResources.h/.cpp` 新增 GDR 内部 1x1 fallback 纹理创建/销毁逻辑，并在更新纹理数组描述符时优先使用该 fallback。
+- `examples/GLTFSampleViewer/GpuDrivenResources.h/.cpp` 的 `create()` 新增 `copyQueue` 入参，用于 fallback 纹理上传。
+- `examples/GLTFSampleViewer/VulkanGLTFSampleViewer.cpp` 调用 `gpuDrivenResources_->create(...)` 时传入 `queue`。
+
+### Rationale
+当场景纹理数组为空时，原逻辑会把 `VK_NULL_HANDLE` 写入 `COMBINED_IMAGE_SAMPLER`，触发 `VUID-VkWriteDescriptorSet-descriptorType-02997`。通过保证至少有一个有效 fallback 纹理，可让无纹理模型稳定走同一套 GDR 采样路径。
+
+### Notes
+- 已执行 `cmake --build build --target GLTFSampleViewer --config Debug`，编译通过。

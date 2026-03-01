@@ -3,6 +3,7 @@
 #include "RenderGraph/GraphContext.hpp"
 #include "RenderGraph/ResourceHandler.hpp"
 #include "RenderGraph/RunnableGraph.hpp"
+#include "ModelLoadProgress.h"
 #include "TinyGltfTool.h"
 #include <filesystem>
 #if defined(_WIN32)
@@ -488,9 +489,9 @@ static EnvTransmissionSource GetTransmissionSource(
 	return source;
 }
 
-static bool LoadGltfModelFromFile(tinygltf::Model& gltfMdl, const std::string& filename)
+static bool LoadGltfModelFromFile(tinygltf::Model& gltfMdl, const std::string& filename, std::function<void(float)> progress = nullptr)
 {
-	const bool result = TinyGltfTool::loadModelFromFile(gltfMdl, filename, true);
+	const bool result = TinyGltfTool::loadModelFromFile(gltfMdl, filename, true, std::move(progress));
 	if (!result) {
 		MessageBox(NULL, ("load model file " + filename + " failed!").c_str(), "LoadGltfModelFromFile error", MB_OK);
 	}
@@ -515,21 +516,48 @@ static std::string BuildModelDebugName(const std::string& modelNameOrPath)
 	if (vks::tools::getFileNameExtension(modelNameOrPath).empty()) return modelNameOrPath;
 	return std::filesystem::path(modelNameOrPath).stem().string();
 }
-static bool LoadModelByNameOrPath(tinygltf::Model& model, const std::string& modelNameOrPath, bool modelGlb, const std::string& modelAssetPath, std::string* resolvedPath = nullptr)
+static bool LoadModelByNameOrPath(
+	tinygltf::Model& model,
+	const std::string& modelNameOrPath,
+	bool modelGlb,
+	const std::string& modelAssetPath,
+	std::string* resolvedPath = nullptr,
+	std::function<void(float)> progress = nullptr)
 {
 	const std::string path = ResolveModelFilePath(modelNameOrPath, modelGlb, modelAssetPath);
 	if (resolvedPath) *resolvedPath = path;
-	return LoadGltfModelFromFile(model, path);
+	return LoadGltfModelFromFile(model, path, std::move(progress));
 }
 #pragma endregion
 
 #pragma region SceneManagement
-bool VulkanGLTFSampleViewer::rebuildSceneModels(tinygltf::Model& gltfCamera)
+bool VulkanGLTFSampleViewer::rebuildSceneModels(tinygltf::Model& gltfCamera, bool showProgress)
 {
 	if (!sceneManager_ || !sceneResourceFactory_) return false;
 	tinygltf::Model floorGltf, mainGltf;
 	if (!LoadGltfModelFromFile(floorGltf, getAssetPath() + "models/plane.gltf")) return false;
-	if (!LoadModelByNameOrPath(mainGltf, modelFilleName_, modelGlb_, getModelAssetPath())) return false;
+
+	const std::string mainModelPath = ResolveModelFilePath(modelFilleName_, modelGlb_, getModelAssetPath());
+	std::function<void(float)> mainLoadProgressFunc = nullptr;
+	if (showProgress) {
+		ModelLoadProgress modelLoadProgress;
+		if (modelLoadProgress.begin("Loading glTF", mainModelPath)) {
+			mainLoadProgressFunc = [&modelLoadProgress](float value) {
+				modelLoadProgress.setProgress(value);
+			};
+		}
+		if (!LoadGltfModelFromFile(mainGltf, mainModelPath, std::move(mainLoadProgressFunc))) {
+			modelLoadProgress.end();
+			return false;
+		}
+		modelLoadProgress.end();
+	}
+	else {
+		if (!LoadGltfModelFromFile(mainGltf, mainModelPath, std::move(mainLoadProgressFunc))) {
+			return false;
+		}
+	}
+
 	gltfCamera = mainGltf;
 
 	lightMgr_->load(mainGltf);
@@ -689,7 +717,7 @@ bool VulkanGLTFSampleViewer::initScene()
 
 	tinygltf::Model gltfCamera, gltfSkybox;
 	if (!LoadGltfModelFromFile(gltfSkybox, getAssetPath() + "models/cube.gltf")) return false;
-	if (!rebuildSceneModels(gltfCamera)) return false;
+	if (!rebuildSceneModels(gltfCamera, false)) return false;
 
 	if (!skyBox_ || !sceneResourceFactory_ || !sceneResourceFactory_->loadModel(*skyBox_, gltfSkybox, true)) return false;
 	skyBox_->rootTransform_ = glm::mat4(1.0f);
@@ -929,7 +957,7 @@ bool VulkanGLTFSampleViewer::reloadEnviroment()
 bool VulkanGLTFSampleViewer::reloadModel()
 {
 	tinygltf::Model gltfCamera;
-	if (!rebuildSceneModels(gltfCamera)) return false;
+	if (!rebuildSceneModels(gltfCamera, true)) return false;
 	refreshSceneAfterModelReload(gltfCamera, true, false);
 	return true;
 }

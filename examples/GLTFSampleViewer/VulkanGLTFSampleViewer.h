@@ -263,7 +263,7 @@ public:
 	void applyDebugLabelsToSceneResources();
 	BoundingBox getSceneBoundingBox() const;
 	void buildSceneDrawBatches(std::vector<SceneDrawBatch>& sceneBatches);
-	bool rebuildSceneModels(tinygltf::Model& gltfCamera);
+	bool rebuildSceneModels(tinygltf::Model& gltfCamera, bool showProgress);
 	void refreshSceneAfterModelReload(tinygltf::Model& gltfCamera, bool rebuildPipelines, bool forceReloadEnvironment);
 	bool createShadowPassResources();
 	bool createSmaaPassResources();
