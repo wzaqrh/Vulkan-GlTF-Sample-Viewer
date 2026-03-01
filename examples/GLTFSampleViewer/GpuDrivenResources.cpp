@@ -18,15 +18,20 @@ bool isValidDescriptor(const VkDescriptorImageInfo& info)
 
 VkDescriptorImageInfo makeSrgbDescriptorInfo(const vks::Texture2D& texture)
 {
-	if (texture.hasSRGBView() && isValidDescriptor(texture.sRGBDescriptor)) return texture.sRGBDescriptor;
-	return texture.descriptor;
+	VkDescriptorImageInfo info{};
+	info.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+	info.sampler = texture.sampler;
+	info.imageView = texture.hasSRGBView() ? texture.sRGBView : texture.view;
+	return info;
 }
 
 VkDescriptorImageInfo makeLinearDescriptorInfo(const vks::Texture2D& texture)
 {
-	if (isValidDescriptor(texture.descriptor)) return texture.descriptor;
-	if (texture.hasSRGBView()) return texture.sRGBDescriptor;
-	return texture.descriptor;
+	VkDescriptorImageInfo info{};
+	info.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+	info.sampler = texture.sampler;
+	info.imageView = texture.view ? texture.view : texture.sRGBView;
+	return info;
 }
 
 ShaderMacros buildGpuDrivenMacros(const ShaderMacros& baseMacros)
@@ -40,6 +45,7 @@ ShaderMacros buildGpuDrivenMacros(const ShaderMacros& baseMacros)
 bool GpuDrivenResources::create(
 	VkDevice device,
 	vks::VulkanDevice* vulkanDevice,
+	VkQueue copyQueue,
 	VkDescriptorPool descriptorPool,
 	VkRenderPass renderPass,
 	VkRenderPass shadowRenderPass,
@@ -54,10 +60,12 @@ bool GpuDrivenResources::create(
 {
 	device_ = device;
 	vulkanDevice_ = vulkanDevice;
+	copyQueue_ = copyQueue;
 	maxTextureCount_ = std::max(1u, maxTextureCount);
 	textureDescriptorCount_ = 1;
 
-	if (!device_ || !vulkanDevice_ || !shaderMgr || !renderPass) return false;
+	if (!device_ || !vulkanDevice_ || !copyQueue_ || !shaderMgr || !renderPass) return false;
+	if (!createFallbackTexture()) return false;
 	if (!createDescriptorSetLayouts(maxTextureCount_)) return false;
 	if (!allocateDescriptorSets(descriptorPool)) return false;
 	for (uint32_t frameIndex = 0; frameIndex < kMaxFramesInFlight; ++frameIndex) {
@@ -80,6 +88,7 @@ void GpuDrivenResources::destroy(VkDevice device, VkDescriptorPool descriptorPoo
 	primitiveArrayCpu_.clear();
 	textureSrgbImageInfos_.clear();
 	textureLinearImageInfos_.clear();
+	destroyFallbackTexture();
 
 	vkSafeDestroyPipeline(device, computePipeline_);
 	vkSafeDestroyPipelineLayout(device, computePipelineLayout_);
@@ -94,6 +103,7 @@ void GpuDrivenResources::destroy(VkDevice device, VkDescriptorPool descriptorPoo
 
 	device_ = VK_NULL_HANDLE;
 	vulkanDevice_ = nullptr;
+	copyQueue_ = VK_NULL_HANDLE;
 }
 
 bool GpuDrivenResources::createDescriptorSetLayouts(uint32_t maxTextureCount)
@@ -406,10 +416,8 @@ void GpuDrivenResources::updateDescriptorSets(SceneManager& sceneManager)
 	textureSrgbImageInfos_.assign(textureDescriptorCount_, VkDescriptorImageInfo{});
 	textureLinearImageInfos_.assign(textureDescriptorCount_, VkDescriptorImageInfo{});
 
-	VkDescriptorImageInfo fallbackSrgb{};
-	VkDescriptorImageInfo fallbackLinear{};
-	fallbackSrgb.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-	fallbackLinear.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+	VkDescriptorImageInfo fallbackSrgb = makeSrgbDescriptorInfo(fallbackTexture_);
+	VkDescriptorImageInfo fallbackLinear = makeLinearDescriptorInfo(fallbackTexture_);
 
 	for (const auto& texture : textures) {
 		const VkDescriptorImageInfo srgbInfo = makeSrgbDescriptorInfo(texture);
@@ -423,6 +431,7 @@ void GpuDrivenResources::updateDescriptorSets(SceneManager& sceneManager)
 
 	if (!isValidDescriptor(fallbackSrgb) && isValidDescriptor(fallbackLinear)) fallbackSrgb = fallbackLinear;
 	if (!isValidDescriptor(fallbackLinear) && isValidDescriptor(fallbackSrgb)) fallbackLinear = fallbackSrgb;
+	if (!isValidDescriptor(fallbackSrgb) || !isValidDescriptor(fallbackLinear)) return;
 
 	for (uint32_t textureIndex = 0; textureIndex < textureDescriptorCount_; ++textureIndex) {
 		if (textureIndex < textures.size()) {
@@ -432,9 +441,10 @@ void GpuDrivenResources::updateDescriptorSets(SceneManager& sceneManager)
 			textureLinearImageInfos_[textureIndex] = isValidDescriptor(linearInfo) ? linearInfo : fallbackLinear;
 			continue;
 		}
-
-		textureSrgbImageInfos_[textureIndex] = fallbackSrgb;
-		textureLinearImageInfos_[textureIndex] = fallbackLinear;
+		else {
+			textureSrgbImageInfos_[textureIndex] = fallbackSrgb;
+			textureLinearImageInfos_[textureIndex] = fallbackLinear;
+		}
 	}
 
 	std::vector<VkWriteDescriptorSet> writes;
@@ -501,6 +511,41 @@ void GpuDrivenResources::updateDescriptorSets(SceneManager& sceneManager)
 	}
 
 	if (!writes.empty()) vkUpdateDescriptorSets(device_, static_cast<uint32_t>(writes.size()), writes.data(), 0, nullptr);
+}
+
+bool GpuDrivenResources::createFallbackTexture()
+{
+	if (isValidDescriptor(makeSrgbDescriptorInfo(fallbackTexture_)) && isValidDescriptor(makeLinearDescriptorInfo(fallbackTexture_))) return true;
+	if (!vulkanDevice_ || !copyQueue_) return false;
+
+	const uint32_t whitePixel = 0xFFFFFFFFu;
+	vks::Texture2D::SamplerOption samplerOpt{};
+	samplerOpt.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+	samplerOpt.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+	samplerOpt.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+	samplerOpt.magFilter = VK_FILTER_LINEAR;
+	samplerOpt.minFilter = VK_FILTER_LINEAR;
+	samplerOpt.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+
+	fallbackTexture_.fromBuffer(
+		(void*)&whitePixel,
+		sizeof(whitePixel),
+		VK_FORMAT_R8G8B8A8_UNORM,
+		1,
+		1,
+		vulkanDevice_,
+		copyQueue_,
+		VK_IMAGE_USAGE_SAMPLED_BIT,
+		VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+		true,
+		samplerOpt,
+		false);
+	return isValidDescriptor(makeSrgbDescriptorInfo(fallbackTexture_)) && isValidDescriptor(makeLinearDescriptorInfo(fallbackTexture_));
+}
+
+void GpuDrivenResources::destroyFallbackTexture()
+{
+	fallbackTexture_.destroy();
 }
 
 bool GpuDrivenResources::rebuildStaticResources(SceneManager& sceneManager, const std::vector<HAnimatedModel>& models)

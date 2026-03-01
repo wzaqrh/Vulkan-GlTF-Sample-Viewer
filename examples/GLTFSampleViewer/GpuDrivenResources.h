@@ -33,6 +33,7 @@ public:
 	bool create(
 		VkDevice device,
 		vks::VulkanDevice* vulkanDevice,
+		VkQueue copyQueue,
 		VkDescriptorPool descriptorPool,
 		VkRenderPass renderPass,
 		VkRenderPass shadowRenderPass,
@@ -89,10 +90,13 @@ private:
 	void uploadMaterialArray(SceneManager& sceneManager);
 	void uploadPrimitiveArray();
 	void updateDescriptorSets(SceneManager& sceneManager);
+	bool createFallbackTexture();
+	void destroyFallbackTexture();
 
 private:
 	VkDevice device_ = VK_NULL_HANDLE;
 	vks::VulkanDevice* vulkanDevice_ = nullptr;
+	VkQueue copyQueue_ = VK_NULL_HANDLE;
 	VkDescriptorSetLayout graphicsDescriptorSetLayout_ = VK_NULL_HANDLE;
 	VkDescriptorSetLayout computeDescriptorSetLayout_ = VK_NULL_HANDLE;
 	VkPipelineLayout graphicsPipelineLayout_ = VK_NULL_HANDLE;
@@ -114,4 +118,5 @@ private:
 	std::vector<VkDescriptorImageInfo> textureLinearImageInfos_;
 	uint32_t textureDescriptorCount_ = 1;
 	uint32_t maxTextureCount_ = 1024;
+	vks::Texture2D fallbackTexture_;
 };

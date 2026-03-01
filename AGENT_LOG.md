@@ -2093,3 +2093,21 @@ ShadowPass ???? legacy draw call ????????????? Opaque ????? draw call???????????
 
 ### Notes
 - 已执行 `cmake --build build --target GLTFSampleViewer --config Debug`，编译通过。
+
+
+## 2026-03-03
+
+### Task
+按照新方案为 GpuDrivenResources 增加硬 fallback(1x1 白纹理)，修复无纹理与失效描述符场景。
+
+### Changes
+- `examples/GLTFSampleViewer/GpuDrivenResources.h/.cpp` 新增 fallback 纹理资源（创建/销毁），`create()` 新增 `copyQueue` 参数用于 1x1 纹理上传。
+- `examples/GLTFSampleViewer/GpuDrivenResources.cpp` 修改 `updateDescriptorSets()`：`fallbackSrgb/fallbackLinear` 先使用硬 fallback，再尝试被场景纹理覆盖。
+- `examples/GLTFSampleViewer/GpuDrivenResources.cpp` 修改描述符提取方式，直接基于 `Texture2D` 当前句柄（`view/sRGBView/sampler`）组装 `VkDescriptorImageInfo`，避免使用可能滋留的 descriptor 缓存值。
+- `examples/GLTFSampleViewer/VulkanGLTFSampleViewer.cpp` 创建 GDR 时传入 `queue`。
+
+### Rationale
+硬 fallback 能保证 `updateDescriptorSets()` 在“无纹理”时也能写入有效图像描述符；同时将描述信息从 `Texture2D` 当前 Vulkan 句柄实时生成，可降低使用过时 handle 的风险。
+
+### Notes
+- 已执行 `cmake --build build --target GLTFSampleViewer --config Debug`，编译通过。

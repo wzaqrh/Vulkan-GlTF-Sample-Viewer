@@ -5,6 +5,7 @@
 #include "RenderGraph/RunnableGraph.hpp"
 #include "ModelLoadProgress.h"
 #include "TinyGltfTool.h"
+#include "TimeProfile.h"
 #include <filesystem>
 #if defined(_WIN32)
 #include <windows.h>
@@ -491,6 +492,7 @@ static EnvTransmissionSource GetTransmissionSource(
 
 static bool LoadGltfModelFromFile(tinygltf::Model& gltfMdl, const std::string& filename, std::function<void(float)> progress = nullptr)
 {
+	TIMEPROFILE_FUNCTION();
 	const bool result = TinyGltfTool::loadModelFromFile(gltfMdl, filename, true, std::move(progress));
 	if (!result) {
 		MessageBox(NULL, ("load model file " + filename + " failed!").c_str(), "LoadGltfModelFromFile error", MB_OK);
@@ -1044,6 +1046,7 @@ void VulkanGLTFSampleViewer::preparePipelines()
 		const bool created = gpuDrivenResources_->create(
 			device,
 			vulkanDevice,
+			queue,
 			descriptorPool,
 			mainPass_.renderPass,
 			shadowPass_.renderPass,
