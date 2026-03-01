@@ -1,5 +1,6 @@
 #pragma once
 #include "vulkanexamplebase.h"
+#include <array>
 #include <cstdint>
 
 struct PrimitiveGpu
@@ -35,5 +36,13 @@ struct GpuCullPushConstants
 	uint32_t maxDrawCount = 0;
 	uint32_t padding0 = 0;
 	uint32_t padding1 = 0;
+	std::array<glm::vec4, 6> frustumPlanes = {
+		glm::vec4(0.0f),
+		glm::vec4(0.0f),
+		glm::vec4(0.0f),
+		glm::vec4(0.0f),
+		glm::vec4(0.0f),
+		glm::vec4(0.0f)
+	};
 };
-static_assert(sizeof(GpuCullPushConstants) == 16, "");
+static_assert(sizeof(GpuCullPushConstants) == 112, "");

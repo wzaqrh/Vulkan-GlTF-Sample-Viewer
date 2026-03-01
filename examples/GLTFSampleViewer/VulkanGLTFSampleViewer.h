@@ -297,7 +297,10 @@ public:
 	void renderWithRenderGraph();
 	void recordRenderGraphShadowPass(VkCommandBuffer cmd);
 	void recordRenderGraphOpaquePass(VkCommandBuffer cmd);
-	void recordRenderGraphGpuCullPass(VkCommandBuffer cmd);
+	void recordRenderGraphMainGpuCullPass(VkCommandBuffer cmd);
+	void recordRenderGraphShadowGpuCullPass(VkCommandBuffer cmd);
+	void buildMainCullPlanes(std::array<glm::vec4, 6>& outPlanes) const;
+	void buildShadowCullPlanes(std::array<glm::vec4, 6>& outPlanes) const;
 	void recordRenderGraphMainScenePass(VkCommandBuffer cmd, int currentBufferIn);
 	void recordRenderGraphSmaaEdgePass(VkCommandBuffer cmd);
 	void recordRenderGraphSmaaBlendPass(VkCommandBuffer cmd);

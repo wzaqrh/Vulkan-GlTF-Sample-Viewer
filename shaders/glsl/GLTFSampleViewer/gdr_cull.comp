@@ -38,25 +38,48 @@ layout(push_constant) uniform GpuCullPushConsts
     uint u_MaxDrawCount;
     uint u_Padding0;
     uint u_Padding1;
+    vec4 u_FrustumPlanes[6];
 };
+
+bool isSphereVisible(vec3 center, float radius)
+{
+    for (uint i = 0u; i < 6u; ++i) {
+        vec4 plane = u_FrustumPlanes[i];
+        if (dot(plane.xyz, center) + plane.w < -radius) {
+            return false;
+        }
+    }
+    return true;
+}
 
 void main()
 {
     uint drawIndex = gl_GlobalInvocationID.x;
-    if (drawIndex == 0u) {
-        u_DrawCount = min(u_InstanceCount, u_MaxDrawCount);
-    }
-
     if (drawIndex >= u_InstanceCount) return;
-    if (drawIndex >= u_MaxDrawCount) return;
 
     InstanceGpu instanceData = u_InstanceArray[drawIndex];
     PrimitiveGpu primitiveData = u_PrimitiveArray[instanceData.primitiveIndex];
+    if (primitiveData.indexCount == 0u) return;
+
+    vec3 localCenter = primitiveData.sphereBounds.xyz;
+    float localRadius = primitiveData.sphereBounds.w;
+    vec3 worldCenter = (instanceData.model * vec4(localCenter, 1.0)).xyz;
+    vec3 axisX = vec3(instanceData.model[0][0], instanceData.model[0][1], instanceData.model[0][2]);
+    vec3 axisY = vec3(instanceData.model[1][0], instanceData.model[1][1], instanceData.model[1][2]);
+    vec3 axisZ = vec3(instanceData.model[2][0], instanceData.model[2][1], instanceData.model[2][2]);
+    float maxScale = max(length(axisX), max(length(axisY), length(axisZ)));
+    float worldRadius = localRadius * maxScale;
+
+    bool visible = (worldRadius <= 0.0) ? true : isSphereVisible(worldCenter, worldRadius);
+    if (!visible) return;
+
+    uint outIndex = atomicAdd(u_DrawCount, 1u);
+    if (outIndex >= u_MaxDrawCount) return;
 
     DrawIndirectCommand drawCmd;
     drawCmd.vertexCount = primitiveData.indexCount;
-    drawCmd.instanceCount = (primitiveData.indexCount > 0u) ? 1u : 0u;
+    drawCmd.instanceCount = 1u;
     drawCmd.firstVertex = 0u;
     drawCmd.firstInstance = drawIndex;
-    u_DrawCommands[drawIndex] = drawCmd;
+    u_DrawCommands[outIndex] = drawCmd;
 }

@@ -1127,7 +1127,7 @@ void VulkanGLTFSampleViewer::recordShadowCasterPass(VkCommandBuffer cmd, std::ve
 		gpuDrivenResources_->getShadowGraphicsPipeline() != VK_NULL_HANDLE;
 
 	if (useGpuDrivenOpaque) {
-		VkBuffer indirectBuffer = gpuDrivenResources_->getIndirectCmdBuffer(frameIndex);
+		VkBuffer indirectBuffer = gpuDrivenResources_->getShadowIndirectCmdBuffer(frameIndex);
 		VkBuffer drawCountBuffer = gpuDrivenResources_->getShadowDrawCountBuffer(frameIndex);
 		if (indirectBuffer && drawCountBuffer) {
 			std::array<VkBufferMemoryBarrier, 2> barriers{};
@@ -1188,9 +1188,9 @@ void VulkanGLTFSampleViewer::recordShadowCasterPass(VkCommandBuffer cmd, std::ve
 			if (useGpuDrivenOpaque && enviroment_ && lightMgr_) {
 				VkDescriptorSet gdrDescriptorSet = gpuDrivenResources_->getGraphicsDescriptorSet(frameIndex);
 				VkPipeline gdrShadowPipeline = gpuDrivenResources_->getShadowGraphicsPipeline();
-				VkBuffer indirectBuffer = gpuDrivenResources_->getIndirectCmdBuffer(frameIndex);
+				VkBuffer indirectBuffer = gpuDrivenResources_->getShadowIndirectCmdBuffer(frameIndex);
 				VkBuffer drawCountBuffer = gpuDrivenResources_->getShadowDrawCountBuffer(frameIndex);
-				const uint32_t maxDrawCount = gpuDrivenResources_->getMaxDrawCount(frameIndex);
+				const uint32_t maxDrawCount = gpuDrivenResources_->getShadowMaxDrawCount(frameIndex);
 				if (gdrDescriptorSet && gdrShadowPipeline && indirectBuffer && drawCountBuffer && maxDrawCount > 0) {
 					std::array<VkDescriptorSet, 4> descriptorSets = {
 						enviroment_->getDescriptorSet(),

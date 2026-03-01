@@ -76,11 +76,6 @@ public:
 
 	void applyDebugLabels(const GLTFDebugLabelHelper* debugLabel) const;
 
-	uint32_t getMaxDrawCount(uint32_t frameIndex) const;
-	VkBuffer getIndirectCmdBuffer(uint32_t frameIndex) const;
-	VkBuffer getDrawCountBuffer(uint32_t frameIndex) const;
-	VkDescriptorSet getComputeDescriptorSet(uint32_t frameIndex) const;
-
 private:
 	bool createDescriptorSetLayouts(uint32_t maxTextureCount);
 	bool allocateDescriptorSets(VkDescriptorPool descriptorPool);
