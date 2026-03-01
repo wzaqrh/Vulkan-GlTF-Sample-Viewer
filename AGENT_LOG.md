@@ -2028,3 +2028,18 @@ ShadowPass ???? legacy draw call ????????????? Opaque ????? draw call???????????
 
 ### Notes
 - ??? `cmake --build build --target GLTFSampleViewer --config Debug` ???
+
+## 2026-03-03
+
+### Task
+将 TimeProfile 改为与 Debug/Release 无关，并增加可配置总开关。
+
+### Changes
+- 在 `examples/GLTFSampleViewer/TimeProfile.h` 新增 `TIMEPROFILE_ENABLE` 宏，默认值为 `0`。
+- 将原先基于 `_DEBUG` 的宏分支改为基于 `TIMEPROFILE_ENABLE` 控制。
+
+### Rationale
+将开关从构建类型解耦，便于在任意配置下按需开启/关闭 CPU 计时统计，避免调试流程受限于 Debug 构建。
+
+### Notes
+- 无

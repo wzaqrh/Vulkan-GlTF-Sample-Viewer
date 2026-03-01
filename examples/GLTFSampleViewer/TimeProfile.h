@@ -3,6 +3,10 @@
 #include <chrono>
 #include <cstdint>
 
+#ifndef TIMEPROFILE_ENABLE
+#define TIMEPROFILE_ENABLE 0
+#endif
+
 class TimeProfileScope
 {
 public:
@@ -39,7 +43,7 @@ private:
 #define TP_CONCAT_IMPL(a, b) a##b
 #define TP_CONCAT(a, b) TP_CONCAT_IMPL(a, b)
 
-#if defined(_DEBUG)
+#if !TIMEPROFILE_ENABLE
 #define TIMEPROFILE_SCOPE(name) ((void)0)
 #define TIMEPROFILE_FUNCTION() ((void)0)
 #define TIMEPROFILE_SCOPE_INTERVAL(name) ((void)0)
