@@ -1,5 +1,6 @@
 ﻿#include "VulkanGLTFSampleViewer.h"
 #include "StringHelper.h"
+#include "TimeProfile.h"
 #include "RenderGraph/FrameGraph.hpp"
 #include "RenderGraph/FrameGraphFunctions.hpp"
 #include "RenderGraph/GraphContext.hpp"
@@ -264,6 +265,7 @@ void VulkanGLTFSampleViewer::drawScene(int currentBuffer)
 #pragma region render
 void VulkanGLTFSampleViewer::updateScene()
 {
+	TIMEPROFILE_FUNCTION_AUTO();
 	if (!paused) animationTime_ += timerSpeed * frameTimer;
 	if (userCamera_) userCamera_->setFrameIndex(rgFrameIndex_);
 	if (lightMgr_) lightMgr_->setFrameIndex(rgFrameIndex_);
@@ -281,6 +283,7 @@ void VulkanGLTFSampleViewer::updateScene()
 }
 void VulkanGLTFSampleViewer::myRrenderFrame()
 {
+	TIMEPROFILE_FUNCTION_AUTO();
 	if (!rgGraph_) initRenderGraph();
 
 	auto& currentRunnable = rgRunnables_[rgFrameIndex_];
@@ -346,6 +349,7 @@ void VulkanGLTFSampleViewer::waitRenderGraphRunnablesIdle()
 
 void VulkanGLTFSampleViewer::recordRenderGraphShadowPass(VkCommandBuffer cmd)
 {
+	TIMEPROFILE_SCOPE_INTERVAL("RG.ShadowPass");
 	std::vector<SceneDrawBatch> sceneBatches;
 	buildSceneDrawBatches(sceneBatches);
 	recordShadowCasterPass(cmd, sceneBatches);
@@ -353,6 +357,7 @@ void VulkanGLTFSampleViewer::recordRenderGraphShadowPass(VkCommandBuffer cmd)
 
 void VulkanGLTFSampleViewer::recordRenderGraphOpaquePass(VkCommandBuffer cmd)
 {
+	TIMEPROFILE_SCOPE_INTERVAL("RG.OpaquePass");
 	if (!hasTransmission_ || !rgTransmissionFramebuffer_) return;
 
 	defaultClearColor = { { 0.886f, 0.886f, 0.886f, 1.0f } };
@@ -530,6 +535,7 @@ void VulkanGLTFSampleViewer::recordRenderGraphOpaquePass(VkCommandBuffer cmd)
 
 void VulkanGLTFSampleViewer::recordRenderGraphGpuCullPass(VkCommandBuffer cmd)
 {
+	TIMEPROFILE_SCOPE_INTERVAL("RG.GpuCullPass");
 	if (!gpuDrivenEnabled_ || !gpuDrivenResources_ || !gpuDrivenResources_->isReady()) return;
 
 	const uint32_t frameIndex = rgFrameIndex_;
@@ -571,6 +577,7 @@ void VulkanGLTFSampleViewer::recordRenderGraphGpuCullPass(VkCommandBuffer cmd)
 
 void VulkanGLTFSampleViewer::recordRenderGraphMainScenePass(VkCommandBuffer cmd, int currentBufferIn)
 {
+	TIMEPROFILE_SCOPE_INTERVAL("RG.MainScenePass");
 	defaultClearColor = { { 0.886f, 0.886f, 0.886f, 1.0f } };
 	auto clearValues = buildMainPassClearValues(isMSAAEnabled(), defaultClearColor);
 
@@ -761,6 +768,7 @@ void VulkanGLTFSampleViewer::recordRenderGraphMainScenePass(VkCommandBuffer cmd,
 
 void VulkanGLTFSampleViewer::recordRenderGraphSmaaEdgePass(VkCommandBuffer cmd)
 {
+	TIMEPROFILE_SCOPE_INTERVAL("RG.SMAA.EdgePass");
 	const bool useSmaaPass = smaaEnabled_ && smaaPass_.isReady;
 	if (!useSmaaPass) return;
 	recordSmaaEdgePass(cmd, width, height);
@@ -768,6 +776,7 @@ void VulkanGLTFSampleViewer::recordRenderGraphSmaaEdgePass(VkCommandBuffer cmd)
 
 void VulkanGLTFSampleViewer::recordRenderGraphSmaaBlendPass(VkCommandBuffer cmd)
 {
+	TIMEPROFILE_SCOPE_INTERVAL("RG.SMAA.BlendPass");
 	const bool useSmaaPass = smaaEnabled_ && smaaPass_.isReady;
 	if (!useSmaaPass) return;
 	recordSmaaBlendPass(cmd, width, height);
@@ -775,6 +784,7 @@ void VulkanGLTFSampleViewer::recordRenderGraphSmaaBlendPass(VkCommandBuffer cmd)
 
 void VulkanGLTFSampleViewer::recordRenderGraphSmaaResolvePass(VkCommandBuffer cmd, int currentBufferIn)
 {
+	TIMEPROFILE_SCOPE_INTERVAL("RG.SMAA.ResolvePass");
 	const bool useSmaaPass = smaaEnabled_ && smaaPass_.isReady;
 	if (!useSmaaPass) return;
 	recordSmaaResolvePass(cmd, frameBuffers[currentBufferIn], width, height, true);
@@ -1130,6 +1140,7 @@ void VulkanGLTFSampleViewer::destroyRenderGraph()
 
 void VulkanGLTFSampleViewer::renderWithRenderGraph()
 {
+	TIMEPROFILE_FUNCTION_AUTO();
 	createRenderGraphSyncObjects();
 	const uint32_t frameIndex = rgFrameIndex_;
 	// 复用飞行帧槽位前先等待其完成，再回收该槽位绑定的延迟销毁资源。

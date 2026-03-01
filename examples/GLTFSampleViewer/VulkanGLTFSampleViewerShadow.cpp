@@ -1,4 +1,5 @@
 #include "VulkanGLTFSampleViewer.h"
+#include "TimeProfile.h"
 #include "frustum.hpp"
 #include <algorithm>
 #include <cmath>
@@ -1038,6 +1039,7 @@ void VulkanGLTFSampleViewer::updateShadowCamera()
 
 void VulkanGLTFSampleViewer::recordVsmBlurPass(VkCommandBuffer cmd)
 {
+	TIMEPROFILE_SCOPE_INTERVAL("Shadow.VsmBlurPass");
 	if (constantValue_.shadowMode() != SHADOW_MODE_VSM) return;
 	if (!shadowPass_.blurRenderPass || !shadowPass_.blurPipelineLayout) return;
 	if (!shadowPass_.blurXPipeline || !shadowPass_.blurYPipeline) return;
@@ -1111,6 +1113,7 @@ void VulkanGLTFSampleViewer::recordVsmBlurPass(VkCommandBuffer cmd)
 
 void VulkanGLTFSampleViewer::recordShadowCasterPass(VkCommandBuffer cmd, std::vector<SceneDrawBatch>& sceneBatches)
 {
+	TIMEPROFILE_SCOPE_INTERVAL("Shadow.CasterPass");
 	if (!shadowPass_.pipeline || !shadowPass_.pipelineLayout || !shadowPass_.renderPass) return;
 
 	updateShadowCamera();

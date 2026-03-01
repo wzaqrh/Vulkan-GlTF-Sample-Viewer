@@ -1,4 +1,5 @@
 #include "VulkanGLTFSampleViewer.h"
+#include "TimeProfile.h"
 #include "SMAA/AreaTex.h"
 #include "SMAA/SearchTex.h"
 
@@ -482,8 +483,9 @@ void VulkanGLTFSampleViewer::recordSmaaResolvePass(
 	VkFramebuffer outputFramebuffer,
 	uint32_t passWidth,
 	uint32_t passHeight,
-	bool drawOverlay)
+bool drawOverlay)
 {
+	TIMEPROFILE_SCOPE_INTERVAL("SMAA.FullPass");
 	if (!smaaEnabled_ || !smaaPass_.isReady) return;
 
 	defaultClearColor = { { 0.886f, 0.886f, 0.886f, 1.0f } };
