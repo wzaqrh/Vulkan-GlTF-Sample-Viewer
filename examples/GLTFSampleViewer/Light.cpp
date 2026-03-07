@@ -47,7 +47,13 @@ LightManager::LightManager(vks::VulkanDevice* vulkanDevice, VkDescriptorPool des
 	for (uint32_t i = 0; i < SHADOW_CASCADE_MAX; ++i) {
 		params.u_ShadowViewProjection[i] = glm::mat4(1.0f);
 	}
-	shadowMapDesc_.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+	shadowMapDesc_ = {};
+	fallbackShadowMapDesc_ = {};
+	createFallbackShadowMap();
+	if (fallbackShadowMapDesc_.imageView && fallbackShadowMapDesc_.sampler) {
+		shadowMapDesc_ = fallbackShadowMapDesc_;
+		shadowMapDesc_.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+	}
 	{
 		std::vector<VkDescriptorSetLayoutBinding> setLayoutBinding_Light;
 		setLayoutBinding_Light.push_back(vks::initializers::descriptorSetLayoutBinding(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_FRAGMENT_BIT, LIGHT_BINDING));
@@ -82,6 +88,7 @@ void LightManager::destroy()
 	for (auto& storageBuffer : storageBuffers_) {
 		storageBuffer.destroy();
 	}
+	destroyFallbackShadowMap();
 }
 void LightManager::reset()
 {
@@ -182,10 +189,16 @@ void LightManager::uploadParams2Gpu()
 }
 void LightManager::setShadowMap(VkImageView shadowView, VkSampler shadowSampler, VkImageLayout imageLayout)
 {
-	shadowMapDesc_.imageView = shadowView;
-	shadowMapDesc_.sampler = shadowSampler;
-	shadowMapDesc_.imageLayout = imageLayout;
-	params.u_ShadowEnabled = (shadowView && shadowSampler) ? 1 : 0;
+	if (shadowView && shadowSampler) {
+		shadowMapDesc_.imageView = shadowView;
+		shadowMapDesc_.sampler = shadowSampler;
+		shadowMapDesc_.imageLayout = imageLayout;
+		params.u_ShadowEnabled = 1;
+	} else {
+		shadowMapDesc_ = fallbackShadowMapDesc_;
+		shadowMapDesc_.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+		params.u_ShadowEnabled = 0;
+	}
 }
 void LightManager::uploadDescriptorSet2Gpu(std::vector<VkWriteDescriptorSet>& writeDescriptorSet)
 {
@@ -203,6 +216,99 @@ void LightManager::uploadDescriptorSet2Gpu(std::vector<VkWriteDescriptorSet>& wr
 				&shadowMapDesc_));
 		}
 	}
+}
+
+bool LightManager::createFallbackShadowMap()
+{
+	if (!device_ || !vulkanDevice_) return false;
+	if (fallbackShadowView_ && fallbackShadowSampler_) return true;
+
+	VkImageCreateInfo imageInfo = vks::initializers::imageCreateInfo();
+	imageInfo.imageType = VK_IMAGE_TYPE_2D;
+	imageInfo.format = VK_FORMAT_R8G8B8A8_UNORM;
+	imageInfo.extent = { 1, 1, 1 };
+	imageInfo.mipLevels = 1;
+	imageInfo.arrayLayers = 1;
+	imageInfo.samples = VK_SAMPLE_COUNT_1_BIT;
+	imageInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
+	imageInfo.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+	imageInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+	VK_CHECK_RESULT(vkCreateImage(device_, &imageInfo, nullptr, &fallbackShadowImage_));
+
+	VkMemoryRequirements memReq{};
+	vkGetImageMemoryRequirements(device_, fallbackShadowImage_, &memReq);
+	VkMemoryAllocateInfo memAllocInfo = vks::initializers::memoryAllocateInfo();
+	memAllocInfo.allocationSize = memReq.size;
+	memAllocInfo.memoryTypeIndex = vulkanDevice_->getMemoryType(memReq.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+	VK_CHECK_RESULT(vkAllocateMemory(device_, &memAllocInfo, nullptr, &fallbackShadowMemory_));
+	VK_CHECK_RESULT(vkBindImageMemory(device_, fallbackShadowImage_, fallbackShadowMemory_, 0));
+
+	VkImageViewCreateInfo viewInfo = vks::initializers::imageViewCreateInfo();
+	viewInfo.image = fallbackShadowImage_;
+	viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
+	viewInfo.format = VK_FORMAT_R8G8B8A8_UNORM;
+	viewInfo.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+	viewInfo.subresourceRange.baseMipLevel = 0;
+	viewInfo.subresourceRange.levelCount = 1;
+	viewInfo.subresourceRange.baseArrayLayer = 0;
+	viewInfo.subresourceRange.layerCount = 1;
+	VK_CHECK_RESULT(vkCreateImageView(device_, &viewInfo, nullptr, &fallbackShadowView_));
+
+	VkSamplerCreateInfo samplerCI = vks::initializers::samplerCreateInfo();
+	samplerCI.magFilter = VK_FILTER_LINEAR;
+	samplerCI.minFilter = VK_FILTER_LINEAR;
+	samplerCI.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+	samplerCI.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
+	samplerCI.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
+	samplerCI.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
+	samplerCI.maxAnisotropy = 1.0f;
+	samplerCI.compareEnable = VK_FALSE;
+	samplerCI.minLod = 0.0f;
+	samplerCI.maxLod = 1.0f;
+	samplerCI.borderColor = VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE;
+	VK_CHECK_RESULT(vkCreateSampler(device_, &samplerCI, nullptr, &fallbackShadowSampler_));
+
+	VkQueue graphicsQueue = VK_NULL_HANDLE;
+	vkGetDeviceQueue(device_, vulkanDevice_->queueFamilyIndices.graphics, 0, &graphicsQueue);
+	if (graphicsQueue) {
+		VkCommandBuffer cmd = vulkanDevice_->createCommandBuffer(VK_COMMAND_BUFFER_LEVEL_PRIMARY, true);
+		VkImageMemoryBarrier barrier = vks::initializers::imageMemoryBarrier();
+		barrier.srcAccessMask = 0;
+		barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+		barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+		barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+		barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+		barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+		barrier.image = fallbackShadowImage_;
+		barrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+		barrier.subresourceRange.baseMipLevel = 0;
+		barrier.subresourceRange.levelCount = 1;
+		barrier.subresourceRange.baseArrayLayer = 0;
+		barrier.subresourceRange.layerCount = 1;
+		vkCmdPipelineBarrier(
+			cmd,
+			VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+			VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+			0,
+			0, nullptr,
+			0, nullptr,
+			1, &barrier);
+		vulkanDevice_->flushCommandBuffer(cmd, graphicsQueue, true);
+	}
+
+	fallbackShadowMapDesc_.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+	fallbackShadowMapDesc_.imageView = fallbackShadowView_;
+	fallbackShadowMapDesc_.sampler = fallbackShadowSampler_;
+	return true;
+}
+
+void LightManager::destroyFallbackShadowMap()
+{
+	vkSafeDestroySampler(device_, fallbackShadowSampler_, nullptr);
+	vkSafeDestroyImageView(device_, fallbackShadowView_, nullptr);
+	vkSafeDestroyImage(device_, fallbackShadowImage_, nullptr);
+	vkSafeFreeMemory(device_, fallbackShadowMemory_, nullptr);
+	fallbackShadowMapDesc_ = {};
 }
 
 

@@ -36,7 +36,14 @@ class LightManager
 
 	std::vector<LightPtr> lights_;
 	VkDescriptorImageInfo shadowMapDesc_{};
+	VkDescriptorImageInfo fallbackShadowMapDesc_{};
+	VkImage fallbackShadowImage_ = VK_NULL_HANDLE;
+	VkDeviceMemory fallbackShadowMemory_ = VK_NULL_HANDLE;
+	VkImageView fallbackShadowView_ = VK_NULL_HANDLE;
+	VkSampler fallbackShadowSampler_ = VK_NULL_HANDLE;
 	uint32_t frameIndex_ = 0;
+	bool createFallbackShadowMap();
+	void destroyFallbackShadowMap();
 public:
 	LightUniforms params{};
 

@@ -681,7 +681,7 @@ void VulkanGLTFSampleViewer::refreshSceneAfterModelReload(tinygltf::Model& gltfC
 	}
 	applyDebugLabelsToSceneResources();
 
-	if (graphNeedsRebuild) {
+	if (graphNeedsRebuild && rgGraph_) {
 		// Transmission 路径或描述符句柄变化都会影响 RG 录制结果，立即重建。
 		initRenderGraph();
 	}

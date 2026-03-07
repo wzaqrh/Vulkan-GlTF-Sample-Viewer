@@ -21,6 +21,10 @@
 #define GLTF_USE_RENDERGRAPH 1
 #endif
 
+#ifndef GLTF_RG_USE_PURE_MAINSCENE_PASS
+#define GLTF_RG_USE_PURE_MAINSCENE_PASS 1
+#endif
+
 namespace crg
 {
 	class FrameGraph;
@@ -28,6 +32,7 @@ namespace crg
 	class ResourceHandler;
 	class RunnableGraph;
 	class RecordContext;
+	class RenderPass;
 }
 namespace vks
 {
@@ -161,6 +166,14 @@ struct SMAAPassResources
 	VkPipeline blendPipeline = VK_NULL_HANDLE;
 	VkPipeline neighborhoodPipeline = VK_NULL_HANDLE;
 	VkPipeline debugDisplayPipeline = VK_NULL_HANDLE;
+	VkPipeline edgePipelinePure = VK_NULL_HANDLE;
+	VkPipeline blendPipelinePure = VK_NULL_HANDLE;
+	VkPipeline neighborhoodPipelinePure = VK_NULL_HANDLE;
+	VkPipeline debugDisplayPipelinePure = VK_NULL_HANDLE;
+	VkRenderPass edgePipelinePurePass = VK_NULL_HANDLE;
+	VkRenderPass blendPipelinePurePass = VK_NULL_HANDLE;
+	VkRenderPass neighborhoodPipelinePurePass = VK_NULL_HANDLE;
+	VkRenderPass debugDisplayPipelinePurePass = VK_NULL_HANDLE;
 
 	bool isReady = false;
 
@@ -186,6 +199,12 @@ public:
 	std::unique_ptr<crg::ResourceHandler> rgResources_;
 	std::unique_ptr<crg::FrameGraph> rgGraph_;
 	std::array<std::unique_ptr<crg::RunnableGraph>, kMaxFramesInFlight> rgRunnables_{};
+	crg::RenderPass* rgMainScenePurePass_ = nullptr;
+	crg::RenderPass* rgSmaaEdgePurePass_ = nullptr;
+	crg::RenderPass* rgSmaaBlendPurePass_ = nullptr;
+	crg::RenderPass* rgSmaaResolvePurePass_ = nullptr;
+	VkRenderPass rgMainScenePurePipelinePass_ = VK_NULL_HANDLE;
+	VkRenderPass rgPureUiPipelinePass_ = VK_NULL_HANDLE;
 
 	MaterialFactoryPtr mtlFac_;
 	CameraFactoryPtr cameraFac_;
@@ -281,6 +300,9 @@ public:
 	void recordSmaaEdgePass(VkCommandBuffer cmd, uint32_t passWidth, uint32_t passHeight);
 	void recordSmaaBlendPass(VkCommandBuffer cmd, uint32_t passWidth, uint32_t passHeight);
 	void recordSmaaResolvePass(VkCommandBuffer cmd, VkFramebuffer outputFramebuffer, uint32_t passWidth, uint32_t passHeight, bool drawOverlay);
+	void recordSmaaEdgePassPure(VkCommandBuffer cmd, uint32_t passWidth, uint32_t passHeight);
+	void recordSmaaBlendPassPure(VkCommandBuffer cmd, uint32_t passWidth, uint32_t passHeight);
+	void recordSmaaResolvePassPure(VkCommandBuffer cmd, uint32_t passWidth, uint32_t passHeight, bool drawOverlay);
 	void recordSmaaPasses(VkCommandBuffer cmd, VkFramebuffer outputFramebuffer, uint32_t passWidth, uint32_t passHeight, bool drawOverlay);
 #if !GLTF_USE_RENDERGRAPH
 	void recordScenePasses(VkCommandBuffer cmd, int currentBuffer);
@@ -302,9 +324,13 @@ public:
 	void buildMainCullPlanes(std::array<glm::vec4, 6>& outPlanes) const;
 	void buildShadowCullPlanes(std::array<glm::vec4, 6>& outPlanes) const;
 	void recordRenderGraphMainScenePass(VkCommandBuffer cmd, int currentBufferIn);
-	void recordRenderGraphSmaaEdgePass(VkCommandBuffer cmd);
-	void recordRenderGraphSmaaBlendPass(VkCommandBuffer cmd);
-	void recordRenderGraphSmaaResolvePass(VkCommandBuffer cmd, int currentBufferIn);
+	bool ensurePureMainScenePipelines(uint32_t passIndex);
+	bool ensurePureSmaaPipelines(uint32_t resolvePassIndex);
+	bool ensurePureUiPipeline(uint32_t resolvePassIndex);
+	void recordRenderGraphMainScenePassPure(VkCommandBuffer cmd, int passIndex);
+	void recordRenderGraphSmaaEdgePass(VkCommandBuffer cmd, uint32_t passIndex);
+	void recordRenderGraphSmaaBlendPass(VkCommandBuffer cmd, uint32_t passIndex);
+	void recordRenderGraphSmaaResolvePass(VkCommandBuffer cmd, uint32_t passIndex, int currentBufferIn);
 #pragma endregion
 
 	bool reloadEnviroment();

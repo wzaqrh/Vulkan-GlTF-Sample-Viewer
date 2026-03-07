@@ -10,10 +10,6 @@
 #include "RenderGraph/RunnablePasses/RenderPass.hpp"
 #include <algorithm>
 
-#ifndef GLTF_RG_USE_PURE_MAINSCENE_PASS
-#define GLTF_RG_USE_PURE_MAINSCENE_PASS 1
-#endif
-
 namespace
 {
 std::vector<VkClearValue> buildMainPassClearValues(bool isMSAAEnabled, VkClearColorValue clearColor)
@@ -691,77 +687,6 @@ void VulkanGLTFSampleViewer::buildShadowCullPlanes(std::array<glm::vec4, 6>& out
 	extractFrustumPlanesFromMatrix(lightMgr_->params.u_ShadowViewProjection[cascadeIndex], outPlanes);
 }
 
-void VulkanGLTFSampleViewer::recordRenderGraphMainScenePrePassPure(VkCommandBuffer cmd)
-{
-	const uint32_t frameIndex = rgFrameIndex_;
-	const bool useGpuDrivenOpaque =
-		gpuDrivenEnabled_ &&
-		gpuDrivenResources_ &&
-		gpuDrivenResources_->isReady() &&
-		gpuDrivenResources_->hasDrawableInstances(frameIndex);
-
-	if (useGpuDrivenOpaque) {
-		VkBuffer indirectBuffer = gpuDrivenResources_->getMainIndirectCmdBuffer(frameIndex);
-		VkBuffer drawCountBuffer = gpuDrivenResources_->getMainDrawCountBuffer(frameIndex);
-		if (indirectBuffer && drawCountBuffer) {
-			std::array<VkBufferMemoryBarrier, 2> barriers{};
-			barriers[0] = vks::initializers::bufferMemoryBarrier();
-			barriers[0].srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
-			barriers[0].dstAccessMask = VK_ACCESS_INDIRECT_COMMAND_READ_BIT;
-			barriers[0].buffer = indirectBuffer;
-			barriers[0].offset = 0;
-			barriers[0].size = VK_WHOLE_SIZE;
-
-			barriers[1] = vks::initializers::bufferMemoryBarrier();
-			barriers[1].srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
-			barriers[1].dstAccessMask = VK_ACCESS_INDIRECT_COMMAND_READ_BIT;
-			barriers[1].buffer = drawCountBuffer;
-			barriers[1].offset = 0;
-			barriers[1].size = VK_WHOLE_SIZE;
-
-			vkCmdPipelineBarrier(
-				cmd,
-				VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-				VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,
-				0,
-				0, nullptr,
-				static_cast<uint32_t>(barriers.size()), barriers.data(),
-				0, nullptr);
-		}
-	}
-
-	if (!shadowSampleImageLayoutReady_ && lightMgr_ && lightMgr_->params.u_ShadowEnabled != 0) {
-		VkImage shadowSampleImage = VK_NULL_HANDLE;
-		VkImageLayout targetLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-		VkImageSubresourceRange subresourceRange{};
-		if (constantValue_.shadowMode() == SHADOW_MODE_VSM) {
-			shadowSampleImage = shadowPass_.momentsImage;
-			targetLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-			subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, shadowPass_.cascadeCount };
-		} else {
-			shadowSampleImage = shadowPass_.depthImage;
-			targetLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
-			VkImageAspectFlags depthAspects = VK_IMAGE_ASPECT_DEPTH_BIT;
-			if (vks::tools::formatHasStencil(depthFormat)) depthAspects |= VK_IMAGE_ASPECT_STENCIL_BIT;
-			subresourceRange = { depthAspects, 0, 1, 0, shadowPass_.cascadeCount };
-		}
-		if (shadowSampleImage != VK_NULL_HANDLE && targetLayout != VK_IMAGE_LAYOUT_UNDEFINED) {
-			// 纯 MainScenePass 验证路径不会执行 ShadowPass，需要在 render pass 外把阴影采样图像推进到可读布局。
-			vks::tools::insertImageMemoryBarrier(
-				cmd,
-				shadowSampleImage,
-				0,
-				VK_ACCESS_SHADER_READ_BIT,
-				VK_IMAGE_LAYOUT_UNDEFINED,
-				targetLayout,
-				VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-				VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-				subresourceRange);
-			shadowSampleImageLayoutReady_ = true;
-		}
-	}
-}
-
 bool VulkanGLTFSampleViewer::ensurePureMainScenePipelines(uint32_t passIndex)
 {
 	if (!pipelineMgr_ || !shaderMgr_ || !enviroment_ || !cameraFac_ || !lightMgr_ || !mtlFac_ || !model_) return false;
@@ -793,8 +718,6 @@ bool VulkanGLTFSampleViewer::ensurePureMainScenePipelines(uint32_t passIndex)
 	cfg.skyFragmentShader = skyboxShaderName_.pixel;
 	cfg.modelMacros = modelShaderMacros_;
 	cfg.skyboxMacros = skyboxShaderMacros_;
-	// 纯 CRG 单 pass 验证阶段临时关闭阴影采样，先确保主通道链路稳定。
-	cfg.modelMacros.set("GLTF_TEMP_DISABLE_SHADOW", 1);
 	shaderMgr_->configure(device, cfg.shaderDir);
 	cfg.loadShader = [this](const std::string& shaderName, const ShaderMacros& macros) {
 		return shaderMgr_->loadShaderStage(shaderName, macros);
@@ -811,10 +734,49 @@ bool VulkanGLTFSampleViewer::ensurePureMainScenePipelines(uint32_t passIndex)
 	return true;
 }
 
+bool VulkanGLTFSampleViewer::ensurePureUiPipeline(uint32_t resolvePassIndex)
+{
+#if !GLTF_RG_USE_PURE_MAINSCENE_PASS
+	(void)resolvePassIndex;
+	return true;
+#else
+	if (!rgSmaaResolvePurePass_) return false;
+	const VkRenderPass renderPass = rgSmaaResolvePurePass_->getRenderPass(resolvePassIndex);
+	if (renderPass == VK_NULL_HANDLE) return false;
+	if (rgPureUiPipelinePass_ == renderPass && ui.pipeline != VK_NULL_HANDLE && ui.pipelineLayout != VK_NULL_HANDLE) return true;
+
+	// UI 的 pipeline 与 render pass 强绑定，pure 路径必须针对 Resolve pass 的 render pass 单独创建。
+	vkSafeDestroyPipeline(device, ui.pipeline);
+	vkSafeDestroyPipelineLayout(device, ui.pipelineLayout);
+	ui.preparePipeline(pipelineCache, renderPass, swapChain.colorFormat, depthFormat);
+	rgPureUiPipelinePass_ = renderPass;
+	return true;
+#endif
+}
+
 void VulkanGLTFSampleViewer::recordRenderGraphMainScenePassPure(VkCommandBuffer cmd, int passIndex)
 {
 	TIMEPROFILE_SCOPE_INTERVAL("RG.MainScenePass.Pure");
 	if (!ensurePureMainScenePipelines(uint32_t(passIndex))) return;
+	if (!lightMgr_) return;
+	const bool useSmaaPass = smaaEnabled_ && smaaPass_.isReady;
+
+	{
+		// 纯 CRG 路径下在主通道绘制前强制刷新光照描述符，避免阴影绑定在切换流程中遗漏更新。
+		const bool useVsm = (constantValue_.shadowMode() == SHADOW_MODE_VSM);
+		const VkImageView shadowView = useVsm ? shadowPass_.momentsArrayView : shadowPass_.depthArrayView;
+		const VkImageLayout shadowLayout = useVsm
+			? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+			: VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+		if (shadowView != VK_NULL_HANDLE && shadowPass_.depthSampler != VK_NULL_HANDLE) {
+			lightMgr_->setShadowMap(shadowView, shadowPass_.depthSampler, shadowLayout);
+		}
+		std::vector<VkWriteDescriptorSet> writeDescriptorSet;
+		lightMgr_->uploadDescriptorSet2Gpu(writeDescriptorSet);
+		if (!writeDescriptorSet.empty()) {
+			vkUpdateDescriptorSets(device, static_cast<uint32_t>(writeDescriptorSet.size()), writeDescriptorSet.data(), 0, nullptr);
+		}
+	}
 
 	std::vector<SceneDrawBatch> sceneBatches;
 	buildSceneDrawBatches(sceneBatches);
@@ -846,14 +808,17 @@ void VulkanGLTFSampleViewer::recordRenderGraphMainScenePassPure(VkCommandBuffer 
 		return true;
 	};
 
-	ShaderMacros pureModelMacros = modelShaderMacros_;
-	pureModelMacros.set("GLTF_TEMP_DISABLE_SHADOW", 1);
-	const auto* mdlPipe = pipelineMgr_->findModelPipeline(constantValue_, pureModelMacros);
+	const auto linearConstant = constantValue_.withToneMap(TONEMAP_LINEAR);
+	const auto* mdlPipe = pipelineMgr_->findModelPipeline(useSmaaPass ? linearConstant : constantValue_, modelShaderMacros_);
+	const auto* skyPipe = pipelineMgr_->findSkyboxPipeline(useSmaaPass ? linearConstant : constantValue_, skyboxShaderMacros_);
 	if (!mdlPipe) return;
+	if (!skyPipe) return;
 
 	const uint32_t frameIndex = rgFrameIndex_;
 #if GLTF_RG_USE_PURE_MAINSCENE_PASS
-	// 纯 CRG 单 pass 验证阶段先关闭 GDR 间接绘制，避免把 compute->draw 同步与本问题耦合。
+	// pure+CRG 当前仅主通道与 SMAA 走纯 render pass。
+	// GDR 图形管线仍绑定 legacy MainScene.RenderPass，若在 pure pass 内直接绘制会触发 render pass 兼容性 VUID。
+	// 在完成 GDR pure pipeline 迁移前，这里先固定回退 legacy 绘制路径。
 	const bool useGpuDrivenOpaque = false;
 #else
 	const bool useGpuDrivenOpaque =
@@ -876,11 +841,20 @@ void VulkanGLTFSampleViewer::recordRenderGraphMainScenePassPure(VkCommandBuffer 
 	const std::string caption = vks::StringHelper::strFormat("RGMainPass.PureCRG.%d", passIndex);
 	if (debugLabel_) debugLabel_->beginCmdLabel(cmd, caption);
 
-	// 纯 CRG 单 pass 调试阶段临时关闭 skybox，先隔离 render pass 兼容性问题。
+	if (showEnviromentMap_) {
+		func_bindPipeline(*skyPipe);
+		if (func_bindVboIbo(*skyBox_)) {
+			for (size_t drawIndex = 0; drawIndex < skyDQG.opaqueQueue_.size(); ++drawIndex) {
+				Drawable& drawable = skyDQG.opaqueQueue_[drawIndex];
+				const std::string label = vks::StringHelper::strFormat("%s.Draw.Skybox.Opaque.%zu", caption.c_str(), drawIndex);
+				func_drawWithLabel(drawable, *skyPipe, label);
+			}
+		}
+	}
 
 	if (useGpuDrivenOpaque) {
 		VkDescriptorSet gdrDescriptorSet = gpuDrivenResources_->getGraphicsDescriptorSet(frameIndex);
-		VkPipeline gdrPipeline = gpuDrivenResources_->getGraphicsPipeline(wireframe_, false);
+		VkPipeline gdrPipeline = gpuDrivenResources_->getGraphicsPipeline(wireframe_, useSmaaPass);
 		VkBuffer indirectBuffer = gpuDrivenResources_->getMainIndirectCmdBuffer(frameIndex);
 		VkBuffer drawCountBuffer = gpuDrivenResources_->getMainDrawCountBuffer(frameIndex);
 		const uint32_t maxDrawCount = gpuDrivenResources_->getMainMaxDrawCount(frameIndex);
@@ -923,10 +897,21 @@ void VulkanGLTFSampleViewer::recordRenderGraphMainScenePassPure(VkCommandBuffer 
 			? ("Model." + std::to_string(batchIndex))
 			: batch.model->debugName_;
 		const bool drawOpaqueInLegacy = (!useGpuDrivenOpaque) || batch.model->hasSkin();
-		if (!drawOpaqueInLegacy) continue;
-		for (size_t drawIndex = 0; drawIndex < batch.drawables.opaqueQueue_.size(); ++drawIndex) {
-			Drawable& drawable = batch.drawables.opaqueQueue_[drawIndex];
-			const std::string label = vks::StringHelper::strFormat("%s.Draw.%s.Opaque.%zu", caption.c_str(), modelName.c_str(), drawIndex);
+		if (drawOpaqueInLegacy) {
+			for (size_t drawIndex = 0; drawIndex < batch.drawables.opaqueQueue_.size(); ++drawIndex) {
+				Drawable& drawable = batch.drawables.opaqueQueue_[drawIndex];
+				const std::string label = vks::StringHelper::strFormat("%s.Draw.%s.Opaque.%zu", caption.c_str(), modelName.c_str(), drawIndex);
+				func_drawWithLabel(drawable, *mdlPipe, label);
+			}
+		}
+		for (size_t drawIndex = 0; drawIndex < batch.drawables.transmissionQueue_.size(); ++drawIndex) {
+			Drawable& drawable = batch.drawables.transmissionQueue_[drawIndex];
+			const std::string label = vks::StringHelper::strFormat("%s.Draw.%s.Transmission.%zu", caption.c_str(), modelName.c_str(), drawIndex);
+			func_drawWithLabel(drawable, *mdlPipe, label);
+		}
+		for (size_t drawIndex = 0; drawIndex < batch.drawables.transparentQueue_.size(); ++drawIndex) {
+			Drawable& drawable = batch.drawables.transparentQueue_[drawIndex];
+			const std::string label = vks::StringHelper::strFormat("%s.Draw.%s.Transparent.%zu", caption.c_str(), modelName.c_str(), drawIndex);
 			func_drawWithLabel(drawable, *mdlPipe, label);
 		}
 	}
@@ -1122,40 +1107,6 @@ void VulkanGLTFSampleViewer::recordRenderGraphMainScenePass(VkCommandBuffer cmd,
 		}
 	}
 
-#if GLTF_RG_USE_PURE_MAINSCENE_PASS
-	if (!shadowSampleImageLayoutReady_ && lightMgr_ && lightMgr_->params.u_ShadowEnabled != 0) {
-		VkImage shadowSampleImage = VK_NULL_HANDLE;
-		VkImageLayout targetLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-		VkImageSubresourceRange subresourceRange{};
-		if (constantValue_.shadowMode() == SHADOW_MODE_VSM) {
-			shadowSampleImage = shadowPass_.momentsImage;
-			targetLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-			subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, shadowPass_.cascadeCount };
-		} else {
-			shadowSampleImage = shadowPass_.depthImage;
-			targetLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
-			VkImageAspectFlags depthAspects = VK_IMAGE_ASPECT_DEPTH_BIT;
-			if (vks::tools::formatHasStencil(depthFormat)) depthAspects |= VK_IMAGE_ASPECT_STENCIL_BIT;
-			subresourceRange = { depthAspects, 0, 1, 0, shadowPass_.cascadeCount };
-		}
-
-		if (shadowSampleImage != VK_NULL_HANDLE && targetLayout != VK_IMAGE_LAYOUT_UNDEFINED) {
-			// 纯 MainScenePass 验证路径不会执行 ShadowPass，需要手动把阴影采样图像推进到可读布局，避免首次采样命中 UNDEFINED。
-			vks::tools::insertImageMemoryBarrier(
-				cmd,
-				shadowSampleImage,
-				0,
-				VK_ACCESS_SHADER_READ_BIT,
-				VK_IMAGE_LAYOUT_UNDEFINED,
-				targetLayout,
-				VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-				VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-				subresourceRange);
-			shadowSampleImageLayoutReady_ = true;
-		}
-	}
-#endif
-
 #if !GLTF_RG_USE_PURE_MAINSCENE_PASS
 	if (useSmaaPass) {
 		recordMainScene(
@@ -1169,35 +1120,62 @@ void VulkanGLTFSampleViewer::recordRenderGraphMainScenePass(VkCommandBuffer cmd,
 	recordMainScene(mainPass_.renderPass, frameBuffers[currentBufferIn], "RGMainPass", true);
 }
 
-void VulkanGLTFSampleViewer::recordRenderGraphSmaaEdgePass(VkCommandBuffer cmd)
+void VulkanGLTFSampleViewer::recordRenderGraphSmaaEdgePass(VkCommandBuffer cmd, uint32_t passIndex)
 {
 	TIMEPROFILE_SCOPE_INTERVAL("RG.SMAA.EdgePass");
 	const bool useSmaaPass = smaaEnabled_ && smaaPass_.isReady;
 	if (!useSmaaPass) return;
+#if GLTF_RG_USE_PURE_MAINSCENE_PASS
+	(void)passIndex;
+	if (!ensurePureSmaaPipelines(uint32_t(currentBuffer))) return;
+	recordSmaaEdgePassPure(cmd, width, height);
+#else
+	(void)passIndex;
 	recordSmaaEdgePass(cmd, width, height);
+#endif
 }
 
-void VulkanGLTFSampleViewer::recordRenderGraphSmaaBlendPass(VkCommandBuffer cmd)
+void VulkanGLTFSampleViewer::recordRenderGraphSmaaBlendPass(VkCommandBuffer cmd, uint32_t passIndex)
 {
 	TIMEPROFILE_SCOPE_INTERVAL("RG.SMAA.BlendPass");
 	const bool useSmaaPass = smaaEnabled_ && smaaPass_.isReady;
 	if (!useSmaaPass) return;
+#if GLTF_RG_USE_PURE_MAINSCENE_PASS
+	(void)passIndex;
+	if (!ensurePureSmaaPipelines(uint32_t(currentBuffer))) return;
+	recordSmaaBlendPassPure(cmd, width, height);
+#else
+	(void)passIndex;
 	recordSmaaBlendPass(cmd, width, height);
+#endif
 }
 
-void VulkanGLTFSampleViewer::recordRenderGraphSmaaResolvePass(VkCommandBuffer cmd, int currentBufferIn)
+void VulkanGLTFSampleViewer::recordRenderGraphSmaaResolvePass(VkCommandBuffer cmd, uint32_t passIndex, int currentBufferIn)
 {
 	TIMEPROFILE_SCOPE_INTERVAL("RG.SMAA.ResolvePass");
 	const bool useSmaaPass = smaaEnabled_ && smaaPass_.isReady;
 	if (!useSmaaPass) return;
+#if GLTF_RG_USE_PURE_MAINSCENE_PASS
+	(void)passIndex;
+	(void)currentBufferIn;
+	if (!ensurePureSmaaPipelines(uint32_t(currentBuffer))) return;
+	if (!ensurePureUiPipeline(uint32_t(currentBuffer))) return;
+	recordSmaaResolvePassPure(cmd, width, height, true);
+#else
+	(void)passIndex;
 	recordSmaaResolvePass(cmd, frameBuffers[currentBufferIn], width, height, true);
+#endif
 }
 
 void VulkanGLTFSampleViewer::initRenderGraph()
 {
 	if (rgGraph_) return;
 	rgMainScenePurePass_ = nullptr;
+	rgSmaaEdgePurePass_ = nullptr;
+	rgSmaaBlendPurePass_ = nullptr;
+	rgSmaaResolvePurePass_ = nullptr;
 	rgMainScenePurePipelinePass_ = VK_NULL_HANDLE;
+	rgPureUiPipelinePass_ = VK_NULL_HANDLE;
 	rgResources_ = std::make_unique<crg::ResourceHandler>();
 	rgContext_ = std::make_unique<crg::GraphContext>(
 		device,
@@ -1267,6 +1245,186 @@ void VulkanGLTFSampleViewer::initRenderGraph()
 		{ depthAspect, 0u, 1u, 0u, 1u }
 	});
 
+	auto rgShadowGpuCullTokenImage = rgGraph_->createImage(crg::ImageData{
+		"RGShadowGpuCullToken.Pure",
+		crg::ImageCreateFlags::eNone,
+		crg::ImageType::e2D,
+		crg::PixelFormat::eR8_UNORM,
+		{ 1u, 1u, 1u },
+		crg::ImageUsageFlags::eTransferSrc | crg::ImageUsageFlags::eTransferDst | crg::ImageUsageFlags::eColorAttachment,
+		1u,
+		1u,
+		crg::SampleCount::e1,
+		crg::ImageTiling::eOptimal,
+		crg::MemoryPropertyFlags::eDeviceLocal
+	});
+	auto rgShadowGpuCullTokenView = rgGraph_->createView(crg::ImageViewData{
+		"RGShadowGpuCullTokenView.Pure",
+		rgShadowGpuCullTokenImage,
+		crg::ImageViewCreateFlags::eNone,
+		crg::ImageViewType::e2D,
+		crg::PixelFormat::eR8_UNORM,
+		{ crg::ImageAspectFlags::eColor, 0u, 1u, 0u, 1u }
+	});
+
+	auto rgShadowTokenImage = rgGraph_->createImage(crg::ImageData{
+		"RGShadowToken.Pure",
+		crg::ImageCreateFlags::eNone,
+		crg::ImageType::e2D,
+		crg::PixelFormat::eR8_UNORM,
+		{ 1u, 1u, 1u },
+		crg::ImageUsageFlags::eTransferSrc | crg::ImageUsageFlags::eTransferDst | crg::ImageUsageFlags::eColorAttachment,
+		1u,
+		1u,
+		crg::SampleCount::e1,
+		crg::ImageTiling::eOptimal,
+		crg::MemoryPropertyFlags::eDeviceLocal
+	});
+	auto rgShadowTokenView = rgGraph_->createView(crg::ImageViewData{
+		"RGShadowTokenView.Pure",
+		rgShadowTokenImage,
+		crg::ImageViewCreateFlags::eNone,
+		crg::ImageViewType::e2D,
+		crg::PixelFormat::eR8_UNORM,
+		{ crg::ImageAspectFlags::eColor, 0u, 1u, 0u, 1u }
+	});
+
+	auto& shadowGpuCullPass = rgGraph_->createPass("ShadowGpuCullPass.Pure", [this](crg::FramePass const& pass, crg::GraphContext& context, crg::RunnableGraph& graph)
+	{
+		auto pipeCallbacks = []()->crg::PipelineState {
+			return crg::getPipelineState(crg::PipelineStageFlags::eComputeShader);
+		};
+		crg::RunnablePass::Callbacks callbacks{
+			[](uint32_t) {},
+			crg::RunnablePass::GetPipelineStateCallback(pipeCallbacks),
+			[this](crg::RecordContext& rec, VkCommandBuffer cmd, uint32_t)
+			{
+				(void)rec;
+				recordRenderGraphShadowGpuCullPass(cmd);
+			}
+		};
+		return std::make_unique<crg::RunnablePass>(pass, context, graph, callbacks);
+	});
+	auto* shadowGpuCullDone = shadowGpuCullPass.addOutputTransferImage(rgShadowGpuCullTokenView);
+
+	auto& shadowPass = rgGraph_->createPass("ShadowPass.Pure", [this](crg::FramePass const& pass, crg::GraphContext& context, crg::RunnableGraph& graph)
+	{
+		auto pipeCallbacks = []()->crg::PipelineState {
+			return crg::getPipelineState(crg::PipelineStageFlags::eColorAttachmentOutput);
+		};
+		crg::RunnablePass::Callbacks callbacks{
+			[](uint32_t) {},
+			crg::RunnablePass::GetPipelineStateCallback(pipeCallbacks),
+			[this](crg::RecordContext& rec, VkCommandBuffer cmd, uint32_t)
+			{
+				(void)rec;
+				recordRenderGraphShadowPass(cmd);
+			}
+		};
+		return std::make_unique<crg::RunnablePass>(pass, context, graph, callbacks);
+	});
+	shadowPass.addInputTransfer(*shadowGpuCullDone);
+	auto* shadowDone = shadowPass.addOutputTransferImage(rgShadowTokenView);
+	const bool useSmaaPass = smaaEnabled_ && smaaPass_.isReady && smaaPass_.sceneFramebuffer;
+
+	crg::ImageViewId rgSmaaSceneColorView{};
+	crg::ImageViewId rgSmaaSceneDepthView{};
+	crg::ImageViewId rgSmaaEdgeView{};
+	crg::ImageViewId rgSmaaBlendView{};
+	if (useSmaaPass) {
+		auto rgSmaaSceneColorImage = rgGraph_->createImage(crg::ImageData{
+			"RGSmaaSceneColor.Pure",
+			crg::ImageCreateFlags::eNone,
+			crg::ImageType::e2D,
+			crg::convert(smaaPass_.sceneFramebuffer->attachments[0].format),
+			{ width, height, 1u },
+			crg::ImageUsageFlags::eColorAttachment | crg::ImageUsageFlags::eSampled,
+			1u,
+			1u,
+			crg::SampleCount::e1,
+			crg::ImageTiling::eOptimal,
+			crg::MemoryPropertyFlags::eDeviceLocal
+		});
+		rgResources_->importImage(rgSmaaSceneColorImage, smaaPass_.sceneFramebuffer->attachments[0].image);
+		rgSmaaSceneColorView = rgGraph_->createView(crg::ImageViewData{
+			"RGSmaaSceneColorView.Pure",
+			rgSmaaSceneColorImage,
+			crg::ImageViewCreateFlags::eNone,
+			crg::ImageViewType::e2D,
+			crg::convert(smaaPass_.sceneFramebuffer->attachments[0].format),
+			{ crg::ImageAspectFlags::eColor, 0u, 1u, 0u, 1u }
+		});
+
+		auto rgSmaaSceneDepthImage = rgGraph_->createImage(crg::ImageData{
+			"RGSmaaSceneDepth.Pure",
+			crg::ImageCreateFlags::eNone,
+			crg::ImageType::e2D,
+			crg::convert(smaaPass_.sceneFramebuffer->attachments[1].format),
+			{ width, height, 1u },
+			crg::ImageUsageFlags::eDepthStencilAttachment | crg::ImageUsageFlags::eSampled,
+			1u,
+			1u,
+			crg::SampleCount::e1,
+			crg::ImageTiling::eOptimal,
+			crg::MemoryPropertyFlags::eDeviceLocal
+		});
+		rgResources_->importImage(rgSmaaSceneDepthImage, smaaPass_.sceneFramebuffer->attachments[1].image);
+		rgSmaaSceneDepthView = rgGraph_->createView(crg::ImageViewData{
+			"RGSmaaSceneDepthView.Pure",
+			rgSmaaSceneDepthImage,
+			crg::ImageViewCreateFlags::eNone,
+			crg::ImageViewType::e2D,
+			crg::convert(smaaPass_.sceneFramebuffer->attachments[1].format),
+			{ depthAspect, 0u, 1u, 0u, 1u }
+		});
+
+		auto rgSmaaEdgeImage = rgGraph_->createImage(crg::ImageData{
+			"RGSmaaEdge.Pure",
+			crg::ImageCreateFlags::eNone,
+			crg::ImageType::e2D,
+			crg::convert(smaaPass_.edgeFramebuffer->attachments[0].format),
+			{ width, height, 1u },
+			crg::ImageUsageFlags::eColorAttachment | crg::ImageUsageFlags::eSampled,
+			1u,
+			1u,
+			crg::SampleCount::e1,
+			crg::ImageTiling::eOptimal,
+			crg::MemoryPropertyFlags::eDeviceLocal
+		});
+		rgResources_->importImage(rgSmaaEdgeImage, smaaPass_.edgeFramebuffer->attachments[0].image);
+		rgSmaaEdgeView = rgGraph_->createView(crg::ImageViewData{
+			"RGSmaaEdgeView.Pure",
+			rgSmaaEdgeImage,
+			crg::ImageViewCreateFlags::eNone,
+			crg::ImageViewType::e2D,
+			crg::convert(smaaPass_.edgeFramebuffer->attachments[0].format),
+			{ crg::ImageAspectFlags::eColor, 0u, 1u, 0u, 1u }
+		});
+
+		auto rgSmaaBlendImage = rgGraph_->createImage(crg::ImageData{
+			"RGSmaaBlend.Pure",
+			crg::ImageCreateFlags::eNone,
+			crg::ImageType::e2D,
+			crg::convert(smaaPass_.blendFramebuffer->attachments[0].format),
+			{ width, height, 1u },
+			crg::ImageUsageFlags::eColorAttachment | crg::ImageUsageFlags::eSampled,
+			1u,
+			1u,
+			crg::SampleCount::e1,
+			crg::ImageTiling::eOptimal,
+			crg::MemoryPropertyFlags::eDeviceLocal
+		});
+		rgResources_->importImage(rgSmaaBlendImage, smaaPass_.blendFramebuffer->attachments[0].image);
+		rgSmaaBlendView = rgGraph_->createView(crg::ImageViewData{
+			"RGSmaaBlendView.Pure",
+			rgSmaaBlendImage,
+			crg::ImageViewCreateFlags::eNone,
+			crg::ImageViewType::e2D,
+			crg::convert(smaaPass_.blendFramebuffer->attachments[0].format),
+			{ crg::ImageAspectFlags::eColor, 0u, 1u, 0u, 1u }
+		});
+	}
+
 	auto& mainScenePass = rgGraph_->createPass("MainScenePass.Pure", [this](crg::FramePass const& pass, crg::GraphContext& context, crg::RunnableGraph& graph)
 	{
 		auto callbacks = crg::RenderPass::Callbacks{
@@ -1290,18 +1448,129 @@ void VulkanGLTFSampleViewer::initRenderGraph()
 		rgMainScenePurePass_ = runnable.get();
 		return runnable;
 	});
-	mainScenePass.addOutputColourTarget(
-		rgSwapchainViews,
-		crg::ClearColorValue{ std::array<float, 4u>{ 0.886f, 0.886f, 0.886f, 1.0f } });
-	if (vks::tools::formatHasStencil(depthFormat)) {
-		mainScenePass.addOutputDepthStencilTarget(
-			rgMainDepthView,
-			crg::ClearDepthStencilValue{ 1.0f, 0u });
-	} else {
-		mainScenePass.addOutputDepthTarget(
-			rgMainDepthView,
-			crg::ClearDepthStencilValue{ 1.0f, 0u });
+	mainScenePass.addInputTransfer(*shadowDone);
+	crg::Attachment const* mainSceneColorAttach = nullptr;
+	crg::Attachment const* mainSceneDepthAttach = nullptr;
+	if (useSmaaPass) {
+		mainSceneColorAttach = mainScenePass.addOutputColourTarget(
+			rgSmaaSceneColorView,
+			crg::ClearColorValue{ std::array<float, 4u>{ 0.886f, 0.886f, 0.886f, 1.0f } }
+		);
+		if (vks::tools::formatHasStencil(depthFormat)) {
+			mainSceneDepthAttach = mainScenePass.addOutputDepthStencilTarget(
+				rgSmaaSceneDepthView,
+				crg::ClearDepthStencilValue{ 1.0f, 0u });
+		} 
+		else {
+			mainSceneDepthAttach = mainScenePass.addOutputDepthTarget(
+				rgSmaaSceneDepthView,
+				crg::ClearDepthStencilValue{ 1.0f, 0u });
+		}
+	} 
+	else {
+		mainScenePass.addOutputColourTarget(
+			rgSwapchainViews,
+			crg::ClearColorValue{ std::array<float, 4u>{ 0.886f, 0.886f, 0.886f, 1.0f } }
+		);
+		if (vks::tools::formatHasStencil(depthFormat)) {
+			mainScenePass.addOutputDepthStencilTarget(
+				rgMainDepthView,
+				crg::ClearDepthStencilValue{ 1.0f, 0u });
+		} 
+		else {
+			mainScenePass.addOutputDepthTarget(
+				rgMainDepthView,
+				crg::ClearDepthStencilValue{ 1.0f, 0u });
+		}
 	}
+
+	if (useSmaaPass) {
+		if (!mainSceneColorAttach || !mainSceneDepthAttach || !rgSmaaEdgeView.data || !rgSmaaBlendView.data) return;
+		auto& smaaEdgePass = rgGraph_->createPass("SmaaEdgePass.Pure", [this](crg::FramePass const& pass, crg::GraphContext& context, crg::RunnableGraph& graph)
+		{
+			auto callbacks = crg::RenderPass::Callbacks{
+				[](uint32_t) {},
+				[this](crg::RecordContext& rec, VkCommandBuffer cmd, uint32_t passIndex)
+				{
+					(void)rec;
+					recordRenderGraphSmaaEdgePass(cmd, passIndex);
+				},
+				crg::RenderPass::GetSubpassContentsCallback([]() { return VK_SUBPASS_CONTENTS_INLINE; })
+			};
+			auto runnable = std::make_unique<crg::RenderPass>(
+				pass,
+				context,
+				graph,
+				std::move(callbacks),
+				crg::Extent2D{ width, height },
+				crg::ru::Config{ 1u });
+			rgSmaaEdgePurePass_ = runnable.get();
+			return runnable;
+		});
+		smaaEdgePass.addInputSampled(*mainSceneColorAttach, 0u);
+		smaaEdgePass.addInputSampled(*mainSceneDepthAttach, 1u);
+		auto* smaaEdgeAttach = smaaEdgePass.addOutputColourTarget(
+			rgSmaaEdgeView,
+			crg::ClearColorValue{ std::array<float, 4u>{ 0.0f, 0.0f, 0.0f, 0.0f } });
+
+		auto& smaaBlendPass = rgGraph_->createPass("SmaaBlendPass.Pure", [this](crg::FramePass const& pass, crg::GraphContext& context, crg::RunnableGraph& graph)
+		{
+			auto callbacks = crg::RenderPass::Callbacks{
+				[](uint32_t) {},
+				[this](crg::RecordContext& rec, VkCommandBuffer cmd, uint32_t passIndex)
+				{
+					(void)rec;
+					recordRenderGraphSmaaBlendPass(cmd, passIndex);
+				},
+				crg::RenderPass::GetSubpassContentsCallback([]() { return VK_SUBPASS_CONTENTS_INLINE; })
+			};
+			auto runnable = std::make_unique<crg::RenderPass>(
+				pass,
+				context,
+				graph,
+				std::move(callbacks),
+				crg::Extent2D{ width, height },
+				crg::ru::Config{ 1u });
+			rgSmaaBlendPurePass_ = runnable.get();
+			return runnable;
+		});
+		if (!smaaEdgeAttach) return;
+		smaaBlendPass.addInputSampled(*smaaEdgeAttach, 0u);
+		auto* smaaBlendAttach = smaaBlendPass.addOutputColourTarget(
+			rgSmaaBlendView,
+			crg::ClearColorValue{ std::array<float, 4u>{ 0.0f, 0.0f, 0.0f, 0.0f } });
+
+		auto& smaaResolvePass = rgGraph_->createPass("SmaaResolvePass.Pure", [this](crg::FramePass const& pass, crg::GraphContext& context, crg::RunnableGraph& graph)
+		{
+			auto callbacks = crg::RenderPass::Callbacks{
+				[](uint32_t) {},
+				[this](crg::RecordContext& rec, VkCommandBuffer cmd, uint32_t passIndex)
+				{
+					(void)rec;
+					recordRenderGraphSmaaResolvePass(cmd, passIndex, currentBuffer);
+				},
+				crg::RenderPass::GetSubpassContentsCallback([]() { return VK_SUBPASS_CONTENTS_INLINE; }),
+				crg::RenderPass::GetPassIndexCallback([this]() { return currentBuffer; })
+			};
+			const uint32_t passCount = std::max(1u, uint32_t(swapChain.images.size()));
+			auto runnable = std::make_unique<crg::RenderPass>(
+				pass,
+				context,
+				graph,
+				std::move(callbacks),
+				crg::Extent2D{ width, height },
+				crg::ru::Config{ passCount });
+			rgSmaaResolvePurePass_ = runnable.get();
+			return runnable;
+		});
+		if (!smaaBlendAttach) return;
+		smaaResolvePass.addInputSampled(*mainSceneColorAttach, 0u);
+		smaaResolvePass.addInputSampled(*smaaBlendAttach, 1u);
+		smaaResolvePass.addOutputColourTarget(
+			rgSwapchainViews,
+			crg::ClearColorValue{ std::array<float, 4u>{ 0.886f, 0.886f, 0.886f, 1.0f } });
+	}
+
 	for (const auto& swapView : rgSwapchainViews) {
 		rgGraph_->addOutput(swapView, crg::makeLayoutState(crg::ImageLayout::ePresentSrc));
 	}
@@ -1607,7 +1876,7 @@ void VulkanGLTFSampleViewer::initRenderGraph()
 			[this](crg::RecordContext& rec, VkCommandBuffer cmd, uint32_t)
 			{
 				(void)rec;
-				recordRenderGraphSmaaEdgePass(cmd);
+				recordRenderGraphSmaaEdgePass(cmd, 0u);
 			}
 		};
 		return std::make_unique<crg::RunnablePass>(pass, context, graph, callbacks);
@@ -1626,7 +1895,7 @@ void VulkanGLTFSampleViewer::initRenderGraph()
 			[this](crg::RecordContext& rec, VkCommandBuffer cmd, uint32_t)
 			{
 				(void)rec;
-				recordRenderGraphSmaaBlendPass(cmd);
+				recordRenderGraphSmaaBlendPass(cmd, 0u);
 			}
 		};
 		return std::make_unique<crg::RunnablePass>(pass, context, graph, callbacks);
@@ -1645,7 +1914,7 @@ void VulkanGLTFSampleViewer::initRenderGraph()
 			[this](crg::RecordContext& rec, VkCommandBuffer cmd, uint32_t)
 			{
 				(void)rec;
-				recordRenderGraphSmaaResolvePass(cmd, currentBuffer);
+				recordRenderGraphSmaaResolvePass(cmd, 0u, currentBuffer);
 			}
 		};
 		return std::make_unique<crg::RunnablePass>(pass, context, graph, callbacks);
@@ -1672,7 +1941,11 @@ void VulkanGLTFSampleViewer::destroyRenderGraph()
 	if (sceneManager_) sceneManager_->collectAllRetiredModels();
 	for (auto& runnable : rgRunnables_) runnable.reset();
 	rgMainScenePurePass_ = nullptr;
+	rgSmaaEdgePurePass_ = nullptr;
+	rgSmaaBlendPurePass_ = nullptr;
+	rgSmaaResolvePurePass_ = nullptr;
 	rgMainScenePurePipelinePass_ = VK_NULL_HANDLE;
+	rgPureUiPipelinePass_ = VK_NULL_HANDLE;
 	rgFrameSubmitted_.fill(false);
 	rgFrameIndex_ = 0;
 	if (rgGraph_) rgGraph_.reset();

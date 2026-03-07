@@ -2,6 +2,7 @@
 #include "TimeProfile.h"
 #include "SMAA/AreaTex.h"
 #include "SMAA/SearchTex.h"
+#include "RenderGraph/RunnablePasses/RenderPass.hpp"
 
 namespace
 {
@@ -66,6 +67,14 @@ void SMAAPassResources::destroy(VkDevice device, VkDescriptorPool descriptorPool
 	vkSafeDestroyPipeline(device, blendPipeline);
 	vkSafeDestroyPipeline(device, neighborhoodPipeline);
 	vkSafeDestroyPipeline(device, debugDisplayPipeline);
+	vkSafeDestroyPipeline(device, edgePipelinePure);
+	vkSafeDestroyPipeline(device, blendPipelinePure);
+	vkSafeDestroyPipeline(device, neighborhoodPipelinePure);
+	vkSafeDestroyPipeline(device, debugDisplayPipelinePure);
+	edgePipelinePurePass = VK_NULL_HANDLE;
+	blendPipelinePurePass = VK_NULL_HANDLE;
+	neighborhoodPipelinePurePass = VK_NULL_HANDLE;
+	debugDisplayPipelinePurePass = VK_NULL_HANDLE;
 	vkSafeDestroyPipelineLayout(device, pipelineLayout);
 	vkSafeDestroyDescriptorSetLayout(device, descriptorSetLayout);
 
@@ -273,7 +282,7 @@ bool VulkanGLTFSampleViewer::createSmaaPassResources()
 	VkDescriptorImageInfo sceneDepthInfo{};
 	sceneDepthInfo.sampler = smaaPass_.sceneFramebuffer->sampler;
 	sceneDepthInfo.imageView = smaaPass_.sceneFramebuffer->attachments[1].view;
-	sceneDepthInfo.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+	sceneDepthInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 
 	VkDescriptorImageInfo edgeInfo{};
 	edgeInfo.sampler = smaaPass_.edgeFramebuffer->sampler;
@@ -373,45 +382,108 @@ bool VulkanGLTFSampleViewer::createSmaaPassResources()
 	return true;
 }
 
+bool VulkanGLTFSampleViewer::ensurePureSmaaPipelines(uint32_t resolvePassIndex)
+{
+#if !GLTF_RG_USE_PURE_MAINSCENE_PASS
+	(void)resolvePassIndex;
+	return true;
+#else
+	if (!smaaEnabled_ || !smaaPass_.isReady) return false;
+	if (!shaderMgr_) return false;
+	if (!rgSmaaEdgePurePass_ || !rgSmaaBlendPurePass_ || !rgSmaaResolvePurePass_) return false;
+
+	const auto createPipelineForPass = [&](const std::string& vertName,
+		const std::string& fragName,
+		VkRenderPass pass,
+		VkSampleCountFlagBits sampleCount,
+		VkPipeline& inOutPipeline,
+		VkRenderPass& inOutPass) -> bool
+	{
+		if (pass == VK_NULL_HANDLE) return false;
+		if (inOutPipeline != VK_NULL_HANDLE && inOutPass == pass) return true;
+
+		vkSafeDestroyPipeline(device, inOutPipeline);
+
+		VkPipelineVertexInputStateCreateInfo vertexInputStateCI = vks::initializers::pipelineVertexInputStateCreateInfo();
+		VkPipelineInputAssemblyStateCreateInfo inputAssemblyStateCI =
+			vks::initializers::pipelineInputAssemblyStateCreateInfo(VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, 0, VK_FALSE);
+		VkPipelineRasterizationStateCreateInfo rasterizationStateCI =
+			vks::initializers::pipelineRasterizationStateCreateInfo(VK_POLYGON_MODE_FILL, VK_CULL_MODE_NONE, VK_FRONT_FACE_COUNTER_CLOCKWISE, 0);
+		VkPipelineDepthStencilStateCreateInfo depthStencilStateCI =
+			vks::initializers::pipelineDepthStencilStateCreateInfo(VK_FALSE, VK_FALSE, VK_COMPARE_OP_ALWAYS);
+		VkPipelineViewportStateCreateInfo viewportStateCI = vks::initializers::pipelineViewportStateCreateInfo(1, 1, 0);
+		VkPipelineMultisampleStateCreateInfo multisampleStateCI =
+			vks::initializers::pipelineMultisampleStateCreateInfo(sampleCount, 0);
+		std::array<VkDynamicState, 2> dynamicStateEnables = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR };
+		VkPipelineDynamicStateCreateInfo dynamicStateCI =
+			vks::initializers::pipelineDynamicStateCreateInfo(dynamicStateEnables.data(), static_cast<uint32_t>(dynamicStateEnables.size()), 0);
+		VkPipelineColorBlendAttachmentState colorBlendAttachment =
+			vks::initializers::pipelineColorBlendAttachmentState(0xf, VK_FALSE);
+		VkPipelineColorBlendStateCreateInfo colorBlendStateCI =
+			vks::initializers::pipelineColorBlendStateCreateInfo(1, &colorBlendAttachment);
+
+		std::array<VkPipelineShaderStageCreateInfo, 2> shaderStages = {
+			shaderMgr_->loadShaderStage(vertName, modelShaderMacros_),
+			shaderMgr_->loadShaderStage(fragName, modelShaderMacros_)
+		};
+
+		VkGraphicsPipelineCreateInfo pipelineCI = vks::initializers::pipelineCreateInfo(smaaPass_.pipelineLayout, pass, 0);
+		pipelineCI.pVertexInputState = &vertexInputStateCI;
+		pipelineCI.pInputAssemblyState = &inputAssemblyStateCI;
+		pipelineCI.pRasterizationState = &rasterizationStateCI;
+		pipelineCI.pColorBlendState = &colorBlendStateCI;
+		pipelineCI.pMultisampleState = &multisampleStateCI;
+		pipelineCI.pViewportState = &viewportStateCI;
+		pipelineCI.pDepthStencilState = &depthStencilStateCI;
+		pipelineCI.pDynamicState = &dynamicStateCI;
+		pipelineCI.stageCount = static_cast<uint32_t>(shaderStages.size());
+		pipelineCI.pStages = shaderStages.data();
+
+		VkResult createResult = vkCreateGraphicsPipelines(device, pipelineCache, 1, &pipelineCI, nullptr, &inOutPipeline);
+		if (createResult != VK_SUCCESS) return false;
+		inOutPass = pass;
+		return true;
+	};
+
+	const VkRenderPass edgePass = rgSmaaEdgePurePass_->getRenderPass(0u);
+	if (!createPipelineForPass("SMAAEdgeDetection.vert", "SMAAEdgeDetection.frag",
+		edgePass, VK_SAMPLE_COUNT_1_BIT, smaaPass_.edgePipelinePure, smaaPass_.edgePipelinePurePass)) return false;
+
+	const VkRenderPass blendPass = rgSmaaBlendPurePass_->getRenderPass(0u);
+	if (!createPipelineForPass("SMAABlendWeight.vert", "SMAABlendWeight.frag",
+		blendPass, VK_SAMPLE_COUNT_1_BIT, smaaPass_.blendPipelinePure, smaaPass_.blendPipelinePurePass)) return false;
+
+	const VkRenderPass resolvePass = rgSmaaResolvePurePass_->getRenderPass(resolvePassIndex);
+	if (!createPipelineForPass("SMAANeighborhoodBlending.vert", "SMAANeighborhoodBlending.frag",
+		resolvePass, sampleCount_, smaaPass_.neighborhoodPipelinePure, smaaPass_.neighborhoodPipelinePurePass)) return false;
+	if (!createPipelineForPass("SMAADebugDisplay.vert", "SMAADebugDisplay.frag",
+		resolvePass, sampleCount_, smaaPass_.debugDisplayPipelinePure, smaaPass_.debugDisplayPipelinePurePass)) return false;
+
+	return true;
+#endif
+}
+
 void VulkanGLTFSampleViewer::recordSmaaEdgePass(VkCommandBuffer cmd, uint32_t passWidth, uint32_t passHeight)
 {
 	if (!smaaEnabled_ || !smaaPass_.isReady) return;
 	if (!smaaPass_.edgeFramebuffer || !smaaPass_.sceneFramebuffer) return;
 
-	VkImageSubresourceRange colorRange{};
-	colorRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-	colorRange.baseMipLevel = 0;
-	colorRange.levelCount = 1;
-	colorRange.baseArrayLayer = 0;
-	colorRange.layerCount = 1;
-	VkImageSubresourceRange depthRange{};
-	depthRange.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
-	if (vks::tools::formatHasStencil(depthFormat)) depthRange.aspectMask |= VK_IMAGE_ASPECT_STENCIL_BIT;
-	depthRange.baseMipLevel = 0;
-	depthRange.levelCount = 1;
-	depthRange.baseArrayLayer = 0;
-	depthRange.layerCount = 1;
-
-	vks::tools::insertImageMemoryBarrier(
+#if !GLTF_RG_USE_PURE_MAINSCENE_PASS
+	VkMemoryBarrier memoryBarrier{ VK_STRUCTURE_TYPE_MEMORY_BARRIER };
+	memoryBarrier.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+	memoryBarrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+	vkCmdPipelineBarrier(
 		cmd,
-		smaaPass_.sceneFramebuffer->attachments[0].image,
-		VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-		VK_ACCESS_SHADER_READ_BIT,
-		VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-		VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-		VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+		VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
 		VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-		colorRange);
-	vks::tools::insertImageMemoryBarrier(
-		cmd,
-		smaaPass_.sceneFramebuffer->attachments[1].image,
-		VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
-		VK_ACCESS_SHADER_READ_BIT,
-		VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,
-		VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,
-		VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
-		VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-		depthRange);
+		0,
+		1,
+		&memoryBarrier,
+		0,
+		nullptr,
+		0,
+		nullptr);
+#endif
 
 	const auto clearColor = buildSmaaClearColor();
 	const VkViewport viewport = vks::initializers::viewport(static_cast<float>(passWidth), static_cast<float>(passHeight), 0.0f, 1.0f);
@@ -440,6 +512,34 @@ void VulkanGLTFSampleViewer::recordSmaaEdgePass(VkCommandBuffer cmd, uint32_t pa
 	vkCmdPushConstants(cmd, smaaPass_.pipelineLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(SmaaPushConstants), &pushConstants);
 	vkCmdDraw(cmd, 3, 1, 0, 0);
 	vkCmdEndRenderPass(cmd);
+	if (debugLabel_) debugLabel_->endCmdLabel(cmd);
+}
+
+void VulkanGLTFSampleViewer::recordSmaaEdgePassPure(VkCommandBuffer cmd, uint32_t passWidth, uint32_t passHeight)
+{
+	if (!smaaEnabled_ || !smaaPass_.isReady) return;
+	if (!smaaPass_.edgeFramebuffer || !smaaPass_.sceneFramebuffer) return;
+
+	const VkViewport viewport = vks::initializers::viewport(static_cast<float>(passWidth), static_cast<float>(passHeight), 0.0f, 1.0f);
+	const VkRect2D scissor = vks::initializers::rect2D(passWidth, passHeight, 0, 0);
+	SmaaPushConstants pushConstants{};
+	pushConstants.framebufferSize = glm::vec4(
+		1.0f / static_cast<float>(passWidth),
+		1.0f / static_cast<float>(passHeight),
+		static_cast<float>(passWidth),
+		static_cast<float>(passHeight));
+
+	if (debugLabel_) debugLabel_->beginCmdLabel(cmd, "SMAA.EdgeDetection.Pure");
+	vkCmdSetViewport(cmd, 0, 1, &viewport);
+	vkCmdSetScissor(cmd, 0, 1, &scissor);
+	if (smaaPass_.edgePipelinePure == VK_NULL_HANDLE) {
+		if (debugLabel_) debugLabel_->endCmdLabel(cmd);
+		return;
+	}
+	vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, smaaPass_.edgePipelinePure);
+	vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, smaaPass_.pipelineLayout, 0, 1, &smaaPass_.edgeDescriptorSet, 0, nullptr);
+	vkCmdPushConstants(cmd, smaaPass_.pipelineLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(SmaaPushConstants), &pushConstants);
+	vkCmdDraw(cmd, 3, 1, 0, 0);
 	if (debugLabel_) debugLabel_->endCmdLabel(cmd);
 }
 
@@ -475,6 +575,34 @@ void VulkanGLTFSampleViewer::recordSmaaBlendPass(VkCommandBuffer cmd, uint32_t p
 	vkCmdPushConstants(cmd, smaaPass_.pipelineLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(SmaaPushConstants), &pushConstants);
 	vkCmdDraw(cmd, 3, 1, 0, 0);
 	vkCmdEndRenderPass(cmd);
+	if (debugLabel_) debugLabel_->endCmdLabel(cmd);
+}
+
+void VulkanGLTFSampleViewer::recordSmaaBlendPassPure(VkCommandBuffer cmd, uint32_t passWidth, uint32_t passHeight)
+{
+	if (!smaaEnabled_ || !smaaPass_.isReady) return;
+	if (!smaaPass_.blendFramebuffer) return;
+
+	const VkViewport viewport = vks::initializers::viewport(static_cast<float>(passWidth), static_cast<float>(passHeight), 0.0f, 1.0f);
+	const VkRect2D scissor = vks::initializers::rect2D(passWidth, passHeight, 0, 0);
+	SmaaPushConstants pushConstants{};
+	pushConstants.framebufferSize = glm::vec4(
+		1.0f / static_cast<float>(passWidth),
+		1.0f / static_cast<float>(passHeight),
+		static_cast<float>(passWidth),
+		static_cast<float>(passHeight));
+
+	if (debugLabel_) debugLabel_->beginCmdLabel(cmd, "SMAA.BlendWeight.Pure");
+	vkCmdSetViewport(cmd, 0, 1, &viewport);
+	vkCmdSetScissor(cmd, 0, 1, &scissor);
+	if (smaaPass_.blendPipelinePure == VK_NULL_HANDLE) {
+		if (debugLabel_) debugLabel_->endCmdLabel(cmd);
+		return;
+	}
+	vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, smaaPass_.blendPipelinePure);
+	vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, smaaPass_.pipelineLayout, 0, 1, &smaaPass_.blendDescriptorSet, 0, nullptr);
+	vkCmdPushConstants(cmd, smaaPass_.pipelineLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(SmaaPushConstants), &pushConstants);
+	vkCmdDraw(cmd, 3, 1, 0, 0);
 	if (debugLabel_) debugLabel_->endCmdLabel(cmd);
 }
 
@@ -526,6 +654,10 @@ bool drawOverlay)
 		finalPipeline = smaaPass_.debugDisplayPipeline;
 		finalDescriptorSet = smaaPass_.debugBlendDescriptorSet;
 	}
+	if (finalPipeline == VK_NULL_HANDLE) {
+		if (debugLabel_) debugLabel_->endCmdLabel(cmd);
+		return;
+	}
 
 	vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, finalPipeline);
 	vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, smaaPass_.pipelineLayout, 0, 1, &finalDescriptorSet, 0, nullptr);
@@ -533,6 +665,54 @@ bool drawOverlay)
 	vkCmdDraw(cmd, 3, 1, 0, 0);
 	if (drawOverlay) drawUI(cmd);
 	vkCmdEndRenderPass(cmd);
+	if (debugLabel_) debugLabel_->endCmdLabel(cmd);
+}
+
+void VulkanGLTFSampleViewer::recordSmaaResolvePassPure(
+	VkCommandBuffer cmd,
+	uint32_t passWidth,
+	uint32_t passHeight,
+	bool drawOverlay)
+{
+	if (!smaaEnabled_ || !smaaPass_.isReady) return;
+
+	const VkViewport viewport = vks::initializers::viewport(static_cast<float>(passWidth), static_cast<float>(passHeight), 0.0f, 1.0f);
+	const VkRect2D scissor = vks::initializers::rect2D(passWidth, passHeight, 0, 0);
+	SmaaPushConstants pushConstants{};
+	pushConstants.framebufferSize = glm::vec4(
+		1.0f / static_cast<float>(passWidth),
+		1.0f / static_cast<float>(passHeight),
+		static_cast<float>(passWidth),
+		static_cast<float>(passHeight));
+	pushConstants.toneMapParams.x = userCamera_ ? userCamera_->Exposure : 1.0f;
+	pushConstants.toneMapParams.y = static_cast<float>(constantValue_.toneMap());
+
+	if (debugLabel_) debugLabel_->beginCmdLabel(cmd, "SMAA.Final.Pure");
+	vkCmdSetViewport(cmd, 0, 1, &viewport);
+	vkCmdSetScissor(cmd, 0, 1, &scissor);
+
+	VkPipeline finalPipeline = smaaPass_.neighborhoodPipelinePure;
+	VkDescriptorSet finalDescriptorSet = smaaPass_.neighborhoodDescriptorSet;
+	if (constantValue_.debugChannel() == DEBUG_SMAA_SCENE) {
+		finalPipeline = smaaPass_.debugDisplayPipelinePure;
+		finalDescriptorSet = smaaPass_.debugSceneDescriptorSet;
+	} else if (constantValue_.debugChannel() == DEBUG_SMAA_EDGE) {
+		finalPipeline = smaaPass_.debugDisplayPipelinePure;
+		finalDescriptorSet = smaaPass_.debugEdgeDescriptorSet;
+	} else if (constantValue_.debugChannel() == DEBUG_SMAA_BLEND) {
+		finalPipeline = smaaPass_.debugDisplayPipelinePure;
+		finalDescriptorSet = smaaPass_.debugBlendDescriptorSet;
+	}
+	if (finalPipeline == VK_NULL_HANDLE) {
+		if (debugLabel_) debugLabel_->endCmdLabel(cmd);
+		return;
+	}
+
+	vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, finalPipeline);
+	vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, smaaPass_.pipelineLayout, 0, 1, &finalDescriptorSet, 0, nullptr);
+	vkCmdPushConstants(cmd, smaaPass_.pipelineLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(SmaaPushConstants), &pushConstants);
+	vkCmdDraw(cmd, 3, 1, 0, 0);
+	if (drawOverlay) drawUI(cmd);
 	if (debugLabel_) debugLabel_->endCmdLabel(cmd);
 }
 
