@@ -34,10 +34,10 @@ layout(std430, set = 0, binding = GDR_DRAW_COUNT_BINDING) buffer DrawCountBuffer
 
 layout(push_constant) uniform GpuCullPushConsts
 {
+    uint u_InstanceStart;
     uint u_InstanceCount;
     uint u_MaxDrawCount;
     uint u_Padding0;
-    uint u_Padding1;
     vec4 u_FrustumPlanes[6];
 };
 
@@ -54,10 +54,11 @@ bool isSphereVisible(vec3 center, float radius)
 
 void main()
 {
-    uint drawIndex = gl_GlobalInvocationID.x;
-    if (drawIndex >= u_InstanceCount) return;
+    uint localIndex = gl_GlobalInvocationID.x;
+    if (localIndex >= u_InstanceCount) return;
 
-    InstanceGpu instanceData = u_InstanceArray[drawIndex];
+    uint instanceIndex = u_InstanceStart + localIndex;
+    InstanceGpu instanceData = u_InstanceArray[instanceIndex];
     PrimitiveGpu primitiveData = u_PrimitiveArray[instanceData.primitiveIndex];
     if (primitiveData.indexCount == 0u) return;
 
@@ -80,6 +81,6 @@ void main()
     drawCmd.vertexCount = primitiveData.indexCount;
     drawCmd.instanceCount = 1u;
     drawCmd.firstVertex = 0u;
-    drawCmd.firstInstance = drawIndex;
+    drawCmd.firstInstance = instanceIndex;
     u_DrawCommands[outIndex] = drawCmd;
 }

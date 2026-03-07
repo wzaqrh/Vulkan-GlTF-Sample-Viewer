@@ -40,6 +40,34 @@ ShaderMacros buildGpuDrivenMacros(const ShaderMacros& baseMacros)
 	macros.set("GDR_INDIRECT", 1);
 	return macros;
 }
+
+uint32_t getQueueInstanceOffsetForFrame(const GpuDrivenResources::FrameData& frame, GpuDrivenDrawQueue queue)
+{
+	switch (queue) {
+	case GpuDrivenDrawQueue::Opaque:
+		return 0u;
+	case GpuDrivenDrawQueue::Transmission:
+		return frame.opaqueInstanceCount;
+	case GpuDrivenDrawQueue::Transparent:
+		return frame.opaqueInstanceCount + frame.transmissionInstanceCount;
+	default:
+		return 0u;
+	}
+}
+
+uint32_t getQueueInstanceCountForFrame(const GpuDrivenResources::FrameData& frame, GpuDrivenDrawQueue queue)
+{
+	switch (queue) {
+	case GpuDrivenDrawQueue::Opaque:
+		return frame.opaqueInstanceCount;
+	case GpuDrivenDrawQueue::Transmission:
+		return frame.transmissionInstanceCount;
+	case GpuDrivenDrawQueue::Transparent:
+		return frame.transparentInstanceCount;
+	default:
+		return 0u;
+	}
+}
 }
 
 bool GpuDrivenResources::create(
@@ -63,8 +91,16 @@ bool GpuDrivenResources::create(
 	copyQueue_ = copyQueue;
 	maxTextureCount_ = std::max(1u, maxTextureCount);
 	textureDescriptorCount_ = 1;
+	shaderMgr_ = shaderMgr;
+	baseMacros_ = baseMacros;
+	constants_ = constants;
+	pipelineCache_ = pipelineCache;
+	sampleCount_ = sampleCount;
+	fillModeNonSolid_ = fillModeNonSolid;
+	sharedSetLayouts_ = sharedSetLayouts;
+	defaultGraphicsRenderPass_ = renderPass;
 
-	if (!device_ || !vulkanDevice_ || !copyQueue_ || !shaderMgr || !renderPass) return false;
+	if (!device_ || !vulkanDevice_ || !copyQueue_ || !shaderMgr_ || !renderPass) return false;
 	if (!createFallbackTexture()) return false;
 	if (!createDescriptorSetLayouts(maxTextureCount_)) return false;
 	if (!allocateDescriptorSets(descriptorPool)) return false;
@@ -92,11 +128,18 @@ void GpuDrivenResources::destroy(VkDevice device, VkDescriptorPool descriptorPoo
 
 	vkSafeDestroyPipeline(device, computePipeline_);
 	vkSafeDestroyPipelineLayout(device, computePipelineLayout_);
-	vkSafeDestroyPipeline(device, graphicsPipelineSolid_);
-	vkSafeDestroyPipeline(device, graphicsPipelineWireframe_);
-	vkSafeDestroyPipeline(device, graphicsPipelineSolidLinear_);
-	vkSafeDestroyPipeline(device, graphicsPipelineWireframeLinear_);
+	for (auto& entry : graphicsPipelinesByRenderPass_) {
+		GraphicsPipelineSet& pipelines = entry.second;
+		vkSafeDestroyPipeline(device, pipelines.solid);
+		vkSafeDestroyPipeline(device, pipelines.wireframe);
+		vkSafeDestroyPipeline(device, pipelines.solidLinear);
+		vkSafeDestroyPipeline(device, pipelines.wireframeLinear);
+		vkSafeDestroyPipeline(device, pipelines.transparent);
+		vkSafeDestroyPipeline(device, pipelines.transparentLinear);
+	}
+	graphicsPipelinesByRenderPass_.clear();
 	vkSafeDestroyPipeline(device, shadowGraphicsPipeline_);
+	vkSafeDestroyPipeline(device, shadowCutoutGraphicsPipeline_);
 	vkSafeDestroyPipelineLayout(device, graphicsPipelineLayout_);
 	vkSafeDestroyDescriptorSetLayout(device, graphicsDescriptorSetLayout_);
 	vkSafeDestroyDescriptorSetLayout(device, computeDescriptorSetLayout_);
@@ -104,6 +147,10 @@ void GpuDrivenResources::destroy(VkDevice device, VkDescriptorPool descriptorPoo
 	device_ = VK_NULL_HANDLE;
 	vulkanDevice_ = nullptr;
 	copyQueue_ = VK_NULL_HANDLE;
+	shaderMgr_ = nullptr;
+	pipelineCache_ = VK_NULL_HANDLE;
+	defaultGraphicsRenderPass_ = VK_NULL_HANDLE;
+	sharedSetLayouts_.fill(VK_NULL_HANDLE);
 }
 
 bool GpuDrivenResources::createDescriptorSetLayouts(uint32_t maxTextureCount)
@@ -189,6 +236,15 @@ bool GpuDrivenResources::createPipelines(
 	bool fillModeNonSolid,
 	const std::array<VkDescriptorSetLayout, 3>& sharedSetLayouts)
 {
+	shaderMgr_ = shaderMgr;
+	baseMacros_ = baseMacros;
+	constants_ = constants;
+	pipelineCache_ = pipelineCache;
+	sampleCount_ = sampleCount;
+	fillModeNonSolid_ = fillModeNonSolid;
+	sharedSetLayouts_ = sharedSetLayouts;
+	defaultGraphicsRenderPass_ = renderPass;
+
 	std::array<VkDescriptorSetLayout, 4> graphicsSetLayouts = {
 		sharedSetLayouts[0],
 		sharedSetLayouts[1],
@@ -215,9 +271,63 @@ bool GpuDrivenResources::createPipelines(
 	computeLayoutCI.pPushConstantRanges = &computePushRange;
 	VK_CHECK_RESULT(vkCreatePipelineLayout(device_, &computeLayoutCI, nullptr, &computePipelineLayout_));
 
-	ShaderMacros macros = buildGpuDrivenMacros(baseMacros);
-	VkPipelineShaderStageCreateInfo vertStage = shaderMgr->loadShaderStage("gltf_gdr.vert", macros);
-	VkPipelineShaderStageCreateInfo fragStage = shaderMgr->loadShaderStage("gltf2.frag", macros);
+	if (!ensureGraphicsPipelines(renderPass)) return false;
+
+	if (shadowRenderPass) {
+		ShaderMacros macros = buildGpuDrivenMacros(baseMacros_);
+		VkPipelineShaderStageCreateInfo shadowVertStage = shaderMgr_->loadShaderStage("shadow_gdr.vert", macros);
+
+		VkPipelineVertexInputStateCreateInfo vertexInputStateCI = vks::initializers::pipelineVertexInputStateCreateInfo();
+		VkPipelineInputAssemblyStateCreateInfo inputAssemblyStateCI = vks::initializers::pipelineInputAssemblyStateCreateInfo(VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, 0, VK_FALSE);
+		VkPipelineRasterizationStateCreateInfo rasterizationStateCI = vks::initializers::pipelineRasterizationStateCreateInfo(VK_POLYGON_MODE_FILL, VK_CULL_MODE_BACK_BIT, VK_FRONT_FACE_COUNTER_CLOCKWISE, 0);
+		VkPipelineColorBlendAttachmentState blendAttachmentStateCI = vks::initializers::pipelineColorBlendAttachmentState(0xf, VK_FALSE);
+		VkPipelineColorBlendStateCreateInfo colorBlendStateCI = vks::initializers::pipelineColorBlendStateCreateInfo(1, &blendAttachmentStateCI);
+		VkPipelineDepthStencilStateCreateInfo depthStencilStateCI = vks::initializers::pipelineDepthStencilStateCreateInfo(VK_TRUE, VK_TRUE, VK_COMPARE_OP_LESS_OR_EQUAL);
+		VkPipelineViewportStateCreateInfo viewportStateCI = vks::initializers::pipelineViewportStateCreateInfo(1, 1, 0);
+		VkPipelineMultisampleStateCreateInfo multisampleStateCI = vks::initializers::pipelineMultisampleStateCreateInfo(VK_SAMPLE_COUNT_1_BIT, 0);
+		const std::vector<VkDynamicState> dynamicStateEnables = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR };
+		VkPipelineDynamicStateCreateInfo dynamicStateCI = vks::initializers::pipelineDynamicStateCreateInfo(dynamicStateEnables.data(), static_cast<uint32_t>(dynamicStateEnables.size()), 0);
+
+		VkGraphicsPipelineCreateInfo shadowPipelineCI = vks::initializers::pipelineCreateInfo(graphicsPipelineLayout_, shadowRenderPass, 0);
+		shadowPipelineCI.pVertexInputState = &vertexInputStateCI;
+		shadowPipelineCI.pInputAssemblyState = &inputAssemblyStateCI;
+		shadowPipelineCI.pRasterizationState = &rasterizationStateCI;
+		shadowPipelineCI.pColorBlendState = &colorBlendStateCI;
+		shadowPipelineCI.pMultisampleState = &multisampleStateCI;
+		shadowPipelineCI.pViewportState = &viewportStateCI;
+		shadowPipelineCI.pDepthStencilState = &depthStencilStateCI;
+		shadowPipelineCI.pDynamicState = &dynamicStateCI;
+
+		auto createShadowPipeline = [&](const char* fragmentShaderName, VkPipeline& outPipeline) -> bool {
+			VkPipelineShaderStageCreateInfo fragStage = shaderMgr_->loadShaderStage(fragmentShaderName, macros);
+			std::array<VkPipelineShaderStageCreateInfo, 2> shadowStages = { shadowVertStage, fragStage };
+			shadowPipelineCI.stageCount = static_cast<uint32_t>(shadowStages.size());
+			shadowPipelineCI.pStages = shadowStages.data();
+			rasterizationStateCI.polygonMode = VK_POLYGON_MODE_FILL;
+			return vkCreateGraphicsPipelines(device_, pipelineCache_, 1, &shadowPipelineCI, nullptr, &outPipeline) == VK_SUCCESS;
+		};
+
+		if (!createShadowPipeline("shadow_caster.frag", shadowGraphicsPipeline_)) return false;
+		if (!createShadowPipeline("shadow_gdr_cutout.frag", shadowCutoutGraphicsPipeline_)) return false;
+	}
+
+
+	ShaderMacros macros = buildGpuDrivenMacros(baseMacros_);
+	VkPipelineShaderStageCreateInfo computeStage = shaderMgr_->loadShaderStage("gdr_cull.comp", macros);
+	VkComputePipelineCreateInfo computeCI{ VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO };
+	computeCI.layout = computePipelineLayout_;
+	computeCI.stage = computeStage;
+	VK_CHECK_RESULT(vkCreateComputePipelines(device_, pipelineCache_, 1, &computeCI, nullptr, &computePipeline_));
+	return true;
+}
+
+bool GpuDrivenResources::createGraphicsPipelinesForRenderPass(VkRenderPass renderPass, GraphicsPipelineSet& outPipelines)
+{
+	if (!shaderMgr_ || renderPass == VK_NULL_HANDLE || graphicsPipelineLayout_ == VK_NULL_HANDLE) return false;
+
+	ShaderMacros macros = buildGpuDrivenMacros(baseMacros_);
+	VkPipelineShaderStageCreateInfo vertStage = shaderMgr_->loadShaderStage("gltf_gdr.vert", macros);
+	VkPipelineShaderStageCreateInfo fragStage = shaderMgr_->loadShaderStage("gltf2.frag", macros);
 	std::array<VkPipelineShaderStageCreateInfo, 2> graphicsStages = { vertStage, fragStage };
 
 	std::vector<VkSpecializationMapEntry> entries;
@@ -228,6 +338,7 @@ bool GpuDrivenResources::createPipelines(
 			static_cast<uint32_t>(sizeof(int) * constantId),
 			sizeof(int)));
 	}
+
 	VkPipelineVertexInputStateCreateInfo vertexInputStateCI = vks::initializers::pipelineVertexInputStateCreateInfo();
 	VkPipelineInputAssemblyStateCreateInfo inputAssemblyStateCI = vks::initializers::pipelineInputAssemblyStateCreateInfo(VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, 0, VK_FALSE);
 	VkPipelineRasterizationStateCreateInfo rasterizationStateCI = vks::initializers::pipelineRasterizationStateCreateInfo(VK_POLYGON_MODE_FILL, VK_CULL_MODE_BACK_BIT, VK_FRONT_FACE_COUNTER_CLOCKWISE, 0);
@@ -235,7 +346,7 @@ bool GpuDrivenResources::createPipelines(
 	VkPipelineColorBlendStateCreateInfo colorBlendStateCI = vks::initializers::pipelineColorBlendStateCreateInfo(1, &blendAttachmentStateCI);
 	VkPipelineDepthStencilStateCreateInfo depthStencilStateCI = vks::initializers::pipelineDepthStencilStateCreateInfo(VK_TRUE, VK_TRUE, VK_COMPARE_OP_LESS_OR_EQUAL);
 	VkPipelineViewportStateCreateInfo viewportStateCI = vks::initializers::pipelineViewportStateCreateInfo(1, 1, 0);
-	VkPipelineMultisampleStateCreateInfo multisampleStateCI = vks::initializers::pipelineMultisampleStateCreateInfo(sampleCount, 0);
+	VkPipelineMultisampleStateCreateInfo multisampleStateCI = vks::initializers::pipelineMultisampleStateCreateInfo(sampleCount_, 0);
 	const std::vector<VkDynamicState> dynamicStateEnables = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR };
 	VkPipelineDynamicStateCreateInfo dynamicStateCI = vks::initializers::pipelineDynamicStateCreateInfo(dynamicStateEnables.data(), static_cast<uint32_t>(dynamicStateEnables.size()), 0);
 
@@ -251,44 +362,77 @@ bool GpuDrivenResources::createPipelines(
 	graphicsPipelineCI.stageCount = static_cast<uint32_t>(graphicsStages.size());
 	graphicsPipelineCI.pStages = graphicsStages.data();
 
-	auto createGraphicsForConstants = [&](const ConstantValue& pipelineConstants, VkPipeline& outSolid, VkPipeline& outWireframe) {
+	auto destroyPipelinesOnError = [&]() {
+		vkSafeDestroyPipeline(device_, outPipelines.solid);
+		vkSafeDestroyPipeline(device_, outPipelines.wireframe);
+		vkSafeDestroyPipeline(device_, outPipelines.solidLinear);
+		vkSafeDestroyPipeline(device_, outPipelines.wireframeLinear);
+		vkSafeDestroyPipeline(device_, outPipelines.transparent);
+		vkSafeDestroyPipeline(device_, outPipelines.transparentLinear);
+	};
+
+	auto createGraphicsForConstants = [&](const ConstantValue& pipelineConstants, VkPipeline& outSolid, VkPipeline& outWireframe) -> bool {
 		VkSpecializationInfo specInfo = vks::initializers::specializationInfo(entries, pipelineConstants.byteSize(), pipelineConstants.data());
 		graphicsStages[1].pSpecializationInfo = &specInfo;
 
 		rasterizationStateCI.polygonMode = VK_POLYGON_MODE_FILL;
-		VK_CHECK_RESULT(vkCreateGraphicsPipelines(device_, pipelineCache, 1, &graphicsPipelineCI, nullptr, &outSolid));
-		if (fillModeNonSolid) {
+		if (vkCreateGraphicsPipelines(device_, pipelineCache_, 1, &graphicsPipelineCI, nullptr, &outSolid) != VK_SUCCESS) return false;
+		if (fillModeNonSolid_) {
 			rasterizationStateCI.polygonMode = VK_POLYGON_MODE_LINE;
-			VK_CHECK_RESULT(vkCreateGraphicsPipelines(device_, pipelineCache, 1, &graphicsPipelineCI, nullptr, &outWireframe));
+			if (vkCreateGraphicsPipelines(device_, pipelineCache_, 1, &graphicsPipelineCI, nullptr, &outWireframe) != VK_SUCCESS) return false;
 		}
+		return true;
 	};
-	createGraphicsForConstants(constants, graphicsPipelineSolid_, graphicsPipelineWireframe_);
 
-	ConstantValue linearConstants = constants;
-	linearConstants.toneMap() = TONEMAP_LINEAR;
-	createGraphicsForConstants(linearConstants, graphicsPipelineSolidLinear_, graphicsPipelineWireframeLinear_);
-
-	if (shadowRenderPass) {
-		VkPipelineShaderStageCreateInfo shadowVertStage = shaderMgr->loadShaderStage("shadow_gdr.vert", macros);
-		VkPipelineShaderStageCreateInfo shadowFragStage = shaderMgr->loadShaderStage("shadow_caster.frag", macros);
-		std::array<VkPipelineShaderStageCreateInfo, 2> shadowStages = { shadowVertStage, shadowFragStage };
-
-		VkPipelineMultisampleStateCreateInfo shadowMultisampleStateCI = vks::initializers::pipelineMultisampleStateCreateInfo(VK_SAMPLE_COUNT_1_BIT, 0);
-		VkGraphicsPipelineCreateInfo shadowPipelineCI = graphicsPipelineCI;
-		shadowPipelineCI.renderPass = shadowRenderPass;
-		shadowPipelineCI.pMultisampleState = &shadowMultisampleStateCI;
-		shadowPipelineCI.stageCount = static_cast<uint32_t>(shadowStages.size());
-		shadowPipelineCI.pStages = shadowStages.data();
-
-		rasterizationStateCI.polygonMode = VK_POLYGON_MODE_FILL;
-		VK_CHECK_RESULT(vkCreateGraphicsPipelines(device_, pipelineCache, 1, &shadowPipelineCI, nullptr, &shadowGraphicsPipeline_));
+	if (!createGraphicsForConstants(constants_, outPipelines.solid, outPipelines.wireframe)) {
+		destroyPipelinesOnError();
+		return false;
 	}
 
-	VkPipelineShaderStageCreateInfo computeStage = shaderMgr->loadShaderStage("gdr_cull.comp", macros);
-	VkComputePipelineCreateInfo computeCI{ VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO };
-	computeCI.layout = computePipelineLayout_;
-	computeCI.stage = computeStage;
-	VK_CHECK_RESULT(vkCreateComputePipelines(device_, pipelineCache, 1, &computeCI, nullptr, &computePipeline_));
+	ConstantValue linearConstants = constants_;
+	linearConstants.toneMap() = TONEMAP_LINEAR;
+	if (!createGraphicsForConstants(linearConstants, outPipelines.solidLinear, outPipelines.wireframeLinear)) {
+		destroyPipelinesOnError();
+		return false;
+	}
+
+	blendAttachmentStateCI.blendEnable = VK_TRUE;
+	blendAttachmentStateCI.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+	blendAttachmentStateCI.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+	blendAttachmentStateCI.colorBlendOp = VK_BLEND_OP_ADD;
+	blendAttachmentStateCI.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+	blendAttachmentStateCI.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+	blendAttachmentStateCI.alphaBlendOp = VK_BLEND_OP_ADD;
+	depthStencilStateCI.depthWriteEnable = VK_FALSE;
+
+	VkSpecializationInfo specInfo = vks::initializers::specializationInfo(entries, constants_.byteSize(), constants_.data());
+	graphicsStages[1].pSpecializationInfo = &specInfo;
+	rasterizationStateCI.polygonMode = VK_POLYGON_MODE_FILL;
+	if (vkCreateGraphicsPipelines(device_, pipelineCache_, 1, &graphicsPipelineCI, nullptr, &outPipelines.transparent) != VK_SUCCESS) {
+		destroyPipelinesOnError();
+		return false;
+	}
+
+	VkSpecializationInfo linearSpecInfo = vks::initializers::specializationInfo(entries, linearConstants.byteSize(), linearConstants.data());
+	graphicsStages[1].pSpecializationInfo = &linearSpecInfo;
+	if (vkCreateGraphicsPipelines(device_, pipelineCache_, 1, &graphicsPipelineCI, nullptr, &outPipelines.transparentLinear) != VK_SUCCESS) {
+		destroyPipelinesOnError();
+		return false;
+	}
+
+	return true;
+}
+
+bool GpuDrivenResources::ensureGraphicsPipelines(VkRenderPass renderPass)
+{
+	if (renderPass == VK_NULL_HANDLE) return false;
+	const uint64_t key = uint64_t(renderPass);
+	if (graphicsPipelinesByRenderPass_.find(key) != graphicsPipelinesByRenderPass_.end()) return true;
+
+	GraphicsPipelineSet pipelines{};
+	if (!createGraphicsPipelinesForRenderPass(renderPass, pipelines)) return false;
+	graphicsPipelinesByRenderPass_.emplace(key, pipelines);
+	if (defaultGraphicsRenderPass_ == VK_NULL_HANDLE) defaultGraphicsRenderPass_ = renderPass;
 	return true;
 }
 
@@ -395,6 +539,9 @@ void GpuDrivenResources::destroyFrameBuffers(uint32_t frameIndex)
 	frame.computeDescriptorSetMain = VK_NULL_HANDLE;
 	frame.computeDescriptorSetShadow = VK_NULL_HANDLE;
 	frame.instanceCount = 0;
+	frame.opaqueInstanceCount = 0;
+	frame.transmissionInstanceCount = 0;
+	frame.transparentInstanceCount = 0;
 }
 
 void GpuDrivenResources::uploadMaterialArray(SceneManager& sceneManager)
@@ -586,6 +733,7 @@ void GpuDrivenResources::destroyFallbackTexture()
 
 bool GpuDrivenResources::rebuildStaticResources(SceneManager& sceneManager, const std::vector<HAnimatedModel>& models)
 {
+	// GDR ?????? primitive?? Opaque/Transmission/Transparent ?????
 	sceneManager.buildPrimitiveGpuArrayAll(models, primitiveArrayCpu_);
 	if (!createOrResizeStaticBuffers(vulkanDevice_, sceneManager.materialArray().size(), primitiveArrayCpu_.size())) return false;
 	uploadMaterialArray(sceneManager);
@@ -599,7 +747,10 @@ bool GpuDrivenResources::updatePerFrameResources(uint32_t frameIndex, SceneManag
 	if (frameIndex >= kMaxFramesInFlight) return false;
 
 	std::vector<InstanceGpu> instances;
-	sceneManager.buildInstanceGpuArrayAll(models, instances, nullptr);
+	uint32_t opaqueCount = 0;
+	uint32_t transmissionCount = 0;
+	uint32_t transparentCount = 0;
+	sceneManager.buildInstanceGpuArrayAll(models, instances, &opaqueCount, &transmissionCount, &transparentCount);
 
 	FrameData& frame = frames_[frameIndex];
 	const bool needResize = !frame.instanceArrayBuffer.buffer
@@ -615,6 +766,9 @@ bool GpuDrivenResources::updatePerFrameResources(uint32_t frameIndex, SceneManag
 	if (needResize) updateDescriptorSets(sceneManager);
 
 	frame.instanceCount = static_cast<uint32_t>(instances.size());
+	frame.opaqueInstanceCount = opaqueCount;
+	frame.transmissionInstanceCount = transmissionCount;
+	frame.transparentInstanceCount = transparentCount;
 	if (!instances.empty()) {
 		frame.instanceArrayBuffer.copyTo(instances.data(), static_cast<VkDeviceSize>(instances.size() * sizeof(InstanceGpu)));
 	}
@@ -623,7 +777,7 @@ bool GpuDrivenResources::updatePerFrameResources(uint32_t frameIndex, SceneManag
 
 bool GpuDrivenResources::isReady() const
 {
-	return graphicsPipelineSolid_ != VK_NULL_HANDLE
+	return !graphicsPipelinesByRenderPass_.empty()
 		&& computePipeline_ != VK_NULL_HANDLE
 		&& graphicsPipelineLayout_ != VK_NULL_HANDLE
 		&& computePipelineLayout_ != VK_NULL_HANDLE
@@ -637,10 +791,29 @@ bool GpuDrivenResources::hasDrawableInstances(uint32_t frameIndex) const
 	return frames_[frameIndex].instanceCount > 0;
 }
 
+bool GpuDrivenResources::hasDrawableInstances(uint32_t frameIndex, GpuDrivenDrawQueue queue) const
+{
+	if (frameIndex >= kMaxFramesInFlight) return false;
+	const FrameData& frame = frames_[frameIndex];
+	return getQueueInstanceCountForFrame(frame, queue) > 0;
+}
+
 uint32_t GpuDrivenResources::getInstanceCount(uint32_t frameIndex) const
 {
 	if (frameIndex >= kMaxFramesInFlight) return 0;
 	return frames_[frameIndex].instanceCount;
+}
+
+uint32_t GpuDrivenResources::getQueueInstanceOffset(uint32_t frameIndex, GpuDrivenDrawQueue queue) const
+{
+	if (frameIndex >= kMaxFramesInFlight) return 0;
+	return getQueueInstanceOffsetForFrame(frames_[frameIndex], queue);
+}
+
+uint32_t GpuDrivenResources::getQueueInstanceCount(uint32_t frameIndex, GpuDrivenDrawQueue queue) const
+{
+	if (frameIndex >= kMaxFramesInFlight) return 0;
+	return getQueueInstanceCountForFrame(frames_[frameIndex], queue);
 }
 
 uint32_t GpuDrivenResources::getMainMaxDrawCount(uint32_t frameIndex) const
@@ -711,18 +884,44 @@ VkPipelineLayout GpuDrivenResources::getGraphicsPipelineLayout() const
 	return graphicsPipelineLayout_;
 }
 
+VkPipeline GpuDrivenResources::getGraphicsPipeline(VkRenderPass renderPass, GpuDrivenDrawQueue queue, bool wireframe, bool linearToneMap) const
+{
+	if (renderPass == VK_NULL_HANDLE) return VK_NULL_HANDLE;
+	auto it = graphicsPipelinesByRenderPass_.find(uint64_t(renderPass));
+	if (it == graphicsPipelinesByRenderPass_.end()) return VK_NULL_HANDLE;
+	const GraphicsPipelineSet& pipelines = it->second;
+
+	if (queue == GpuDrivenDrawQueue::Transparent) {
+		if (linearToneMap && pipelines.transparentLinear) return pipelines.transparentLinear;
+		if (pipelines.transparent) return pipelines.transparent;
+	}
+
+	if (linearToneMap) {
+		if (wireframe && pipelines.wireframeLinear) return pipelines.wireframeLinear;
+		if (pipelines.solidLinear) return pipelines.solidLinear;
+	}
+	if (wireframe && pipelines.wireframe) return pipelines.wireframe;
+	return pipelines.solid;
+}
+
+VkPipeline GpuDrivenResources::getGraphicsPipeline(VkRenderPass renderPass, bool wireframe, bool linearToneMap) const
+{
+	return getGraphicsPipeline(renderPass, GpuDrivenDrawQueue::Opaque, wireframe, linearToneMap);
+}
+
 VkPipeline GpuDrivenResources::getGraphicsPipeline(bool wireframe, bool linearToneMap) const
 {
-	if (linearToneMap) {
-		if (wireframe && graphicsPipelineWireframeLinear_) return graphicsPipelineWireframeLinear_;
-		if (graphicsPipelineSolidLinear_) return graphicsPipelineSolidLinear_;
-	}
-	if (wireframe && graphicsPipelineWireframe_) return graphicsPipelineWireframe_;
-	return graphicsPipelineSolid_;
+	return getGraphicsPipeline(defaultGraphicsRenderPass_, GpuDrivenDrawQueue::Opaque, wireframe, linearToneMap);
 }
 
 VkPipeline GpuDrivenResources::getShadowGraphicsPipeline() const
 {
+	return getShadowGraphicsPipeline(false);
+}
+
+VkPipeline GpuDrivenResources::getShadowGraphicsPipeline(bool cutout) const
+{
+	if (cutout && shadowCutoutGraphicsPipeline_ != VK_NULL_HANDLE) return shadowCutoutGraphicsPipeline_;
 	return shadowGraphicsPipeline_;
 }
 
@@ -748,11 +947,19 @@ void GpuDrivenResources::applyDebugLabels(const GLTFDebugLabelHelper* debugLabel
 	debugLabel->setDescriptorSetLayout(computeDescriptorSetLayout_, "GDR.DescriptorSetLayout.Compute");
 	debugLabel->setPipelineLayout(graphicsPipelineLayout_, "GDR.PipelineLayout.Graphics");
 	debugLabel->setPipelineLayout(computePipelineLayout_, "GDR.PipelineLayout.Compute");
-	debugLabel->setPipeline(graphicsPipelineSolid_, "GDR.Pipeline.Graphics.Solid");
-	debugLabel->setPipeline(graphicsPipelineWireframe_, "GDR.Pipeline.Graphics.Wireframe");
-	debugLabel->setPipeline(graphicsPipelineSolidLinear_, "GDR.Pipeline.Graphics.Linear.Solid");
-	debugLabel->setPipeline(graphicsPipelineWireframeLinear_, "GDR.Pipeline.Graphics.Linear.Wireframe");
+	for (const auto& entry : graphicsPipelinesByRenderPass_) {
+		const uint64_t renderPassKey = entry.first;
+		const GraphicsPipelineSet& pipelines = entry.second;
+		const std::string suffix = ".RP." + std::to_string(renderPassKey);
+		debugLabel->setPipeline(pipelines.solid, "GDR.Pipeline.Graphics.Solid" + suffix);
+		debugLabel->setPipeline(pipelines.wireframe, "GDR.Pipeline.Graphics.Wireframe" + suffix);
+		debugLabel->setPipeline(pipelines.solidLinear, "GDR.Pipeline.Graphics.Linear.Solid" + suffix);
+		debugLabel->setPipeline(pipelines.wireframeLinear, "GDR.Pipeline.Graphics.Linear.Wireframe" + suffix);
+		debugLabel->setPipeline(pipelines.transparent, "GDR.Pipeline.Graphics.Transparent" + suffix);
+		debugLabel->setPipeline(pipelines.transparentLinear, "GDR.Pipeline.Graphics.Linear.Transparent" + suffix);
+	}
 	debugLabel->setPipeline(shadowGraphicsPipeline_, "GDR.Pipeline.Graphics.Shadow");
+	debugLabel->setPipeline(shadowCutoutGraphicsPipeline_, "GDR.Pipeline.Graphics.Shadow.Cutout");
 	debugLabel->setPipeline(computePipeline_, "GDR.Pipeline.Compute.Cull");
 
 	debugLabel->setBuffer(materialArrayBuffer_.buffer, "GDR.Buffer.MaterialArray");

@@ -7,11 +7,19 @@
 #include "gltfShaderStruct.h"
 #include "vulkanexamplebase.h"
 #include <array>
+#include <unordered_map>
 #include <vector>
 
 class GLTFShaderManager;
 class GLTFDebugLabelHelper;
 class SceneManager;
+
+enum class GpuDrivenDrawQueue
+{
+	Opaque,
+	Transmission,
+	Transparent,
+};
 
 class GpuDrivenResources
 {
@@ -29,6 +37,19 @@ public:
 		VkDescriptorSet computeDescriptorSetMain = VK_NULL_HANDLE;
 		VkDescriptorSet computeDescriptorSetShadow = VK_NULL_HANDLE;
 		uint32_t instanceCount = 0;
+		uint32_t opaqueInstanceCount = 0;
+		uint32_t transmissionInstanceCount = 0;
+		uint32_t transparentInstanceCount = 0;
+	};
+
+	struct GraphicsPipelineSet
+	{
+		VkPipeline solid = VK_NULL_HANDLE;
+		VkPipeline wireframe = VK_NULL_HANDLE;
+		VkPipeline solidLinear = VK_NULL_HANDLE;
+		VkPipeline wireframeLinear = VK_NULL_HANDLE;
+		VkPipeline transparent = VK_NULL_HANDLE;
+		VkPipeline transparentLinear = VK_NULL_HANDLE;
 	};
 
 public:
@@ -54,7 +75,10 @@ public:
 
 	bool isReady() const;
 	bool hasDrawableInstances(uint32_t frameIndex) const;
+	bool hasDrawableInstances(uint32_t frameIndex, GpuDrivenDrawQueue queue) const;
 	uint32_t getInstanceCount(uint32_t frameIndex) const;
+	uint32_t getQueueInstanceOffset(uint32_t frameIndex, GpuDrivenDrawQueue queue) const;
+	uint32_t getQueueInstanceCount(uint32_t frameIndex, GpuDrivenDrawQueue queue) const;
 	uint32_t getMainMaxDrawCount(uint32_t frameIndex) const;
 	uint32_t getShadowMaxDrawCount(uint32_t frameIndex) const;
 	VkBuffer getMainIndirectCmdBuffer(uint32_t frameIndex) const;
@@ -67,8 +91,12 @@ public:
 	VkDescriptorSet getMainComputeDescriptorSet(uint32_t frameIndex) const;
 	VkDescriptorSet getShadowComputeDescriptorSet(uint32_t frameIndex) const;
 	VkPipelineLayout getGraphicsPipelineLayout() const;
+	bool ensureGraphicsPipelines(VkRenderPass renderPass);
+	VkPipeline getGraphicsPipeline(VkRenderPass renderPass, GpuDrivenDrawQueue queue, bool wireframe, bool linearToneMap) const;
+	VkPipeline getGraphicsPipeline(VkRenderPass renderPass, bool wireframe, bool linearToneMap) const;
 	VkPipeline getGraphicsPipeline(bool wireframe, bool linearToneMap) const;
 	VkPipeline getShadowGraphicsPipeline() const;
+	VkPipeline getShadowGraphicsPipeline(bool cutout) const;
 	VkPipelineLayout getComputePipelineLayout() const;
 	VkPipeline getComputePipeline() const;
 
@@ -89,6 +117,7 @@ private:
 		VkSampleCountFlagBits sampleCount,
 		bool fillModeNonSolid,
 		const std::array<VkDescriptorSetLayout, 3>& sharedSetLayouts);
+	bool createGraphicsPipelinesForRenderPass(VkRenderPass renderPass, GraphicsPipelineSet& outPipelines);
 	bool createOrResizeStaticBuffers(vks::VulkanDevice* vulkanDevice, size_t materialCount, size_t primitiveCount);
 	bool createOrResizePerFrameBuffers(vks::VulkanDevice* vulkanDevice, uint32_t frameIndex, size_t instanceCount);
 	void destroyFrameBuffers(uint32_t frameIndex);
@@ -105,13 +134,20 @@ private:
 	VkDescriptorSetLayout graphicsDescriptorSetLayout_ = VK_NULL_HANDLE;
 	VkDescriptorSetLayout computeDescriptorSetLayout_ = VK_NULL_HANDLE;
 	VkPipelineLayout graphicsPipelineLayout_ = VK_NULL_HANDLE;
-	VkPipeline graphicsPipelineSolid_ = VK_NULL_HANDLE;
-	VkPipeline graphicsPipelineWireframe_ = VK_NULL_HANDLE;
-	VkPipeline graphicsPipelineSolidLinear_ = VK_NULL_HANDLE;
-	VkPipeline graphicsPipelineWireframeLinear_ = VK_NULL_HANDLE;
+	VkRenderPass defaultGraphicsRenderPass_ = VK_NULL_HANDLE;
+	std::unordered_map<uint64_t, GraphicsPipelineSet> graphicsPipelinesByRenderPass_;
 	VkPipeline shadowGraphicsPipeline_ = VK_NULL_HANDLE;
+	VkPipeline shadowCutoutGraphicsPipeline_ = VK_NULL_HANDLE;
 	VkPipelineLayout computePipelineLayout_ = VK_NULL_HANDLE;
 	VkPipeline computePipeline_ = VK_NULL_HANDLE;
+
+	GLTFShaderManager* shaderMgr_ = nullptr;
+	ShaderMacros baseMacros_{};
+	ConstantValue constants_{};
+	VkPipelineCache pipelineCache_ = VK_NULL_HANDLE;
+	VkSampleCountFlagBits sampleCount_ = VK_SAMPLE_COUNT_1_BIT;
+	bool fillModeNonSolid_ = false;
+	std::array<VkDescriptorSetLayout, 3> sharedSetLayouts_{};
 
 	std::array<FrameData, kMaxFramesInFlight> frames_{};
 	vks::Buffer materialArrayBuffer_;

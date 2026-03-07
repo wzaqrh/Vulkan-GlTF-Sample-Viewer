@@ -2850,32 +2850,203 @@ Transmission/Transparent pass 的 render pass 与 MainScene pass 不同，复用
 ## 2026-03-07
 
 ### Task
-对 pure CRG 的 transmission 路径做最小 A/B 验证，定位玻璃抖动来源。
+推进“GPU-driven 与 pure CRG 兼容”第 1 阶段：打通 pure 主通道的 GDR opaque 路径。
 
 ### Changes
-- 修改 `examples/GLTFSampleViewer/VulkanGLTFSampleViewerRender.cpp`。
-- 在 `recordRenderGraphTransmissionPassPure()` 中，临时将 transmission pass 的图形管线从 `mdlPipe->transmission` 强制切到 `mdlPipe->solid`（wireframe 分支不变）。
+- 修改 `examples/GLTFSampleViewer/GpuDrivenResources.h/.cpp`：
+- 新增按 `VkRenderPass` 维度的图形管线缓存（`ensureGraphicsPipelines` + renderPass 版 `getGraphicsPipeline`）。
+- 将 GDR 图形管线从“单一 render pass”改为“按需创建并缓存多 render pass 变体”，保留 compute/shadow 管线逻辑。
+- 修改 `examples/GLTFSampleViewer/VulkanGLTFSampleViewerRender.cpp`：
+- `recordRenderGraphMainScenePassPure()` 恢复 GDR 使能判断，不再强制关闭。
+- pure 主通道绘制前按当前 pure pass 的 `VkRenderPass` 调用 `ensureGraphicsPipelines`，并使用 renderPass 版 `getGraphicsPipeline`。
+- pure 图中新增 `MainGpuCullPass.Pure`，依赖 `ShadowPass.Pure` 后执行，并将其 token 串到 `MainScenePass.Pure` 前置依赖。
 
 ### Rationale
-`9d2183` 修的是 GPU-driven opaque 构建过滤，而 pure 主链路已不走该路径。先做单点 A/B，可快速判断问题是否来自 transmission 专用混合/深度状态，而不是材质分类本身。
+pure 路径此前不兼容的核心是：GDR 图形管线只按 legacy render pass 创建，且 pure 图里缺少 main cull 阶段。先补齐这两点，才能在 pure 主通道安全启用 `vkCmdDrawIndirectCount`。
 
 ### Notes
 - 已执行 `cmake --build build --config Debug --target GLTFSampleViewer`，构建通过（仅既有 warning）。
-- 该改动仅用于定位；若验证有效，后续再做正式修复方案（状态拆分或排序/深度策略调整）。
+- 仍需你本地做运行期回归：重点看 pure+GDR 下 Opaque、Transmission、Transparent 与 SMAA 组合。 
 
 ## 2026-03-07
 
 ### Task
-修复 pure CRG 下玻璃（transmission）出现不规则块并随镜头抖动的问题。
+修复 pure+GDR 接入后玻璃再次抖动：避免非 opaque 材质进入 GDR 主通道间接绘制。
 
 ### Changes
-- 修改 `examples/GLTFSampleViewer/GLTFPipelineManager.cpp`。
-- 将 `outPipeline.transmission` 的创建状态改为与 `solid` 一致：关闭混合、开启深度写入。
-- 保留 `outPipeline.transparent` 的原有状态：开启 alpha blend、关闭深度写入。
-- 回退 transmission pass 的 A/B 临时切换代码，恢复使用 `mdlPipe->transmission`。
+- 修改 `examples/GLTFSampleViewer/GpuDrivenResources.cpp`。
+- `rebuildStaticResources()` 从 `buildPrimitiveGpuArrayAll` 改为 `buildPrimitiveGpuArray`。
+- `updatePerFrameResources()` 从 `buildInstanceGpuArrayAll` 改为 `buildInstanceGpuArrayOpaque`。
 
 ### Rationale
-A/B 验证已确认问题与 transmission 专用管线状态相关。transmission 若采用透明混合且关闭深度写入，会在玻璃前后层自遮挡时出现排序抖动；改为不混合并写深度可恢复稳定结果。
+pure 主通道启用 GDR 后，若把 transparent/transmission 也写入间接绘制列表，会在 opaque pass 发生错误深度写入与叠加，导致玻璃区域出现随镜头变化的块状抖动。当前阶段 GDR 仅接管 opaque，透明/透射继续走独立 pass。
 
 ### Notes
 - 已执行 `cmake --build build --config Debug --target GLTFSampleViewer`，构建通过（仅既有 warning）。
+
+## 2026-03-07
+
+### Task
+继续定位 pure+GDR 玻璃抖动，修复主剔除包围球重复变换导致的错误剔除。
+
+### Changes
+- 修改 `examples/GLTFSampleViewer/SceneManager.cpp`。
+- 将 `PrimitiveGpu::sphereBounds` 改为写入 primitive 局部空间包围球（不再写世界空间）。
+- 保留 shader 侧通过 `instance.model` 转世界空间的流程，避免 CPU/GPU 双重变换。
+
+### Rationale
+`gdr_cull.comp` 会把 `sphereBounds` 按 `instance.model` 变换到世界空间；若 CPU 端已写入世界空间包围球，会发生重复变换，导致 frustum cull 抖动与块状伪影（在 transmission 视图中更明显）。
+
+### Notes
+- 已执行 `cmake --build build --config Debug --target GLTFSampleViewer`，构建通过（仅既有 warning）。
+## 2026-03-07
+
+### Task
+修复 pure CRG 下 SMAA 管线每帧重复创建的问题。
+
+### Changes
+- 修改 `examples/GLTFSampleViewer/VulkanGLTFSampleViewer.h`，为 pure SMAA 增加按 `VkRenderPass` 维度的 pipeline 缓存表。
+- 修改 `examples/GLTFSampleViewer/VulkanGLTFSampleViewerSMAA.cpp`，`ensurePureSmaaPipelines()` 改为命中缓存复用，仅在首次遇到目标 pass 时创建管线。
+- 修改 `SMAAPassResources::destroy()`，统一销毁并清理 pure SMAA 的缓存表与活动句柄。
+
+### Rationale
+pure CRG 中 resolve pass 可能在不同 render pass 实例下切换。原实现只保留单句柄并在 pass 变化时销毁重建，导致每帧触发 `createPipelineForPass`。改为“按 pass 缓存 + 活动句柄切换”后，可避免频繁创建销毁并稳定运行时开销。
+
+### Notes
+- 已执行 `cmake --build build --config Debug --target GLTFSampleViewer`，构建通过。
+## 2026-03-07
+
+### Task
+按最小改动重构 pure SMAA 初始化：使用就绪标记避免每帧重建管线。
+
+### Changes
+- 修改 `examples/GLTFSampleViewer/VulkanGLTFSampleViewer.h`：移除 pure SMAA 的按 pass map 缓存，新增 `isPureReady` 标记。
+- 修改 `examples/GLTFSampleViewer/VulkanGLTFSampleViewerSMAA.cpp`：`ensurePureSmaaPipelines()` 增加一次性创建分支，命中 `isPureReady` 后直接返回。
+- 修改 `SMAAPassResources::destroy()`：恢复纯句柄销毁路径，并重置 `isPureReady`。
+
+### Rationale
+当前目标是先消除“每帧 createPipelineForPass”这个热点，不引入额外缓存容器和复杂生命周期。pure SMAA 管线改为初始化后复用，重建时由现有 `destroy()/createSmaaPassResources()` 统一接管。
+
+### Notes
+- 已执行 `cmake --build build --config Debug --target GLTFSampleViewer`，构建通过（仅既有 warning）。
+## 2026-03-07
+
+### Task
+推进 pure CRG 的 UI 与 SMAA 收口，统一 UI 绘制落点。
+
+### Changes
+- 修改 `examples/GLTFSampleViewer/VulkanGLTFSampleViewerRender.cpp`：移除 `recordRenderGraphMainScenePassPure()` 中的 UI 绘制。
+- 修改 `examples/GLTFSampleViewer/VulkanGLTFSampleViewerRender.cpp`：在 `recordRenderGraphTransparentPassPure()` 末尾补充 UI 绘制（仅 `SMAA` 关闭时）。
+
+### Rationale
+pure CRG 中 MainScene 后还会执行 Transmission/Transparent；若在 MainScene 直接绘制 UI，会被后续透明层覆盖。将 UI 统一到最终颜色阶段：`SMAA 开启 -> Resolve`，`SMAA 关闭 -> Transparent`，可保证叠加顺序稳定。
+
+### Notes
+- 已执行 `cmake --build build --config Debug --target GLTFSampleViewer`，构建通过（仅既有 warning）。
+## 2026-03-07
+
+### Task
+推进 pure CRG 下 GPU-driven indirect 第 2 阶段：补齐 Transmission/Transparent 分层剔除与间接绘制链路。
+
+### Changes
+- 修改 `examples/GLTFSampleViewer/SceneManager.h/.cpp`：`buildInstanceGpuArrayAll` 增加 transmission/transparent 计数输出；修正队列筛选，允许 transmission primitive/instance 进入 GDR 数据。
+- 修改 `examples/GLTFSampleViewer/GpuDrivenResources.h/.cpp`：
+- 每帧记录 Opaque/Transmission/Transparent 三段实例计数；提供按队列查询 offset/count 接口。
+- static/per-frame 资源改为基于 `buildPrimitiveGpuArrayAll`、`buildInstanceGpuArrayAll`。
+- 图形管线新增 transparent（含 linear）变体，并扩展按队列取管线接口。
+- 修改 `examples/GLTFSampleViewer/GpuDrivenStructs.h` 与 `shaders/glsl/GLTFSampleViewer/gdr_cull.comp`：
+- cull push constants 新增 `instanceStart`，支持对实例数组子区间剔除。
+- 修改 `examples/GLTFSampleViewer/VulkanGLTFSampleViewer.h/.cpp`：
+- 新增 `recordRenderGraphTransmissionGpuCullPass` / `recordRenderGraphTransparentGpuCullPass`，并抽取 `recordRenderGraphMainGpuCullPassForQueue`。
+- pure 图中新增 `TransmissionGpuCullPass.Pure`、`TransparentGpuCullPass.Pure` 及 token 依赖，串接到对应 render pass。
+- pure 的 Transmission/Transparent pass 增加 GPU-driven indirect 绘制与 legacy（skin）回退路径。
+
+### Rationale
+第 1 阶段只覆盖 opaque，会保留大量 transmission/transparent draw call。当前改动将“按队列分段实例 + 按队列 cull + 按队列 indirect draw”打通，并通过 CRG token 显式约束顺序，降低 draw call 同时保持与 pure 主链路一致的执行拓扑。
+
+### Notes
+- 已执行 `cmake --build build --config Debug --target GLTFSampleViewer`，构建通过（仅既有 warning）。
+- 透明混合结果仍受实例写入顺序影响，后续可继续接入 depth key 排序或 GPU sort。 
+## 2026-03-07
+
+### Task
+修复 Pure CRG 里 TransmissionPass/TransparentPass 的 vkCmdPipelineBarrier 验证错误（VUID-vkCmdPipelineBarrier-None-07889）。
+
+### Changes
+- 在 `recordRenderGraphMainGpuCullPassForQueue` 的 compute dispatch 后新增 indirect/readcount 缓冲可见性屏障（`COMPUTE_SHADER` -> `DRAW_INDIRECT`）。
+- 删除 `recordRenderGraphTransmissionPassPure` 内部（RenderPass 子通道中）的 `vkCmdPipelineBarrier`。
+- 删除 `recordRenderGraphTransparentPassPure` 内部（RenderPass 子通道中）的 `vkCmdPipelineBarrier`。
+- 本地重新编译 `GLTFSampleViewer`，确认代码可编译通过。
+
+### Rationale
+`vkCmdPipelineBarrier` 不能在未声明 self-dependency 的 RenderPass 子通道内调用。将屏障前移到独立 compute cull pass 末尾，既满足 Vulkan 规范，也能保证后续 indirect draw 读取到最新写入结果。
+
+### Notes
+- 该修复针对主场景 main indirect 缓冲的可见性同步；运行时仍建议开启 validation 继续观察是否存在其他 pass 的同步告警。
+## 2026-03-07
+
+### Task
+Pure CRG 主线同步收口：将 compute->indirect 同步集中到 cull 末尾并规避 draw pass 重复屏障。
+
+### Changes
+- 在 `VulkanGLTFSampleViewerRender.cpp` 增加 `insertComputeToIndirectBufferBarrier` 帮助函数，统一 main/shadow 间接绘制缓冲可见性屏障。
+- `recordRenderGraphMainGpuCullPassForQueue` 改为调用统一屏障函数，不再内联重复 barrier 代码。
+- `recordRenderGraphShadowGpuCullPass` 在 dispatch 后补齐 compute->indirect 屏障。
+- `recordShadowCasterPass` 中的 pre-draw 屏障改为仅在 `!GLTF_RG_USE_PURE_MAINSCENE_PASS` 分支保留，避免 pure 主线重复。
+
+### Rationale
+Pure CRG 中 main/shadow 都已有独立 cull pass，屏障应在 cull 写入结束后统一落点，避免在 draw 入口分散同步逻辑并降低重复屏障带来的维护风险。
+
+### Notes
+- 未改动资产与生成产物；仅调整 pure 主线同步位置与宏分支行为。
+## 2026-03-07
+
+### Task
+补齐 Pure+Shadow 的 GPU-driven 阴影能力，接入 cutout 片元以修复 MASK 材质阴影。
+
+### Changes
+- `GpuDrivenResources` 新增阴影管线变体接口：`getShadowGraphicsPipeline(bool cutout)`，并保留原有无参接口兼容。
+- 阴影管线创建改为同时生成 `shadow_caster.frag` 与 `shadow_gdr_cutout.frag` 两套管线，销毁/调试标签同步覆盖。
+- `recordShadowCasterPass` 的 GPU-driven 分支改为优先使用 cutout 阴影管线。
+- 重写 `shadow_gdr.vert`，补齐传递 `UV0/UV1/MaterialIndex` 到片元，供 `shadow_gdr_cutout.frag` 执行 alpha mask 裁剪。
+
+### Rationale
+GPU-driven 阴影的 static 间接绘制需要在片元阶段识别 MASK 材质并执行 discard，否则会得到错误遮挡。通过统一使用可处理 mask 的 cutout 变体，可在不拆分 draw list 的前提下保证正确性。
+
+### Notes
+- 当前策略以正确性为先，GPU-driven 阴影默认走 cutout 变体；后续可再按场景是否含 MASK 做性能分流。
+## 2026-03-07
+
+### Task
+收口 Pure CRG 的 Transmission/Transparent 两条路径，统一间接绘制与调试标签规则。
+
+### Changes
+- 在 `VulkanGLTFSampleViewerRender.cpp` 新增队列标签帮助函数：`getGpuDrivenQueueLabel`、`buildPureQueueCaption`、`buildPureQueueDrawLabel`。
+- `recordRenderGraphTransmissionPassPure` 与 `recordRenderGraphTransparentPassPure` 统一改为使用 `GpuDrivenDrawQueue queue` 驱动：
+  - `hasDrawableInstances` / `getGraphicsPipeline` / `getQueueInstanceCount` 统一走同一套队列参数。
+  - GPU-driven indirect 标签统一为 `Draw.GpuDriven.<Queue>.IndirectCount`。
+  - legacy draw 标签统一走 `buildPureQueueDrawLabel`。
+- Opaque pure pass 的 GPU-driven 标签也统一为同一命名风格（显式 Opaque）。
+
+### Rationale
+Transmission 与 Transparent 的行为原本虽接近，但硬编码字符串和队列常量分散，长期容易出现“修一处漏一处”。统一队列驱动与标签生成后，行为一致性和调试可读性更稳定。
+
+### Notes
+- 本次不改变绘制功能分支，只做逻辑收口与命名统一。
+## 2026-03-07
+
+### Task
+完成 Pure CRG 下 SMAA + UI 的管线重建收口，封死按帧重复创建路径。
+
+### Changes
+- 重写 `ensurePureSmaaPipelines`：改为按 RenderPass 句柄命中缓存。
+  - 新增 `ensurePipelineForPass` 逻辑：`pipeline != null && cachedPass == targetPass` 直接复用。
+  - 仅在 RenderPass 变化或管线失效时销毁并重建对应 SMAA 管线。
+- `recordRenderGraphSmaaEdgePass / BlendPass / ResolvePass` 统一传入 `passIndex` 给 `ensurePureSmaaPipelines`，避免依赖全局 `currentBuffer`。
+- `isPureReady` 状态在失败场景明确回落为 `false`，成功后再置 `true`。
+
+### Rationale
+Pure 分支中 RenderPass 实例以帧索引组织，缓存命中条件应基于句柄而非“是否曾创建过”。这样可以避免每帧重建，也能在 resize/rebuild 后正确重建。
+
+### Notes
+- UI 管线仍通过 `ensurePureUiPipelineForRenderPass` 按目标 RenderPass 对齐，本次重点是修正 SMAA 的纯路径缓存判定。

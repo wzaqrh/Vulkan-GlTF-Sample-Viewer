@@ -32,10 +32,10 @@ static_assert(sizeof(InstanceGpu) % 16 == 0, "");
 
 struct GpuCullPushConstants
 {
+	uint32_t instanceStart = 0;
 	uint32_t instanceCount = 0;
 	uint32_t maxDrawCount = 0;
 	uint32_t padding0 = 0;
-	uint32_t padding1 = 0;
 	std::array<glm::vec4, 6> frustumPlanes = {
 		glm::vec4(0.0f),
 		glm::vec4(0.0f),

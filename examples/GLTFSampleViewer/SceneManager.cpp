@@ -34,11 +34,11 @@ uint32_t resolveMaterialArrayIndex(const MaterialArray& materialArray, const Mat
 	return 0;
 }
 
-glm::vec4 computeSphereFromWorldBBox(const BoundingBox& worldBBox)
+glm::vec4 computeSphereFromLocalBBox(const BoundingBox& localBBox)
 {
-	if (!worldBBox) return glm::vec4(0.0f);
-	const glm::vec3 center = worldBBox.center();
-	const float radius = glm::distance(worldBBox.max, center);
+	if (!localBBox) return glm::vec4(0.0f);
+	const glm::vec3 center = localBBox.center();
+	const float radius = glm::distance(localBBox.max, center);
 	return glm::vec4(center, radius);
 }
 
@@ -78,7 +78,6 @@ void appendGpuEntriesByNode(
 		const Material* material = resolvePrimitiveMaterial(model, primitive);
 		if (!material) continue;
 		if (classifyGdrQueue(*material) != queueType) continue;
-		if (material->properties.params.isFeatureEnabled(MTL_TEX_TRANSMISSION_BINDING)) continue;
 
 		PrimitiveGpu primitiveGpu{};
 		primitiveGpu.vertexBufferAddress = vbAddress;
@@ -91,7 +90,9 @@ void appendGpuEntriesByNode(
 		primitiveGpu.indexCount = primitive.indexCount;
 		primitiveGpu.materialIndex = resolveMaterialArrayIndex(materialArray, material);
 		primitiveGpu.flags = model.hasSkin() ? 1u : 0u;
-		primitiveGpu.sphereBounds = computeSphereFromWorldBBox(primitive.bbox.transform(modelMatrix));
+		// GDR cull ? shader ??? instance.model ??????????????
+		// ?????????????? CPU ? GPU ??????????????
+		primitiveGpu.sphereBounds = computeSphereFromLocalBBox(primitive.bbox);
 
 		uint32_t primitiveIndex = 0;
 		if (primitivesOut) {
@@ -612,10 +613,12 @@ void SceneManager::buildInstanceGpuArrayOpaque(const std::vector<HAnimatedModel>
 	}
 }
 
-void SceneManager::buildInstanceGpuArrayAll(const std::vector<HAnimatedModel>& models, std::vector<InstanceGpu>& outInstances, uint32_t* outOpaqueCount) const
+void SceneManager::buildInstanceGpuArrayAll(const std::vector<HAnimatedModel>& models, std::vector<InstanceGpu>& outInstances, uint32_t* outOpaqueCount, uint32_t* outTransmissionCount, uint32_t* outTransparentCount) const
 {
 	outInstances.clear();
 	if (outOpaqueCount) *outOpaqueCount = 0;
+	if (outTransmissionCount) *outTransmissionCount = 0;
+	if (outTransparentCount) *outTransparentCount = 0;
 
 	const std::array<GdrQueueType, 3> queueTypes = {
 		GdrQueueType::Opaque,
@@ -652,6 +655,16 @@ void SceneManager::buildInstanceGpuArrayAll(const std::vector<HAnimatedModel>& m
 		}
 		if (queueType == GdrQueueType::Opaque && outOpaqueCount) {
 			*outOpaqueCount = static_cast<uint32_t>(outInstances.size());
+		}
+		if (queueType == GdrQueueType::Transmission && outTransmissionCount) {
+			const uint32_t opaqueCount = outOpaqueCount ? *outOpaqueCount : 0u;
+			*outTransmissionCount = static_cast<uint32_t>(outInstances.size()) - opaqueCount;
+		}
+		if (queueType == GdrQueueType::Transparent && outTransparentCount) {
+			const uint32_t opaqueCount = outOpaqueCount ? *outOpaqueCount : 0u;
+			const uint32_t transmissionCount = outTransmissionCount ? *outTransmissionCount : 0u;
+			const uint32_t safeBase = std::min<uint32_t>(opaqueCount + transmissionCount, static_cast<uint32_t>(outInstances.size()));
+			*outTransparentCount = static_cast<uint32_t>(outInstances.size()) - safeBase;
 		}
 	}
 }

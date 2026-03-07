@@ -174,8 +174,8 @@ struct SMAAPassResources
 	VkRenderPass blendPipelinePurePass = VK_NULL_HANDLE;
 	VkRenderPass neighborhoodPipelinePurePass = VK_NULL_HANDLE;
 	VkRenderPass debugDisplayPipelinePurePass = VK_NULL_HANDLE;
-
 	bool isReady = false;
+	bool isPureReady = false;
 
 	void destroy(VkDevice device, VkDescriptorPool descriptorPool);
 };
@@ -324,7 +324,10 @@ public:
 	void renderWithRenderGraph();
 	void recordRenderGraphShadowPass(VkCommandBuffer cmd);
 	void recordRenderGraphOpaquePass(VkCommandBuffer cmd);
+	void recordRenderGraphMainGpuCullPassForQueue(VkCommandBuffer cmd, GpuDrivenDrawQueue queue, const char* debugCaption);
 	void recordRenderGraphMainGpuCullPass(VkCommandBuffer cmd);
+	void recordRenderGraphTransmissionGpuCullPass(VkCommandBuffer cmd);
+	void recordRenderGraphTransparentGpuCullPass(VkCommandBuffer cmd);
 	void recordRenderGraphShadowGpuCullPass(VkCommandBuffer cmd);
 	void buildMainCullPlanes(std::array<glm::vec4, 6>& outPlanes) const;
 	void buildShadowCullPlanes(std::array<glm::vec4, 6>& outPlanes) const;

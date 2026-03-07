@@ -88,6 +88,7 @@ void SMAAPassResources::destroy(VkDevice device, VkDescriptorPool descriptorPool
 	blendFramebuffer.reset();
 
 	isReady = false;
+	isPureReady = false;
 }
 
 bool VulkanGLTFSampleViewer::createSmaaPassResources()
@@ -392,17 +393,21 @@ bool VulkanGLTFSampleViewer::ensurePureSmaaPipelines(uint32_t resolvePassIndex)
 	if (!shaderMgr_) return false;
 	if (!rgSmaaEdgePurePass_ || !rgSmaaBlendPurePass_ || !rgSmaaResolvePurePass_) return false;
 
-	const auto createPipelineForPass = [&](const std::string& vertName,
+	const VkRenderPass edgePass = rgSmaaEdgePurePass_->getRenderPass(0u);
+	const VkRenderPass blendPass = rgSmaaBlendPurePass_->getRenderPass(0u);
+	const VkRenderPass resolvePass = rgSmaaResolvePurePass_->getRenderPass(resolvePassIndex);
+	if (edgePass == VK_NULL_HANDLE || blendPass == VK_NULL_HANDLE || resolvePass == VK_NULL_HANDLE) return false;
+
+	auto ensurePipelineForPass = [&](const std::string& vertName,
 		const std::string& fragName,
 		VkRenderPass pass,
 		VkSampleCountFlagBits sampleCount,
 		VkPipeline& inOutPipeline,
 		VkRenderPass& inOutPass) -> bool
 	{
-		if (pass == VK_NULL_HANDLE) return false;
 		if (inOutPipeline != VK_NULL_HANDLE && inOutPass == pass) return true;
-
 		vkSafeDestroyPipeline(device, inOutPipeline);
+		inOutPass = VK_NULL_HANDLE;
 
 		VkPipelineVertexInputStateCreateInfo vertexInputStateCI = vks::initializers::pipelineVertexInputStateCreateInfo();
 		VkPipelineInputAssemblyStateCreateInfo inputAssemblyStateCI =
@@ -445,20 +450,28 @@ bool VulkanGLTFSampleViewer::ensurePureSmaaPipelines(uint32_t resolvePassIndex)
 		return true;
 	};
 
-	const VkRenderPass edgePass = rgSmaaEdgePurePass_->getRenderPass(0u);
-	if (!createPipelineForPass("SMAAEdgeDetection.vert", "SMAAEdgeDetection.frag",
-		edgePass, VK_SAMPLE_COUNT_1_BIT, smaaPass_.edgePipelinePure, smaaPass_.edgePipelinePurePass)) return false;
+	if (!ensurePipelineForPass("SMAAEdgeDetection.vert", "SMAAEdgeDetection.frag",
+		edgePass, VK_SAMPLE_COUNT_1_BIT, smaaPass_.edgePipelinePure, smaaPass_.edgePipelinePurePass)) {
+		smaaPass_.isPureReady = false;
+		return false;
+	}
+	if (!ensurePipelineForPass("SMAABlendWeight.vert", "SMAABlendWeight.frag",
+		blendPass, VK_SAMPLE_COUNT_1_BIT, smaaPass_.blendPipelinePure, smaaPass_.blendPipelinePurePass)) {
+		smaaPass_.isPureReady = false;
+		return false;
+	}
+	if (!ensurePipelineForPass("SMAANeighborhoodBlending.vert", "SMAANeighborhoodBlending.frag",
+		resolvePass, sampleCount_, smaaPass_.neighborhoodPipelinePure, smaaPass_.neighborhoodPipelinePurePass)) {
+		smaaPass_.isPureReady = false;
+		return false;
+	}
+	if (!ensurePipelineForPass("SMAADebugDisplay.vert", "SMAADebugDisplay.frag",
+		resolvePass, sampleCount_, smaaPass_.debugDisplayPipelinePure, smaaPass_.debugDisplayPipelinePurePass)) {
+		smaaPass_.isPureReady = false;
+		return false;
+	}
 
-	const VkRenderPass blendPass = rgSmaaBlendPurePass_->getRenderPass(0u);
-	if (!createPipelineForPass("SMAABlendWeight.vert", "SMAABlendWeight.frag",
-		blendPass, VK_SAMPLE_COUNT_1_BIT, smaaPass_.blendPipelinePure, smaaPass_.blendPipelinePurePass)) return false;
-
-	const VkRenderPass resolvePass = rgSmaaResolvePurePass_->getRenderPass(resolvePassIndex);
-	if (!createPipelineForPass("SMAANeighborhoodBlending.vert", "SMAANeighborhoodBlending.frag",
-		resolvePass, sampleCount_, smaaPass_.neighborhoodPipelinePure, smaaPass_.neighborhoodPipelinePurePass)) return false;
-	if (!createPipelineForPass("SMAADebugDisplay.vert", "SMAADebugDisplay.frag",
-		resolvePass, sampleCount_, smaaPass_.debugDisplayPipelinePure, smaaPass_.debugDisplayPipelinePurePass)) return false;
-
+	smaaPass_.isPureReady = true;
 	return true;
 #endif
 }
