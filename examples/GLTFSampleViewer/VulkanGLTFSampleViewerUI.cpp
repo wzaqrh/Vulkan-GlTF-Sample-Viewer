@@ -377,6 +377,15 @@ void VulkanGLTFSampleViewer::OnUpdateUIOverlay(vks::UIOverlay* overlay)
 		if (!shaderMacroError_.empty()) {
 			ImGui::TextColored(ImVec4(1, 0.3f, 0.3f, 1), "%s", shaderMacroError_.c_str());
 		}
+		if (pipelineMgr_) {
+			const GLTFPipelineCacheStats& stats = pipelineMgr_->getPipelineCacheStats();
+			ImGui::Text("PSO(Model): L%u M%u C%u", stats.modelLive, stats.modelMiss, stats.modelCreate);
+			ImGui::Text("PSO(Sky): L%u M%u C%u", stats.skyboxLive, stats.skyboxMiss, stats.skyboxCreate);
+		}
+		if (gpuDrivenResources_) {
+			const GpuDrivenResources::PipelineCacheStats& gdrStats = gpuDrivenResources_->getPipelineCacheStats();
+			ImGui::Text("PSO(GDR): L%u M%u C%u S%u", gdrStats.graphicsLive, gdrStats.graphicsMiss, gdrStats.graphicsCreate, gdrStats.shadowCreate);
+		}
 		ImGui_ScrollView("Debug Channel", ImVec2(200, 200), sDebugChannels, constantValue_.debugChannel());
 	}
 	if (overlay->header("Shadow"))
@@ -527,4 +536,56 @@ void VulkanGLTFSampleViewer::loadSettingsFromIni()
 	ImGuiIOHelper::readBoolApp(section, "Sync", settings.validationSync);
 	ImGuiIOHelper::readBoolApp(section, "BestPractices", settings.validationBestPractices);
 	ImGuiIOHelper::readBoolApp(section, "DebugPrintf", settings.validationDebugPrintf);
+}
+
+
+void VulkanGLTFSampleViewer::applyStartupArgsFromCommandLine()
+{
+	auto parseBool = [](const std::string& value, bool& outValue) -> bool {
+		std::string lower = value;
+		std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+		if (lower == "1" || lower == "true" || lower == "on") {
+			outValue = true;
+			return true;
+		}
+		if (lower == "0" || lower == "false" || lower == "off") {
+			outValue = false;
+			return true;
+		}
+		return false;
+	};
+
+	for (size_t i = 1; i < args.size(); ++i) {
+		const std::string arg = args[i] ? std::string(args[i]) : std::string();
+		if (arg.empty()) continue;
+
+		if (arg.rfind("--gltf-model=", 0) == 0) {
+			modelFilleName_ = arg.substr(std::string("--gltf-model=").size());
+			if (!modelFilleName_.empty()) {
+				const std::string ext = vks::tools::getFileNameExtension(modelFilleName_);
+				if (!ext.empty()) modelGlb_ = (ext == "glb");
+			}
+			continue;
+		}
+		if (arg.rfind("--gltf-model-glb=", 0) == 0) {
+			bool value = modelGlb_;
+			if (parseBool(arg.substr(std::string("--gltf-model-glb=").size()), value)) modelGlb_ = value;
+			continue;
+		}
+		if (arg.rfind("--gltf-gdr=", 0) == 0) {
+			bool value = gpuDrivenEnabled_;
+			if (parseBool(arg.substr(std::string("--gltf-gdr=").size()), value)) gpuDrivenEnabled_ = value;
+			continue;
+		}
+		if (arg.rfind("--gltf-smaa=", 0) == 0) {
+			bool value = smaaEnabled_;
+			if (parseBool(arg.substr(std::string("--gltf-smaa=").size()), value)) smaaEnabled_ = value;
+			continue;
+		}
+		if (arg.rfind("--gltf-wireframe=", 0) == 0) {
+			bool value = wireframe_;
+			if (parseBool(arg.substr(std::string("--gltf-wireframe=").size()), value)) wireframe_ = value;
+			continue;
+		}
+	}
 }

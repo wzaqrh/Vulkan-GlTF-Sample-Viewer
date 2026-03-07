@@ -3050,3 +3050,53 @@ Pure 分支中 RenderPass 实例以帧索引组织，缓存命中条件应基于
 
 ### Notes
 - UI 管线仍通过 `ensurePureUiPipelineForRenderPass` 按目标 RenderPass 对齐，本次重点是修正 SMAA 的纯路径缓存判定。
+## 2026-03-07
+
+### Task
+增强 GLTF 与 GDR 的 PSO 缓存可观测性，输出 hit/miss/create 统计用于验证缓存命中行为。
+
+### Changes
+- `GLTFPipelineManager` 新增 `GLTFPipelineCacheStats`：统计 model/skybox 的 `hit/miss/create`，并提供只读查询与重置接口。
+- `GpuDrivenResources` 新增 `PipelineCacheStats`：统计 graphics `hit/miss/create` 与 shadow 管线创建次数。
+- `ensureModelPipeline / ensureSkyboxPipeline / ensureGraphicsPipelines` 接入统计更新逻辑。
+- `VulkanGLTFSampleViewerUI.cpp` 在 Rendering 面板增加缓存统计显示：
+  - `PSO(Model)`、`PSO(Sky)`、`PSO(GDR)`。
+
+### Rationale
+纯看代码很难判断缓存是否稳定命中。引入最小统计后，可直接在运行时确认“预热后不再增长”的目标是否达成，并能区分普通 GLTF 与 GDR 的缓存行为。
+
+### Notes
+- 统计为进程内累计值；资源重建后会重置。
+## 2026-03-07
+
+### Task
+新增 Pure CRG 回归脚本与文档，并支持通过命令行覆盖关键运行开关。
+
+### Changes
+- `VulkanGLTFSampleViewer` 新增 `applyStartupArgsFromCommandLine`，支持 `--gltf-model`、`--gltf-model-glb`、`--gltf-gdr`、`--gltf-smaa`、`--gltf-wireframe`。
+- 在构造流程中于 `loadSettingsFromIni` 后应用命令行覆盖，保证回归脚本可稳定控制运行配置。
+- 新增 `tools/RunPureCrgRegression.ps1`，执行 Pure 主线核心组合并输出 `summary.txt/json`，失败返回非 0。
+- 新增 `examples/GLTFSampleViewer/PureCRGRegression.md`，说明回归矩阵、日志路径与通过/失败判据。
+
+### Rationale
+Pure CRG 收口后需要可重复执行的最小回归矩阵来快速发现同步、SMAA、透明通道与 GPU-driven 组合回归。命令行覆盖可以避免依赖 UI 手工切换，降低复现成本并提高排查效率。
+
+### Notes
+- 已执行 `cmake --build build --config Debug --target GLTFSampleViewer`，编译通过。
+- 已执行脚本 smoke（`-SkipBuild -BenchmarkFrames 1`），脚本可运行并生成汇总日志。
+## 2026-03-07
+
+### Task
+修正 PSO 统计展示语义，避免把累计命中计数误判为缓存异常增长。
+
+### Changes
+- `GLTFPipelineCacheStats` 新增 `modelLive`、`skyboxLive`，表示当前缓存中的活跃变体数量。
+- `GpuDrivenResources::PipelineCacheStats` 新增 `graphicsLive`，表示当前 GDR 图形管线缓存数量。
+- 在 `ensureModelPipeline`、`ensureSkyboxPipeline`、`ensureGraphicsPipelines` 以及缓存清理路径中维护 live 计数。
+- UI 文案改为 `L/M/C`：`L` 显示 live 数量，不再把累计 `H` 放在首位展示。
+
+### Rationale
+`H` 是累计命中次数，按帧调用 ensure 时必然持续增长，不能直接用于判断是否“每帧重建 PSO”。使用 live 数量可直接观察缓存是否稳定（稳定后应基本不变），更符合定位缓存问题的需求。
+
+### Notes
+- 已执行 `cmake --build build --config Debug --target GLTFSampleViewer`，构建通过。

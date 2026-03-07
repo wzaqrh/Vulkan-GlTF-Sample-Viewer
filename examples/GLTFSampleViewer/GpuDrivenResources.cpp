@@ -99,6 +99,7 @@ bool GpuDrivenResources::create(
 	fillModeNonSolid_ = fillModeNonSolid;
 	sharedSetLayouts_ = sharedSetLayouts;
 	defaultGraphicsRenderPass_ = renderPass;
+	pipelineCacheStats_ = {};
 
 	if (!device_ || !vulkanDevice_ || !copyQueue_ || !shaderMgr_ || !renderPass) return false;
 	if (!createFallbackTexture()) return false;
@@ -151,6 +152,7 @@ void GpuDrivenResources::destroy(VkDevice device, VkDescriptorPool descriptorPoo
 	pipelineCache_ = VK_NULL_HANDLE;
 	defaultGraphicsRenderPass_ = VK_NULL_HANDLE;
 	sharedSetLayouts_.fill(VK_NULL_HANDLE);
+	pipelineCacheStats_ = {};
 }
 
 bool GpuDrivenResources::createDescriptorSetLayouts(uint32_t maxTextureCount)
@@ -308,7 +310,9 @@ bool GpuDrivenResources::createPipelines(
 		};
 
 		if (!createShadowPipeline("shadow_caster.frag", shadowGraphicsPipeline_)) return false;
+		++pipelineCacheStats_.shadowCreate;
 		if (!createShadowPipeline("shadow_gdr_cutout.frag", shadowCutoutGraphicsPipeline_)) return false;
+		++pipelineCacheStats_.shadowCreate;
 	}
 
 
@@ -427,11 +431,18 @@ bool GpuDrivenResources::ensureGraphicsPipelines(VkRenderPass renderPass)
 {
 	if (renderPass == VK_NULL_HANDLE) return false;
 	const uint64_t key = uint64_t(renderPass);
-	if (graphicsPipelinesByRenderPass_.find(key) != graphicsPipelinesByRenderPass_.end()) return true;
+	if (graphicsPipelinesByRenderPass_.find(key) != graphicsPipelinesByRenderPass_.end()) {
+		++pipelineCacheStats_.graphicsHit;
+		pipelineCacheStats_.graphicsLive = static_cast<uint32_t>(graphicsPipelinesByRenderPass_.size());
+		return true;
+	}
 
+	++pipelineCacheStats_.graphicsMiss;
 	GraphicsPipelineSet pipelines{};
 	if (!createGraphicsPipelinesForRenderPass(renderPass, pipelines)) return false;
 	graphicsPipelinesByRenderPass_.emplace(key, pipelines);
+	++pipelineCacheStats_.graphicsCreate;
+	pipelineCacheStats_.graphicsLive = static_cast<uint32_t>(graphicsPipelinesByRenderPass_.size());
 	if (defaultGraphicsRenderPass_ == VK_NULL_HANDLE) defaultGraphicsRenderPass_ = renderPass;
 	return true;
 }

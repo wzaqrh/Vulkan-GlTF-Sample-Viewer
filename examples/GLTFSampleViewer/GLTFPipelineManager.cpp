@@ -36,7 +36,12 @@ static PipelineVariantKey buildPipelineKey(const ConstantValue& constants, VkRen
 bool GLTFPipelineManager::ensureModelPipeline(const ConstantValue& constants, const ShaderMacros& macros)
 {
 	const PipelineVariantKey key = buildPipelineKey(constants, config_.renderPass, config_.modelVertexShader, config_.modelFragmentShader, macros);
-	if (modelPipelines_.count(key)) return true;
+	if (modelPipelines_.count(key)) {
+		++cacheStats_.modelHit;
+		cacheStats_.modelLive = static_cast<uint32_t>(modelPipelines_.size());
+		return true;
+	}
+	++cacheStats_.modelMiss;
 
 	GLTFPipelineSet pipeline;
 	pipeline.layout = modelPipelineLayout_;
@@ -45,13 +50,20 @@ bool GLTFPipelineManager::ensureModelPipeline(const ConstantValue& constants, co
 		return false;
 	}
 	modelPipelines_[key] = pipeline;
+	++cacheStats_.modelCreate;
+	cacheStats_.modelLive = static_cast<uint32_t>(modelPipelines_.size());
 	return true;
 }
 
 bool GLTFPipelineManager::ensureSkyboxPipeline(const ConstantValue& constants, const ShaderMacros& macros)
 {
 	const PipelineVariantKey key = buildPipelineKey(constants, config_.renderPass, config_.skyVertexShader, config_.skyFragmentShader, macros);
-	if (skyboxPipelines_.count(key)) return true;
+	if (skyboxPipelines_.count(key)) {
+		++cacheStats_.skyboxHit;
+		cacheStats_.skyboxLive = static_cast<uint32_t>(skyboxPipelines_.size());
+		return true;
+	}
+	++cacheStats_.skyboxMiss;
 
 	GLTFPipelineSet pipeline;
 	pipeline.layout = skyboxPipelineLayout_;
@@ -60,6 +72,8 @@ bool GLTFPipelineManager::ensureSkyboxPipeline(const ConstantValue& constants, c
 		return false;
 	}
 	skyboxPipelines_[key] = pipeline;
+	++cacheStats_.skyboxCreate;
+	cacheStats_.skyboxLive = static_cast<uint32_t>(skyboxPipelines_.size());
 	return true;
 }
 
@@ -86,6 +100,7 @@ void GLTFPipelineManager::destroy()
 	modelPipelineLayout_ = VK_NULL_HANDLE;
 	skyboxPipelineLayout_ = VK_NULL_HANDLE;
 	config_ = {};
+	cacheStats_ = {};
 }
 
 bool GLTFPipelineManager::createPipelineLayout(VkPipelineLayout& layout)
@@ -193,7 +208,9 @@ void GLTFPipelineManager::clearPipelineCaches()
 {
 	for (auto& it : modelPipelines_) destroyPipelineSet(it.second);
 	modelPipelines_.clear();
+	cacheStats_.modelLive = 0;
 
 	for (auto& it : skyboxPipelines_) destroyPipelineSet(it.second);
 	skyboxPipelines_.clear();
+	cacheStats_.skyboxLive = 0;
 }

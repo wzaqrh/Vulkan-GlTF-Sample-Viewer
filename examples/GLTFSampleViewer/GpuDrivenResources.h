@@ -42,6 +42,15 @@ public:
 		uint32_t transparentInstanceCount = 0;
 	};
 
+
+	struct PipelineCacheStats
+	{
+		uint32_t graphicsHit = 0;
+		uint32_t graphicsMiss = 0;
+		uint32_t graphicsCreate = 0;
+		uint32_t graphicsLive = 0;
+		uint32_t shadowCreate = 0;
+	};
 	struct GraphicsPipelineSet
 	{
 		VkPipeline solid = VK_NULL_HANDLE;
@@ -104,6 +113,9 @@ public:
 
 	void applyDebugLabels(const GLTFDebugLabelHelper* debugLabel) const;
 
+	const PipelineCacheStats& getPipelineCacheStats() const { return pipelineCacheStats_; }
+	void resetPipelineCacheStats() { pipelineCacheStats_ = {}; }
+
 private:
 	bool createDescriptorSetLayouts(uint32_t maxTextureCount);
 	bool allocateDescriptorSets(VkDescriptorPool descriptorPool);
@@ -160,4 +172,5 @@ private:
 	uint32_t textureDescriptorCount_ = 1;
 	uint32_t maxTextureCount_ = 1024;
 	vks::Texture2D fallbackTexture_;
+	PipelineCacheStats pipelineCacheStats_{};
 };

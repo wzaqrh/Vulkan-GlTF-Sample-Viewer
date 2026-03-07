@@ -389,6 +389,7 @@ bool VulkanGLTFSampleViewer::ensurePureSmaaPipelines(uint32_t resolvePassIndex)
 	(void)resolvePassIndex;
 	return true;
 #else
+	if (smaaPass_.isPureReady) return true;
 	if (!smaaEnabled_ || !smaaPass_.isReady) return false;
 	if (!shaderMgr_) return false;
 	if (!rgSmaaEdgePurePass_ || !rgSmaaBlendPurePass_ || !rgSmaaResolvePurePass_) return false;

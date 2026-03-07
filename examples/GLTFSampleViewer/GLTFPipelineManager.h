@@ -19,6 +19,18 @@ struct GLTFPipelineSet
 	bool isValid() const { return solid != VK_NULL_HANDLE; }
 };
 
+
+struct GLTFPipelineCacheStats
+{
+	uint32_t modelHit = 0;
+	uint32_t modelMiss = 0;
+	uint32_t modelCreate = 0;
+	uint32_t modelLive = 0;
+	uint32_t skyboxHit = 0;
+	uint32_t skyboxMiss = 0;
+	uint32_t skyboxCreate = 0;
+	uint32_t skyboxLive = 0;
+};
 struct GLTFPipelineConfig
 {
 	VkDevice device = VK_NULL_HANDLE;
@@ -57,6 +69,9 @@ public:
 
 	void destroy();
 
+	const GLTFPipelineCacheStats& getPipelineCacheStats() const { return cacheStats_; }
+	void resetPipelineCacheStats() { cacheStats_ = {}; }
+
 private:
 	bool createPipelineLayout(VkPipelineLayout& layout);
 	bool createPipeline(const std::string& vertShader, const std::string& fragShader, const ConstantValue& constants, const ShaderMacros& macros, GLTFPipelineSet& outPipeline);
@@ -70,4 +85,5 @@ private:
 
 	std::unordered_map<PipelineVariantKey, GLTFPipelineSet, PipelineVariantKey::Hash> modelPipelines_;
 	std::unordered_map<PipelineVariantKey, GLTFPipelineSet, PipelineVariantKey::Hash> skyboxPipelines_;
+	GLTFPipelineCacheStats cacheStats_{};
 };
