@@ -101,7 +101,7 @@ bool VulkanGLTFSampleViewer::createSmaaPassResources()
 	smaaPass_.sceneFramebuffer->height = height;
 	smaaPass_.sceneFramebuffer->addAttachment(vks::makeAttachmentCreateInfo(
 		width, height, swapChain.colorFormat,
-		VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+		VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
 		VK_SAMPLE_COUNT_1_BIT,
 		VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_STORE_OP_STORE,
 		VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL));
@@ -530,13 +530,13 @@ void VulkanGLTFSampleViewer::recordSmaaEdgePassPure(VkCommandBuffer cmd, uint32_
 		static_cast<float>(passHeight));
 
 	if (debugLabel_) debugLabel_->beginCmdLabel(cmd, "SMAA.EdgeDetection.Pure");
-	vkCmdSetViewport(cmd, 0, 1, &viewport);
-	vkCmdSetScissor(cmd, 0, 1, &scissor);
 	if (smaaPass_.edgePipelinePure == VK_NULL_HANDLE) {
 		if (debugLabel_) debugLabel_->endCmdLabel(cmd);
 		return;
 	}
 	vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, smaaPass_.edgePipelinePure);
+	vkCmdSetViewport(cmd, 0, 1, &viewport);
+	vkCmdSetScissor(cmd, 0, 1, &scissor);
 	vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, smaaPass_.pipelineLayout, 0, 1, &smaaPass_.edgeDescriptorSet, 0, nullptr);
 	vkCmdPushConstants(cmd, smaaPass_.pipelineLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(SmaaPushConstants), &pushConstants);
 	vkCmdDraw(cmd, 3, 1, 0, 0);
@@ -593,13 +593,13 @@ void VulkanGLTFSampleViewer::recordSmaaBlendPassPure(VkCommandBuffer cmd, uint32
 		static_cast<float>(passHeight));
 
 	if (debugLabel_) debugLabel_->beginCmdLabel(cmd, "SMAA.BlendWeight.Pure");
-	vkCmdSetViewport(cmd, 0, 1, &viewport);
-	vkCmdSetScissor(cmd, 0, 1, &scissor);
 	if (smaaPass_.blendPipelinePure == VK_NULL_HANDLE) {
 		if (debugLabel_) debugLabel_->endCmdLabel(cmd);
 		return;
 	}
 	vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, smaaPass_.blendPipelinePure);
+	vkCmdSetViewport(cmd, 0, 1, &viewport);
+	vkCmdSetScissor(cmd, 0, 1, &scissor);
 	vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, smaaPass_.pipelineLayout, 0, 1, &smaaPass_.blendDescriptorSet, 0, nullptr);
 	vkCmdPushConstants(cmd, smaaPass_.pipelineLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(SmaaPushConstants), &pushConstants);
 	vkCmdDraw(cmd, 3, 1, 0, 0);
@@ -688,8 +688,6 @@ void VulkanGLTFSampleViewer::recordSmaaResolvePassPure(
 	pushConstants.toneMapParams.y = static_cast<float>(constantValue_.toneMap());
 
 	if (debugLabel_) debugLabel_->beginCmdLabel(cmd, "SMAA.Final.Pure");
-	vkCmdSetViewport(cmd, 0, 1, &viewport);
-	vkCmdSetScissor(cmd, 0, 1, &scissor);
 
 	VkPipeline finalPipeline = smaaPass_.neighborhoodPipelinePure;
 	VkDescriptorSet finalDescriptorSet = smaaPass_.neighborhoodDescriptorSet;
@@ -709,6 +707,8 @@ void VulkanGLTFSampleViewer::recordSmaaResolvePassPure(
 	}
 
 	vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, finalPipeline);
+	vkCmdSetViewport(cmd, 0, 1, &viewport);
+	vkCmdSetScissor(cmd, 0, 1, &scissor);
 	vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, smaaPass_.pipelineLayout, 0, 1, &finalDescriptorSet, 0, nullptr);
 	vkCmdPushConstants(cmd, smaaPass_.pipelineLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(SmaaPushConstants), &pushConstants);
 	vkCmdDraw(cmd, 3, 1, 0, 0);

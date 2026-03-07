@@ -819,6 +819,9 @@ void ShadowPassResources::destroy(VkDevice device, VkDescriptorPool descriptorPo
 bool VulkanGLTFSampleViewer::createShadowPassResources()
 {
 	shadowPass_.destroy(device, descriptorPool);
+	shadowMapDescriptorView_ = VK_NULL_HANDLE;
+	shadowMapDescriptorSampler_ = VK_NULL_HANDLE;
+	shadowMapDescriptorLayout_ = VK_IMAGE_LAYOUT_UNDEFINED;
 	shadowPass_.descriptorPool = descriptorPool;
 	if (!model_ || !cameraFac_ || !mtlFac_ || !enviroment_ || !lightMgr_ || !shaderMgr_) return false;
 
@@ -837,22 +840,7 @@ bool VulkanGLTFSampleViewer::createShadowPassResources()
 	SAFE_ASSERT(shadowPass_.createBlurFramebuffers(device));
 	SAFE_ASSERT(shadowPass_.createBlurDescriptors(device, descriptorPool));
 
-	if (constantValue_.shadowMode() == SHADOW_MODE_VSM) {
-		lightMgr_->setShadowMap(
-			shadowPass_.momentsArrayView,
-			shadowPass_.depthSampler,
-			VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-	} else {
-		lightMgr_->setShadowMap(
-			shadowPass_.depthArrayView,
-			shadowPass_.depthSampler,
-			VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
-	}
-	{
-		std::vector<VkWriteDescriptorSet> writeDescriptorSet;
-		lightMgr_->uploadDescriptorSet2Gpu(writeDescriptorSet);
-		vkUpdateDescriptorSets(device, static_cast<uint32_t>(writeDescriptorSet.size()), writeDescriptorSet.data(), 0, nullptr);
-	}
+	SAFE_ASSERT(syncShadowMapDescriptorForCurrentMode());
 
 	SAFE_ASSERT(shadowPass_.createCascadeCameraResources(device, vulkanDevice, descriptorPool, cameraFac_->descriptorSetLayout));
 

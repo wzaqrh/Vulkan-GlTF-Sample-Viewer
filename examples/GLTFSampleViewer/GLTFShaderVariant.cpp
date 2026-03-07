@@ -182,13 +182,14 @@ std::string PipelineVariantKey::buildKey() const
 	for (int v : constants.values) {
 		ss << v << ",";
 	}
-	ss << "|" << vertexVariant.buildKey() << "|" << fragmentVariant.buildKey();
+	ss << "|rp=" << renderPass << "|" << vertexVariant.buildKey() << "|" << fragmentVariant.buildKey();
 	return ss.str();
 }
 
 size_t PipelineVariantKey::Hash::operator()(const PipelineVariantKey& key) const
 {
 	size_t h = ConstantValue::Hash{}(key.constants);
+	h ^= std::hash<uint64_t>{}(key.renderPass) + 0x9e3779b9 + (h << 6) + (h >> 2);
 	const std::string shaderKey = key.vertexVariant.buildKey() + "|" + key.fragmentVariant.buildKey();
 	h ^= std::hash<std::string>{}(shaderKey) + 0x9e3779b9 + (h << 6) + (h >> 2);
 	return h;
@@ -196,5 +197,8 @@ size_t PipelineVariantKey::Hash::operator()(const PipelineVariantKey& key) const
 
 bool PipelineVariantKey::operator==(const PipelineVariantKey& other) const
 {
-	return constants == other.constants && vertexVariant == other.vertexVariant && fragmentVariant == other.fragmentVariant;
+	return constants == other.constants &&
+		renderPass == other.renderPass &&
+		vertexVariant == other.vertexVariant &&
+		fragmentVariant == other.fragmentVariant;
 }

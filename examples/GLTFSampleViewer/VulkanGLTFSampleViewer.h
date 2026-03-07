@@ -200,11 +200,16 @@ public:
 	std::unique_ptr<crg::FrameGraph> rgGraph_;
 	std::array<std::unique_ptr<crg::RunnableGraph>, kMaxFramesInFlight> rgRunnables_{};
 	crg::RenderPass* rgMainScenePurePass_ = nullptr;
+	crg::RenderPass* rgTransmissionPurePass_ = nullptr;
+	crg::RenderPass* rgTransparentPurePass_ = nullptr;
 	crg::RenderPass* rgSmaaEdgePurePass_ = nullptr;
 	crg::RenderPass* rgSmaaBlendPurePass_ = nullptr;
 	crg::RenderPass* rgSmaaResolvePurePass_ = nullptr;
 	VkRenderPass rgMainScenePurePipelinePass_ = VK_NULL_HANDLE;
 	VkRenderPass rgPureUiPipelinePass_ = VK_NULL_HANDLE;
+	VkImageView shadowMapDescriptorView_ = VK_NULL_HANDLE;
+	VkSampler shadowMapDescriptorSampler_ = VK_NULL_HANDLE;
+	VkImageLayout shadowMapDescriptorLayout_ = VK_IMAGE_LAYOUT_UNDEFINED;
 
 	MaterialFactoryPtr mtlFac_;
 	CameraFactoryPtr cameraFac_;
@@ -325,9 +330,14 @@ public:
 	void buildShadowCullPlanes(std::array<glm::vec4, 6>& outPlanes) const;
 	void recordRenderGraphMainScenePass(VkCommandBuffer cmd, int currentBufferIn);
 	bool ensurePureMainScenePipelines(uint32_t passIndex);
+	bool ensurePureScenePipelinesForRenderPass(VkRenderPass renderPass);
 	bool ensurePureSmaaPipelines(uint32_t resolvePassIndex);
+	bool ensurePureUiPipelineForRenderPass(VkRenderPass renderPass);
 	bool ensurePureUiPipeline(uint32_t resolvePassIndex);
+	bool syncShadowMapDescriptorForCurrentMode();
 	void recordRenderGraphMainScenePassPure(VkCommandBuffer cmd, int passIndex);
+	void recordRenderGraphTransmissionPassPure(VkCommandBuffer cmd, int passIndex);
+	void recordRenderGraphTransparentPassPure(VkCommandBuffer cmd, int passIndex);
 	void recordRenderGraphSmaaEdgePass(VkCommandBuffer cmd, uint32_t passIndex);
 	void recordRenderGraphSmaaBlendPass(VkCommandBuffer cmd, uint32_t passIndex);
 	void recordRenderGraphSmaaResolvePass(VkCommandBuffer cmd, uint32_t passIndex, int currentBufferIn);

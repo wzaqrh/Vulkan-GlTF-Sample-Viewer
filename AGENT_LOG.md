@@ -2683,3 +2683,199 @@ ImGui pipeline 与 render pass 强绑定。此前 pure Resolve pass 中禁用 UI
 ### Notes
 - 已通过 `cmake --build build --target GLTFSampleViewer --config Debug`。
 - 若后续切换到非 pure 路径，需要确认 UI pipeline 是否按目标 pass 重新创建。
+
+## 2026-03-06
+
+### Task
+在 pure+CRG 路径中将 transmission/transparent 从主通道拆分为独立 pass，并使用独立于 solid 的管线状态。
+
+### Changes
+- 扩展 `GLTFPipelineSet`，新增 `transmission/transparent` 管线句柄。
+- 在 `GLTFPipelineManager::createPipeline()` 中新增两条混合管线：开启颜色混合并关闭深度写入。
+- pure 主路径新增 `recordRenderGraphTransmissionPassPure()` 与 `recordRenderGraphTransparentPassPure()`。
+- `initRenderGraph()` pure 分支改为 `MainScene -> TransmissionPass -> TransparentPass -> SMAA` 串联，使用 `addInOutColourTarget/addInOutDepth*Target` 传递同一 color/depth 资源。
+
+### Rationale
+透明与透射与 opaque 的状态需求不同（混合/深度写入策略不同），放在同一 pass 和同一 solid 管线会增加排序与覆盖风险。拆分独立 pass 并使用独立管线后，行为更可控，也便于后续单独调试与演进。
+
+### Notes
+- 已通过 `cmake --build build --target GLTFSampleViewer --config Debug`。
+- 当前仅在 pure+CRG 路径拆分；非 pure 路径保持现状。
+
+## 2026-03-06
+
+### Task
+修复 pure+CRG 路径中“pipeline 已销毁后再调用 vkCmdSetViewport”导致的录制期验证错误。
+
+### Changes
+- 修改 `examples/GLTFSampleViewer/VulkanGLTFSampleViewerRender.cpp`：
+- `recordRenderGraphMainScenePassPure()` 先绑定有效图形管线，再设置 viewport/scissor。
+- `recordRenderGraphTransmissionPassPure()` 与 `recordRenderGraphTransparentPassPure()` 同步调整为“先 bind pipeline，再 set viewport/scissor”。
+- 修改 `examples/GLTFSampleViewer/VulkanGLTFSampleViewerSMAA.cpp`：
+- `recordSmaaEdgePassPure/recordSmaaBlendPassPure/recordSmaaResolvePassPure` 改为先绑定 pure 管线，再设置动态 viewport/scissor。
+
+### Rationale
+pure 路径会重建管线对象，若先执行动态状态命令，验证层会检查“当前已绑定管线”并可能命中已销毁句柄。先绑定本次 pass 的有效管线可避免该状态污染。
+
+### Notes
+- 已通过 `cmake --build build --target GLTFSampleViewer --config Debug`。
+- 若仍有同类错误，需要继续检查是否存在其它 pass 在 bind 前设置动态状态。
+
+## 2026-03-06
+
+### Task
+修复 pure+CRG 透明/透射分离后出现的“vkCmdBindPipeline 命中已销毁管线”录制期验证错误。
+
+### Changes
+- 修改 `examples/GLTFSampleViewer/VulkanGLTFSampleViewerRender.cpp`：
+- `recordRenderGraphTransmissionPassPure()` 去掉对 `ensurePureMainScenePipelines()` 的重复调用。
+- `recordRenderGraphTransparentPassPure()` 去掉对 `ensurePureMainScenePipelines()` 的重复调用。
+
+### Rationale
+`ensurePureMainScenePipelines()` 在 render pass 变化时会销毁并重建全局模型/天空盒管线。此前在主通道已绑定管线后，又在 transmission/transparent 回调里重复调用该函数，会在同一命令缓冲录制期间销毁已引用管线，触发 `commandBuffer-recording` 类 VUID。去掉重复调用后，避免中途销毁。
+
+### Notes
+- 已通过 `cmake --build build --target GLTFSampleViewer --config Debug`。
+- 若后续需要为 transmission/transparent 使用与主通道不兼容的 render pass，应引入独立 pipeline manager，避免再次复用/销毁同一套管线。
+
+## 2026-03-06
+
+### Task
+修复 pure+CRG 路径下 transmission 采样源为黑色的问题。 
+
+### Changes
+- 修改 `examples/GLTFSampleViewer/VulkanGLTFSampleViewerRender.cpp`：
+- 在 pure 分支导入 `rgTransmissionFramebuffer_` 对应图像，创建 `RGTransmissionExternal.Pure` 视图。
+- 新增 `OpaquePass.Pure`（RunnablePass），复用 `recordRenderGraphOpaquePass()` 先写入 transmission 源图像。
+- 主通道 `MainScenePass.Pure` 的输入依赖改为优先依赖 `OpaquePass.Pure` 输出 token，确保 transmission 源先完成。
+
+### Rationale
+transmission 着色依赖环境集里的 `u_TransmissionFramebufferSampler`。pure 路径此前没有任何 pass 写入 `rgTransmissionFramebuffer_`，导致采样一直是清屏黑色。补上前置写入 pass 后，transmission 采样可拿到上一阶段场景颜色。
+
+### Notes
+- 已通过 `cmake --build build --target GLTFSampleViewer --config Debug`。
+- 当前 `OpaquePass.Pure` 仍是 RunnablePass+手工 render pass；后续若要“完全 pure”，需把该 pass 迁移为纯 CRG RenderPass 回调。
+
+## 2026-03-06
+
+### Task
+在 pure+CRG 路径中改为“传输源复制”方案，避免 transmission 源黑屏并规避中途销毁管线风险。
+
+### Changes
+- 修改 `examples/GLTFSampleViewer/VulkanGLTFSampleViewerRender.cpp`：
+- pure 分支新增 `TransmissionSourcePass.Pure`（transfer pass），将主通道颜色复制到 `RGTransmissionExternal.Pure`。
+- `TransmissionPass.Pure` 增加对 transmission 外部图像的 `addInputSampledImage` 与前置 transfer 依赖。
+- 移除先前 `OpaquePass.Pure` 手工渲染回写 transmission 源的依赖路径。
+
+### Rationale
+transmission 需要采样“上一阶段场景颜色”，但 pure 路径原先没有生产该源；直接重用渲染管线去写外部目标会引入 render pass 兼容与管线生命周期风险。改为 transfer 复制后，依赖关系与布局由 RG 管理，路径更稳定。
+
+### Notes
+- 已通过 `cmake --build build --target GLTFSampleViewer --config Debug`。
+- 该方案要求 transmission 外部图像在运行期可被 transfer 写入；若验证层后续提示 usage/layout 问题，再补齐对应 image usage 与声明。
+
+## 2026-03-06
+
+### Task
+为 transmission 复制路径补齐图像 usage，避免 transfer 写入阶段触发用法错误。
+
+### Changes
+- 修改 `examples/GLTFSampleViewer/VulkanGLTFSampleViewer.cpp`：
+- `createRgTransmissionFramebuffer()` 中 transmission 颜色附件 usage 增加 `VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT`（MSAA resolve 附件与非 MSAA 颜色附件均补齐）。
+
+### Rationale
+`TransmissionSourcePass.Pure` 通过 `vkCmdCopyImage` 写入 transmission 外部图像，目标图像必须声明 transfer usage。否则会在验证层触发 image usage 相关 VUID。
+
+### Notes
+- 已通过 `cmake --build build --target GLTFSampleViewer --config Debug`。
+- 若后续继续细化纯 CRG，可把 transmission 源改为图内 ping-pong 纹理，减少外部导入图像依赖。
+
+## 2026-03-06
+
+### Task
+修复 pure+CRG 路径中 MainScene 颜色附件被 CRG 设为 TransferSrc 时的 usage 不匹配报错。
+
+### Changes
+- 修改 `examples/GLTFSampleViewer/VulkanGLTFSampleViewerSMAA.cpp`：
+- `createSmaaPassResources()` 创建 `SMAA.Scene.Color` 附件时，usage 增加 `VK_IMAGE_USAGE_TRANSFER_SRC_BIT`。
+
+### Rationale
+pure 路径新增了 transmission 源复制 pass，CRG 会把 MainScene 颜色附件的最终布局推到 `TRANSFER_SRC_OPTIMAL`。若底层图像未声明 `TRANSFER_SRC` usage，会在 `vkCmdBeginRenderPass` 命中 00898。
+
+### Notes
+- 已通过 `cmake --build build --target GLTFSampleViewer --config Debug`。
+- 若后续改回非 copy 方案，可再评估是否保留该 usage。
+
+## 2026-03-06
+
+### Task
+修复 pure+CRG 中 Transmission/Transparent pass 使用主通道管线导致的 render pass 兼容性错误（02684）。
+
+### Changes
+- 修改 `examples/GLTFSampleViewer/GLTFShaderVariant.h/.cpp`：
+- `PipelineVariantKey` 新增 `renderPass` 字段，并纳入 `buildKey/hash/equals`。
+- 修改 `examples/GLTFSampleViewer/GLTFPipelineManager.cpp`：
+- pipeline key 生成时加入当前 `renderPass`，同一常量但不同 pass 会生成独立管线缓存。
+- `configure()` 不再因 `renderPass` 变化清空全量缓存（仅 sampleCount/pipelineCache 变化时清空）。
+- 修改 `examples/GLTFSampleViewer/VulkanGLTFSampleViewer.h/.cpp`：
+- pure 路径新增 `rgTransmissionPurePass_`、`rgTransparentPurePass_` 指针。
+- 新增 `ensurePureScenePipelinesForRenderPass(VkRenderPass)`，按目标 pass 渲染通道确保对应管线。
+- `recordRenderGraphTransmissionPassPure()` / `recordRenderGraphTransparentPassPure()` 改为使用各自 pass 的 render pass 创建/查找管线。
+
+### Rationale
+Transmission/Transparent pass 的 render pass 与 MainScene pass 不同，复用 MainScene 管线必然触发兼容性 VUID。把 `renderPass` 纳入管线变体键后，可以在一个管理器内并存多套 pass 专属管线，同时避免录制过程中反复销毁重建。
+
+### Notes
+- 已通过 `cmake --build build --target GLTFSampleViewer --config Debug`。
+- 当前仅收敛 pure 路径；非 pure 路径保持原行为。
+
+## 2026-03-07
+
+### Task
+稳定 pure CRG 主链路，清理 MainScene/Transmission/Transparent 的临时逻辑。
+
+### Changes
+- 在 `examples/GLTFSampleViewer/VulkanGLTFSampleViewerRender.cpp` 新增 `syncShadowMapDescriptorForCurrentMode()`，把阴影描述符更新移到 `updateScene()` 阶段。
+- 在 `examples/GLTFSampleViewer/VulkanGLTFSampleViewerRender.cpp` 新增 `ensurePureUiPipelineForRenderPass(VkRenderPass)`，使非 SMAA 路径可在 MainScene pass 绘制 UI。
+- 调整 `recordRenderGraphSmaaResolvePass()` 的 pure 分支，UI 管线准备改为使用回调 pass 索引。
+- 在 `examples/GLTFSampleViewer/VulkanGLTFSampleViewerShadow.cpp` 中，`createShadowPassResources()` 改为调用统一的阴影描述符同步逻辑，并在重建前清空缓存。
+- 在 `examples/GLTFSampleViewer/VulkanGLTFSampleViewer.h` 补充 pure UI/阴影同步所需成员与声明。
+
+### Rationale
+将阴影描述符更新与 UI pipeline 绑定从 pass 录制回调中拆出，改为显式辅助流程，避免依赖 legacy 隐式行为。
+
+### Notes
+- 已执行 `cmake --build build --config Debug --target GLTFSampleViewer`，构建通过（仅存在既有 warning）。
+
+## 2026-03-07
+
+### Task
+对 pure CRG 的 transmission 路径做最小 A/B 验证，定位玻璃抖动来源。
+
+### Changes
+- 修改 `examples/GLTFSampleViewer/VulkanGLTFSampleViewerRender.cpp`。
+- 在 `recordRenderGraphTransmissionPassPure()` 中，临时将 transmission pass 的图形管线从 `mdlPipe->transmission` 强制切到 `mdlPipe->solid`（wireframe 分支不变）。
+
+### Rationale
+`9d2183` 修的是 GPU-driven opaque 构建过滤，而 pure 主链路已不走该路径。先做单点 A/B，可快速判断问题是否来自 transmission 专用混合/深度状态，而不是材质分类本身。
+
+### Notes
+- 已执行 `cmake --build build --config Debug --target GLTFSampleViewer`，构建通过（仅既有 warning）。
+- 该改动仅用于定位；若验证有效，后续再做正式修复方案（状态拆分或排序/深度策略调整）。
+
+## 2026-03-07
+
+### Task
+修复 pure CRG 下玻璃（transmission）出现不规则块并随镜头抖动的问题。
+
+### Changes
+- 修改 `examples/GLTFSampleViewer/GLTFPipelineManager.cpp`。
+- 将 `outPipeline.transmission` 的创建状态改为与 `solid` 一致：关闭混合、开启深度写入。
+- 保留 `outPipeline.transparent` 的原有状态：开启 alpha blend、关闭深度写入。
+- 回退 transmission pass 的 A/B 临时切换代码，恢复使用 `mdlPipe->transmission`。
+
+### Rationale
+A/B 验证已确认问题与 transmission 专用管线状态相关。transmission 若采用透明混合且关闭深度写入，会在玻璃前后层自遮挡时出现排序抖动；改为不混合并写深度可恢复稳定结果。
+
+### Notes
+- 已执行 `cmake --build build --config Debug --target GLTFSampleViewer`，构建通过（仅既有 warning）。

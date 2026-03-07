@@ -93,6 +93,7 @@ private:
 struct PipelineVariantKey
 {
 	ConstantValue constants;
+	uint64_t renderPass = 0;
 	ShaderVariantKey vertexVariant;
 	ShaderVariantKey fragmentVariant;
 

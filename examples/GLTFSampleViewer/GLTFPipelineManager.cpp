@@ -7,7 +7,7 @@ bool GLTFPipelineManager::configure(const GLTFPipelineConfig& config)
 		destroy();
 	}
 	else {
-		const bool pipelineStateChanged = (config_.renderPass != config.renderPass) || (config_.sampleCount != config.sampleCount) || (config_.pipelineCache != config.pipelineCache);
+		const bool pipelineStateChanged = (config_.sampleCount != config.sampleCount) || (config_.pipelineCache != config.pipelineCache);
 		if (pipelineStateChanged) {
 			clearPipelineCaches();
 		}
@@ -21,10 +21,11 @@ bool GLTFPipelineManager::configure(const GLTFPipelineConfig& config)
 	return true;
 }
 
-static PipelineVariantKey buildPipelineKey(const ConstantValue& constants, const std::string& vertShader, const std::string& fragShader, const ShaderMacros& macros)
+static PipelineVariantKey buildPipelineKey(const ConstantValue& constants, VkRenderPass renderPass, const std::string& vertShader, const std::string& fragShader, const ShaderMacros& macros)
 {
 	PipelineVariantKey key;
 	key.constants = constants;
+	key.renderPass = uint64_t(renderPass);
 	key.vertexVariant.shaderName = vertShader;
 	key.vertexVariant.macros = macros;
 	key.fragmentVariant.shaderName = fragShader;
@@ -34,7 +35,7 @@ static PipelineVariantKey buildPipelineKey(const ConstantValue& constants, const
 
 bool GLTFPipelineManager::ensureModelPipeline(const ConstantValue& constants, const ShaderMacros& macros)
 {
-	const PipelineVariantKey key = buildPipelineKey(constants, config_.modelVertexShader, config_.modelFragmentShader, macros);
+	const PipelineVariantKey key = buildPipelineKey(constants, config_.renderPass, config_.modelVertexShader, config_.modelFragmentShader, macros);
 	if (modelPipelines_.count(key)) return true;
 
 	GLTFPipelineSet pipeline;
@@ -49,7 +50,7 @@ bool GLTFPipelineManager::ensureModelPipeline(const ConstantValue& constants, co
 
 bool GLTFPipelineManager::ensureSkyboxPipeline(const ConstantValue& constants, const ShaderMacros& macros)
 {
-	const PipelineVariantKey key = buildPipelineKey(constants, config_.skyVertexShader, config_.skyFragmentShader, macros);
+	const PipelineVariantKey key = buildPipelineKey(constants, config_.renderPass, config_.skyVertexShader, config_.skyFragmentShader, macros);
 	if (skyboxPipelines_.count(key)) return true;
 
 	GLTFPipelineSet pipeline;
@@ -64,14 +65,14 @@ bool GLTFPipelineManager::ensureSkyboxPipeline(const ConstantValue& constants, c
 
 const GLTFPipelineSet* GLTFPipelineManager::findModelPipeline(const ConstantValue& constants, const ShaderMacros& macros) const
 {
-	const PipelineVariantKey key = buildPipelineKey(constants, config_.modelVertexShader, config_.modelFragmentShader, macros);
+	const PipelineVariantKey key = buildPipelineKey(constants, config_.renderPass, config_.modelVertexShader, config_.modelFragmentShader, macros);
 	auto it = modelPipelines_.find(key);
 	return (it != modelPipelines_.end()) ? &it->second : nullptr;
 }
 
 const GLTFPipelineSet* GLTFPipelineManager::findSkyboxPipeline(const ConstantValue& constants, const ShaderMacros& macros) const
 {
-	const PipelineVariantKey key = buildPipelineKey(constants, config_.skyVertexShader, config_.skyFragmentShader, macros);
+	const PipelineVariantKey key = buildPipelineKey(constants, config_.renderPass, config_.skyVertexShader, config_.skyFragmentShader, macros);
 	auto it = skyboxPipelines_.find(key);
 	return (it != skyboxPipelines_.end()) ? &it->second : nullptr;
 }
@@ -146,13 +147,33 @@ bool GLTFPipelineManager::createPipeline(const std::string& vertShader, const st
 	pipelineCI.stageCount = static_cast<uint32_t>(shaderStages.size());
 	pipelineCI.pStages = shaderStages.data();
 
+	auto createSinglePipeline = [&](VkPipeline& outPipelineHandle) -> bool {
+		VkResult result = vkCreateGraphicsPipelines(config_.device, config_.pipelineCache, 1, &pipelineCI, nullptr, &outPipelineHandle);
+		return result == VK_SUCCESS;
+	};
+
 	rasterizationStateCI.polygonMode = VK_POLYGON_MODE_FILL;
-	VK_CHECK_RESULT(vkCreateGraphicsPipelines(config_.device, config_.pipelineCache, 1, &pipelineCI, nullptr, &outPipeline.solid));
+	if (!createSinglePipeline(outPipeline.solid)) return false;
 
 	if (config_.fillModeNonSolid) {
 		rasterizationStateCI.polygonMode = VK_POLYGON_MODE_LINE;
-		VK_CHECK_RESULT(vkCreateGraphicsPipelines(config_.device, config_.pipelineCache, 1, &pipelineCI, nullptr, &outPipeline.wireframe));
+		if (!createSinglePipeline(outPipeline.wireframe)) return false;
+		rasterizationStateCI.polygonMode = VK_POLYGON_MODE_FILL;
 	}
+
+	blendAttachmentStateCI.blendEnable = VK_FALSE;
+	depthStencilStateCI.depthWriteEnable = VK_TRUE;
+	if (!createSinglePipeline(outPipeline.transmission)) return false;
+
+	blendAttachmentStateCI.blendEnable = VK_TRUE;
+	blendAttachmentStateCI.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+	blendAttachmentStateCI.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+	blendAttachmentStateCI.colorBlendOp = VK_BLEND_OP_ADD;
+	blendAttachmentStateCI.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+	blendAttachmentStateCI.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+	blendAttachmentStateCI.alphaBlendOp = VK_BLEND_OP_ADD;
+	depthStencilStateCI.depthWriteEnable = VK_FALSE;
+	if (!createSinglePipeline(outPipeline.transparent)) return false;
 	return true;
 }
 
@@ -160,8 +181,12 @@ void GLTFPipelineManager::destroyPipelineSet(GLTFPipelineSet& pipelineSet) const
 {
 	vkSafeDestroyPipeline(config_.device, pipelineSet.solid);
 	vkSafeDestroyPipeline(config_.device, pipelineSet.wireframe);
+	vkSafeDestroyPipeline(config_.device, pipelineSet.transmission);
+	vkSafeDestroyPipeline(config_.device, pipelineSet.transparent);
 	pipelineSet.solid = VK_NULL_HANDLE;
 	pipelineSet.wireframe = VK_NULL_HANDLE;
+	pipelineSet.transmission = VK_NULL_HANDLE;
+	pipelineSet.transparent = VK_NULL_HANDLE;
 }
 
 void GLTFPipelineManager::clearPipelineCaches()
