@@ -371,6 +371,7 @@ void VulkanGLTFSampleViewer::OnUpdateUIOverlay(vks::UIOverlay* overlay)
 				modelShaderMacros_ = parsedMacros;
 				skyboxShaderMacros_ = parsedMacros;
 				shaderMacroError_.clear();
+				destroyRenderGraph();
 				preparePipelines();
 			}
 		}
@@ -460,9 +461,11 @@ void VulkanGLTFSampleViewer::OnUpdateUIOverlay(vks::UIOverlay* overlay)
 
 	if (oldConstantValue != constantValue_)
 	{
+		destroyRenderGraph();
 		preparePipelines();
 	}
 	if (oldSmaaEnabled != smaaEnabled_) {
+		destroyRenderGraph();
 		if (smaaEnabled_) createSmaaPassResources();
 		else smaaPass_.destroy(device, descriptorPool);
 	}

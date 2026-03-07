@@ -3100,3 +3100,18 @@ Pure CRG 收口后需要可重复执行的最小回归矩阵来快速发现同�
 
 ### Notes
 - 已执行 `cmake --build build --config Debug --target GLTFSampleViewer`，构建通过。
+## 2026-03-07
+
+### Task
+修复 UI 切换（尤其 SMAA 与常量开关）触发的 RenderGraph 崩溃问题。
+
+### Changes
+- 在 `OnUpdateUIOverlay` 中，`Apply Macros` 改为先 `destroyRenderGraph()` 再 `preparePipelines()`。
+- `oldConstantValue != constantValue_` 分支改为先 `destroyRenderGraph()` 再 `preparePipelines()`。
+- `oldSmaaEnabled != smaaEnabled_` 分支增加 `destroyRenderGraph()`，避免图内记录命令继续引用旧的 render pass/framebuffer。
+
+### Rationale
+UI 切换会重建 pipeline/SMAA 资源；若不先销毁并重录 RenderGraph，已记录命令会引用失效 render pass/framebuffer，最终在 `vkCmdBeginRenderPass` 触发崩溃或 validation 错误。
+
+### Notes
+- 已执行 `cmake --build build --config Debug --target GLTFSampleViewer`，构建通过。
