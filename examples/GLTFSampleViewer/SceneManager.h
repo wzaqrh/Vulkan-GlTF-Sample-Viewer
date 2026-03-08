@@ -101,7 +101,7 @@ public:
 	void buildPrimitiveGpuArray(const std::vector<HAnimatedModel>& models, std::vector<PrimitiveGpu>& outPrimitives) const;
 	void buildPrimitiveGpuArrayAll(const std::vector<HAnimatedModel>& models, std::vector<PrimitiveGpu>& outPrimitives) const;
 	void buildInstanceGpuArrayOpaque(const std::vector<HAnimatedModel>& models, std::vector<InstanceGpu>& outInstances) const;
-	void buildInstanceGpuArrayAll(const std::vector<HAnimatedModel>& models, std::vector<InstanceGpu>& outInstances, uint32_t* outOpaqueCount, uint32_t* outTransmissionCount, uint32_t* outTransparentCount) const;
+	void buildInstanceGpuArrayAll(const std::vector<HAnimatedModel>& models, std::vector<InstanceGpu>& outInstances, uint32_t* outOpaqueCount, uint32_t* outCutoutCount, uint32_t* outTransmissionCount, uint32_t* outTransparentCount) const;
 
 	const TextureArray& textureArray() const;
 	const MaterialArray& materialArray() const;

@@ -178,6 +178,7 @@ bool GLTFPipelineManager::createPipeline(const std::string& vertShader, const st
 
 	blendAttachmentStateCI.blendEnable = VK_FALSE;
 	depthStencilStateCI.depthWriteEnable = VK_TRUE;
+	if (!createSinglePipeline(outPipeline.cutout)) return false;
 	if (!createSinglePipeline(outPipeline.transmission)) return false;
 
 	blendAttachmentStateCI.blendEnable = VK_TRUE;
@@ -196,10 +197,12 @@ void GLTFPipelineManager::destroyPipelineSet(GLTFPipelineSet& pipelineSet) const
 {
 	vkSafeDestroyPipeline(config_.device, pipelineSet.solid);
 	vkSafeDestroyPipeline(config_.device, pipelineSet.wireframe);
+	vkSafeDestroyPipeline(config_.device, pipelineSet.cutout);
 	vkSafeDestroyPipeline(config_.device, pipelineSet.transmission);
 	vkSafeDestroyPipeline(config_.device, pipelineSet.transparent);
 	pipelineSet.solid = VK_NULL_HANDLE;
 	pipelineSet.wireframe = VK_NULL_HANDLE;
+	pipelineSet.cutout = VK_NULL_HANDLE;
 	pipelineSet.transmission = VK_NULL_HANDLE;
 	pipelineSet.transparent = VK_NULL_HANDLE;
 }

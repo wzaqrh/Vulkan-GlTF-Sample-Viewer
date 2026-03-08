@@ -283,7 +283,7 @@ bool VulkanGLTFSampleViewer::createSmaaPassResources()
 	VkDescriptorImageInfo sceneDepthInfo{};
 	sceneDepthInfo.sampler = smaaPass_.sceneFramebuffer->sampler;
 	sceneDepthInfo.imageView = smaaPass_.sceneFramebuffer->attachments[1].view;
-	sceneDepthInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+	sceneDepthInfo.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
 
 	VkDescriptorImageInfo edgeInfo{};
 	edgeInfo.sampler = smaaPass_.edgeFramebuffer->sampler;
@@ -482,7 +482,60 @@ void VulkanGLTFSampleViewer::recordSmaaEdgePass(VkCommandBuffer cmd, uint32_t pa
 	if (!smaaEnabled_ || !smaaPass_.isReady) return;
 	if (!smaaPass_.edgeFramebuffer || !smaaPass_.sceneFramebuffer) return;
 
-#if !GLTF_RG_USE_PURE_MAINSCENE_PASS
+#if GLTF_RG_USE_PURE_MAINSCENE_PASS
+	if (rgUseLegacyMainSceneForSmaa_) {
+		VkMemoryBarrier memoryBarrier{ VK_STRUCTURE_TYPE_MEMORY_BARRIER };
+		memoryBarrier.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+		memoryBarrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+		vkCmdPipelineBarrier(
+			cmd,
+			VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+			VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+			0,
+			1,
+			&memoryBarrier,
+			0,
+			nullptr,
+			0,
+			nullptr);
+	}
+	else {
+		VkImageSubresourceRange colorRange{};
+		colorRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+		colorRange.baseMipLevel = 0u;
+		colorRange.levelCount = 1u;
+		colorRange.baseArrayLayer = 0u;
+		colorRange.layerCount = 1u;
+		vks::tools::insertImageMemoryBarrier(
+			cmd,
+			smaaPass_.sceneFramebuffer->attachments[0].image,
+			VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+			VK_ACCESS_SHADER_READ_BIT,
+			VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+			VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+			VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+			VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+			colorRange);
+
+		VkImageSubresourceRange depthRange{};
+		depthRange.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
+		if (vks::tools::formatHasStencil(depthFormat)) depthRange.aspectMask |= VK_IMAGE_ASPECT_STENCIL_BIT;
+		depthRange.baseMipLevel = 0u;
+		depthRange.levelCount = 1u;
+		depthRange.baseArrayLayer = 0u;
+		depthRange.layerCount = 1u;
+		vks::tools::insertImageMemoryBarrier(
+			cmd,
+			smaaPass_.sceneFramebuffer->attachments[1].image,
+			VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+			VK_ACCESS_SHADER_READ_BIT,
+			VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+			VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,
+			VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+			VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+			depthRange);
+	}
+#else
 	VkMemoryBarrier memoryBarrier{ VK_STRUCTURE_TYPE_MEMORY_BARRIER };
 	memoryBarrier.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
 	memoryBarrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;

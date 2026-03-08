@@ -13,6 +13,7 @@ struct GLTFPipelineSet
 	VkPipelineLayout layout = VK_NULL_HANDLE;
 	VkPipeline solid = VK_NULL_HANDLE;
 	VkPipeline wireframe = VK_NULL_HANDLE;
+	VkPipeline cutout = VK_NULL_HANDLE;
 	VkPipeline transmission = VK_NULL_HANDLE;
 	VkPipeline transparent = VK_NULL_HANDLE;
 

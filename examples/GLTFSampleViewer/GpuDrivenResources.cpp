@@ -46,10 +46,12 @@ uint32_t getQueueInstanceOffsetForFrame(const GpuDrivenResources::FrameData& fra
 	switch (queue) {
 	case GpuDrivenDrawQueue::Opaque:
 		return 0u;
-	case GpuDrivenDrawQueue::Transmission:
+	case GpuDrivenDrawQueue::Cutout:
 		return frame.opaqueInstanceCount;
+	case GpuDrivenDrawQueue::Transmission:
+		return frame.opaqueInstanceCount + frame.cutoutInstanceCount;
 	case GpuDrivenDrawQueue::Transparent:
-		return frame.opaqueInstanceCount + frame.transmissionInstanceCount;
+		return frame.opaqueInstanceCount + frame.cutoutInstanceCount + frame.transmissionInstanceCount;
 	default:
 		return 0u;
 	}
@@ -60,6 +62,8 @@ uint32_t getQueueInstanceCountForFrame(const GpuDrivenResources::FrameData& fram
 	switch (queue) {
 	case GpuDrivenDrawQueue::Opaque:
 		return frame.opaqueInstanceCount;
+	case GpuDrivenDrawQueue::Cutout:
+		return frame.cutoutInstanceCount;
 	case GpuDrivenDrawQueue::Transmission:
 		return frame.transmissionInstanceCount;
 	case GpuDrivenDrawQueue::Transparent:
@@ -551,6 +555,7 @@ void GpuDrivenResources::destroyFrameBuffers(uint32_t frameIndex)
 	frame.computeDescriptorSetShadow = VK_NULL_HANDLE;
 	frame.instanceCount = 0;
 	frame.opaqueInstanceCount = 0;
+	frame.cutoutInstanceCount = 0;
 	frame.transmissionInstanceCount = 0;
 	frame.transparentInstanceCount = 0;
 }
@@ -759,9 +764,10 @@ bool GpuDrivenResources::updatePerFrameResources(uint32_t frameIndex, SceneManag
 
 	std::vector<InstanceGpu> instances;
 	uint32_t opaqueCount = 0;
+	uint32_t cutoutCount = 0;
 	uint32_t transmissionCount = 0;
 	uint32_t transparentCount = 0;
-	sceneManager.buildInstanceGpuArrayAll(models, instances, &opaqueCount, &transmissionCount, &transparentCount);
+	sceneManager.buildInstanceGpuArrayAll(models, instances, &opaqueCount, &cutoutCount, &transmissionCount, &transparentCount);
 
 	FrameData& frame = frames_[frameIndex];
 	const bool needResize = !frame.instanceArrayBuffer.buffer
@@ -778,6 +784,7 @@ bool GpuDrivenResources::updatePerFrameResources(uint32_t frameIndex, SceneManag
 
 	frame.instanceCount = static_cast<uint32_t>(instances.size());
 	frame.opaqueInstanceCount = opaqueCount;
+	frame.cutoutInstanceCount = cutoutCount;
 	frame.transmissionInstanceCount = transmissionCount;
 	frame.transparentInstanceCount = transparentCount;
 	if (!instances.empty()) {

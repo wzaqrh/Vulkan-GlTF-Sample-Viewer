@@ -138,6 +138,8 @@ def build_shader_list(script_dir: Path) -> list[tuple[Path, list[str]]]:
         (script_dir / "gdr_cull.comp", ["GDR_INDIRECT=1"]),
         (script_dir / "shadow_caster.vert", []),
         (script_dir / "shadow_caster.frag", []),
+        (script_dir / "shadow_cutout.vert", []),
+        (script_dir / "shadow_cutout.frag", []),
         (script_dir / "shadow_blur.vert", []),
         (script_dir / "shadow_blur.frag", []),
         (script_dir / "SMAAEdgeDetection.vert", []),

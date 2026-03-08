@@ -106,6 +106,7 @@ struct ShadowPassResources
 	std::array<std::array<VkDescriptorSet, SHADOW_CASCADE_MAX>, kMaxFramesInFlight> cameraDescriptorSets{};
 	VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
 	VkPipeline pipeline = VK_NULL_HANDLE;
+	VkPipeline cutoutPipeline = VK_NULL_HANDLE;
 	std::array<bool, SHADOW_CASCADE_MAX> zHysteresisValidByCascade{};
 	std::array<float, SHADOW_CASCADE_MAX> zNearDepthByCascade{};
 	std::array<float, SHADOW_CASCADE_MAX> zFarDepthByCascade{};
@@ -200,6 +201,7 @@ public:
 	std::unique_ptr<crg::FrameGraph> rgGraph_;
 	std::array<std::unique_ptr<crg::RunnableGraph>, kMaxFramesInFlight> rgRunnables_{};
 	crg::RenderPass* rgMainScenePurePass_ = nullptr;
+	crg::RenderPass* rgCutoutPurePass_ = nullptr;
 	crg::RenderPass* rgTransmissionPurePass_ = nullptr;
 	crg::RenderPass* rgTransparentPurePass_ = nullptr;
 	crg::RenderPass* rgSmaaEdgePurePass_ = nullptr;
@@ -207,6 +209,7 @@ public:
 	crg::RenderPass* rgSmaaResolvePurePass_ = nullptr;
 	VkRenderPass rgMainScenePurePipelinePass_ = VK_NULL_HANDLE;
 	VkRenderPass rgPureUiPipelinePass_ = VK_NULL_HANDLE;
+	bool rgUseLegacyMainSceneForSmaa_ = false;
 	VkImageView shadowMapDescriptorView_ = VK_NULL_HANDLE;
 	VkSampler shadowMapDescriptorSampler_ = VK_NULL_HANDLE;
 	VkImageLayout shadowMapDescriptorLayout_ = VK_IMAGE_LAYOUT_UNDEFINED;
@@ -339,6 +342,8 @@ public:
 	bool ensurePureUiPipeline(uint32_t resolvePassIndex);
 	bool syncShadowMapDescriptorForCurrentMode();
 	void recordRenderGraphMainScenePassPure(VkCommandBuffer cmd, int passIndex);
+	void recordRenderGraphMainScenePassPureToSmaaSceneLegacy(VkCommandBuffer cmd);
+	void recordRenderGraphCutoutPassPure(VkCommandBuffer cmd, int passIndex);
 	void recordRenderGraphTransmissionPassPure(VkCommandBuffer cmd, int passIndex);
 	void recordRenderGraphTransparentPassPure(VkCommandBuffer cmd, int passIndex);
 	void recordRenderGraphSmaaEdgePass(VkCommandBuffer cmd, uint32_t passIndex);

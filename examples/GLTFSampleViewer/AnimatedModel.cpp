@@ -472,23 +472,24 @@ void AnimatedModel::getDrawableQueueGroupByNode(
 				drawable.descriptorSets_[0] = mtl->getDescriptorSet(frameIndex_);
 				drawable.pushConstant_.u_ModelMatrix = modelMatrix;
 
-				glm::mat4 mvp = camera.getViewProjectionMatrix() * modelMatrix;
-				glm::vec4 pos = mvp * glm::vec4(primitive.bbox.center(), 1.0f);
-				drawable.depth_ = pos[2];
+				const glm::vec4 viewPos = camera.getViewMatrix() * modelMatrix * glm::vec4(primitive.bbox.center(), 1.0f);
+				drawable.depth_ = -viewPos.z;
 
 				if (mtl->properties.params.isFeatureEnabled(MTL_TEX_TRANSMISSION_BINDING)) {
 					drawable.type_ = kDrawble_Transmission;
 					drwQueGrp.transmissionQueue_.push_back(drawable);
 				}
+				else if (mtl->properties.params.u_AlphaMode == ALPHAMODE_MASK) {
+					drawable.type_ = kDrawble_Cutout;
+					drwQueGrp.cutoutQueue_.push_back(drawable);
+				}
+				else if (mtl->properties.params.u_AlphaMode == ALPHAMODE_OPAQUE) {
+					drawable.type_ = kDrawble_Opaque;
+					drwQueGrp.opaqueQueue_.push_back(drawable);
+				}
 				else {
-					if (mtl->properties.params.u_AlphaMode == ALPHAMODE_OPAQUE) {
-						drawable.type_ = kDrawble_Opaque;
-						drwQueGrp.opaqueQueue_.push_back(drawable);
-					}
-					else {
-						drawable.type_ = kDrawble_Transparent;
-						drwQueGrp.transparentQueue_.push_back(drawable);
-					}
+					drawable.type_ = kDrawble_Transparent;
+					drwQueGrp.transparentQueue_.push_back(drawable);
 				}
 			}
 		}

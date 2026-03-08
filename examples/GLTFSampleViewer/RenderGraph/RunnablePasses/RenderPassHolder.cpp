@@ -232,6 +232,8 @@ namespace crg
 		VkAttachmentDescriptionArray attaches;
 		VkAttachmentReferenceArray colorReferences;
 		VkAttachmentReference depthReference{};
+		VkPipelineStageFlags externalSourceStageMask = 0u;
+		VkAccessFlags externalSourceAccessMask = 0u;
 		auto & data = m_passes[passIndex];
 		m_blendAttachs.clear();
 
@@ -241,6 +243,13 @@ namespace crg
 			auto resolved = resolveView( view, passIndex );
 			auto currentLayout = m_graph.getCurrentLayoutState( context, resolved );
 			auto nextLayout = m_graph.getNextLayoutState( context, runnable, resolved );
+
+			if ( currentLayout.layout != ImageLayout::eUndefined )
+			{
+				externalSourceStageMask |= getPipelineStageFlags( currentLayout.state.pipelineStage );
+				externalSourceAccessMask |= getAccessFlags( currentLayout.state.access );
+			}
+
 			auto from = ( !attach->isInput()
 				? crg::makeLayoutState( ImageLayout::eUndefined )
 				: currentLayout );
@@ -285,19 +294,61 @@ namespace crg
 			, nullptr };
 		data.previousState = previousState;
 		data.nextState = nextState;
+		VkPipelineStageFlags attachmentStageMask = 0u;
+		VkAccessFlags attachmentAccessMask = 0u;
+
+		if ( !colorReferences.empty() )
+		{
+			attachmentStageMask |= VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+			attachmentAccessMask |= VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT;
+		}
+
+		if ( depthReference.layout )
+		{
+			attachmentStageMask |= VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+			attachmentAccessMask |= VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT;
+		}
+
+		VkPipelineStageFlags passStageMask = attachmentStageMask;
+		VkAccessFlags passAccessMask = attachmentAccessMask;
+
+		for ( auto const & [binding, attach] : m_pass.getSampled() )
+		{
+			(void)binding;
+			if ( !attach.attach )
+			{
+				continue;
+			}
+
+			passStageMask |= getPipelineStageFlags( attach.attach->getPipelineStageFlags( false ) );
+			passAccessMask |= getAccessFlags( attach.attach->getAccessMask() );
+		}
+
+		if ( !passStageMask )
+		{
+			passStageMask = VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT;
+		}
+
+		VkPipelineStageFlags externalStageMask = externalSourceStageMask
+			? externalSourceStageMask
+			: getPipelineStageFlags( previousState.pipelineStage );
+		VkAccessFlags externalAccessMask = externalSourceAccessMask
+			? externalSourceAccessMask
+			: getAccessFlags( previousState.access );
+
 		VkSubpassDependencyArray dependencies{
 			{ VK_SUBPASS_EXTERNAL
 				, 0u
-				, getPipelineStageFlags( previousState.pipelineStage )
-				, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT
-				, getAccessFlags( previousState.access )
-				, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT
+				, externalStageMask
+				, passStageMask
+				, externalAccessMask
+				, passAccessMask
 				, VK_DEPENDENCY_BY_REGION_BIT }
 			, { 0u
 				, VK_SUBPASS_EXTERNAL
-				, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT
+				, passStageMask
 				, getPipelineStageFlags( nextState.pipelineStage )
-				, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT
+				, passAccessMask
 				, getAccessFlags( nextState.access )
 				, VK_DEPENDENCY_BY_REGION_BIT } };
 		VkRenderPassCreateInfo createInfo{ VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO

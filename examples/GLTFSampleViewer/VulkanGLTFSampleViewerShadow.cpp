@@ -627,10 +627,6 @@ bool ShadowPassResources::createPipeline(
 		0xf, VK_FALSE);
 	VkPipelineColorBlendStateCreateInfo colorBlendStateCI = vks::initializers::pipelineColorBlendStateCreateInfo(1, &colorBlendAttachment);
 
-	std::array<VkPipelineShaderStageCreateInfo, 2> shaderStages = {
-		shaderMgr->loadShaderStage("shadow_caster.vert", shaderMacros),
-		shaderMgr->loadShaderStage("shadow_caster.frag", shaderMacros)
-	};
 	std::vector<VkSpecializationMapEntry> constantEntries;
 	constantEntries.reserve(ConstantValue::kCount);
 	for (size_t constantId = 0; constantId < ConstantValue::kCount; ++constantId) {
@@ -640,8 +636,6 @@ bool ShadowPassResources::createPipeline(
 			sizeof(int)));
 	}
 	VkSpecializationInfo specInfo = vks::initializers::specializationInfo(constantEntries, constantValue.byteSize(), constantValue.data());
-	shaderStages[0].pSpecializationInfo = &specInfo;
-	shaderStages[1].pSpecializationInfo = &specInfo;
 
 	VkGraphicsPipelineCreateInfo pipelineCI = vks::initializers::pipelineCreateInfo(pipelineLayout, renderPass, 0);
 	pipelineCI.pVertexInputState = &vertexInputStateCI;
@@ -652,9 +646,21 @@ bool ShadowPassResources::createPipeline(
 	pipelineCI.pViewportState = &viewportStateCI;
 	pipelineCI.pDepthStencilState = &depthStencilStateCI;
 	pipelineCI.pDynamicState = &dynamicStateCI;
-	pipelineCI.stageCount = static_cast<uint32_t>(shaderStages.size());
-	pipelineCI.pStages = shaderStages.data();
-	VK_CHECK_RESULT(vkCreateGraphicsPipelines(device, pipelineCache, 1, &pipelineCI, nullptr, &pipeline));
+
+	auto createShadowPipeline = [&](const char* vertName, const char* fragName, VkPipeline& outPipeline) -> bool {
+		std::array<VkPipelineShaderStageCreateInfo, 2> shaderStages = {
+			shaderMgr->loadShaderStage(vertName, shaderMacros),
+			shaderMgr->loadShaderStage(fragName, shaderMacros)
+		};
+		shaderStages[0].pSpecializationInfo = &specInfo;
+		shaderStages[1].pSpecializationInfo = &specInfo;
+		pipelineCI.stageCount = static_cast<uint32_t>(shaderStages.size());
+		pipelineCI.pStages = shaderStages.data();
+		return vkCreateGraphicsPipelines(device, pipelineCache, 1, &pipelineCI, nullptr, &outPipeline) == VK_SUCCESS;
+	};
+
+	if (!createShadowPipeline("shadow_caster.vert", "shadow_caster.frag", pipeline)) return false;
+	if (!createShadowPipeline("shadow_cutout.vert", "shadow_cutout.frag", cutoutPipeline)) return false;
 	return true;
 }
 
@@ -746,6 +752,7 @@ void ShadowPassResources::applyDebugLabels(GLTFDebugLabelHelper* debugLabel) con
 	}
 	debugLabel->setPipelineLayout(pipelineLayout, "ShadowPass.PipelineLayout");
 	debugLabel->setPipeline(pipeline, "ShadowPass.Pipeline");
+	debugLabel->setPipeline(cutoutPipeline, "ShadowPass.Cutout.Pipeline");
 	debugLabel->setRenderPass(blurRenderPass, "ShadowPass.Blur.RenderPass");
 	debugLabel->setPipelineLayout(blurPipelineLayout, "ShadowPass.Blur.PipelineLayout");
 	debugLabel->setPipeline(blurXPipeline, "ShadowPass.BlurX.Pipeline");
@@ -787,6 +794,7 @@ void ShadowPassResources::destroy(VkDevice device, VkDescriptorPool descriptorPo
 	vkSafeDestroyDescriptorSetLayout(device, blurDescriptorSetLayout);
 	vkSafeDestroySampler(device, blurSampler);
 	vkSafeDestroyPipeline(device, pipeline);
+	vkSafeDestroyPipeline(device, cutoutPipeline);
 	vkSafeDestroyPipelineLayout(device, pipelineLayout);
 	vkSafeDestroyRenderPass(device, renderPass);
 	vkSafeDestroySampler(device, depthSampler);
@@ -1102,7 +1110,7 @@ void VulkanGLTFSampleViewer::recordVsmBlurPass(VkCommandBuffer cmd)
 void VulkanGLTFSampleViewer::recordShadowCasterPass(VkCommandBuffer cmd, std::vector<SceneDrawBatch>& sceneBatches)
 {
 	TIMEPROFILE_SCOPE_INTERVAL("Shadow.CasterPass");
-	if (!shadowPass_.pipeline || !shadowPass_.pipelineLayout || !shadowPass_.renderPass) return;
+	if (!shadowPass_.pipeline || !shadowPass_.cutoutPipeline || !shadowPass_.pipelineLayout || !shadowPass_.renderPass) return;
 
 	updateShadowCamera();
 
@@ -1212,12 +1220,17 @@ void VulkanGLTFSampleViewer::recordShadowCasterPass(VkCommandBuffer cmd, std::ve
 				}
 			}
 
-			vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, shadowPass_.pipeline);
-			vkCmdBindDescriptorSets(
-				cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-				shadowPass_.pipelineLayout,
-				CAMERA_SET, 1, &shadowPass_.cameraDescriptorSets[rgFrameIndex_][cascadeIndex],
-				0, nullptr);
+			VkPipeline activeShadowPipeline = VK_NULL_HANDLE;
+			auto bindShadowPipeline = [&](VkPipeline pipeline) {
+				if (activeShadowPipeline == pipeline) return;
+				vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+				vkCmdBindDescriptorSets(
+					cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+					shadowPass_.pipelineLayout,
+					CAMERA_SET, 1, &shadowPass_.cameraDescriptorSets[rgFrameIndex_][cascadeIndex],
+					0, nullptr);
+				activeShadowPipeline = pipeline;
+			};
 
 			for (auto& batch : sceneBatches) {
 				if (!batch.model) continue;
@@ -1229,11 +1242,21 @@ void VulkanGLTFSampleViewer::recordShadowCasterPass(VkCommandBuffer cmd, std::ve
 
 				const bool drawOpaqueInLegacy = (!useGpuDrivenOpaque) || batch.model->hasSkin();
 				if (drawOpaqueInLegacy) {
-					for (auto& drawable : batch.drawables.opaqueQueue_) drawable.draw(cmd, shadowPass_.pipelineLayout);
+					if (!batch.drawables.opaqueQueue_.empty()) {
+						bindShadowPipeline(shadowPass_.pipeline);
+						for (auto& drawable : batch.drawables.opaqueQueue_) drawable.draw(cmd, shadowPass_.pipelineLayout);
+					}
+					if (!batch.drawables.cutoutQueue_.empty()) {
+						bindShadowPipeline(shadowPass_.cutoutPipeline);
+						for (auto& drawable : batch.drawables.cutoutQueue_) drawable.draw(cmd, shadowPass_.pipelineLayout);
+					}
 				}
 
 				const bool drawTransparentInLegacy = (!useGpuDrivenOpaque) || batch.model->hasSkin();
 				if (drawTransparentInLegacy) {
+					if (!batch.drawables.transmissionQueue_.empty() || !batch.drawables.transparentQueue_.empty()) {
+						bindShadowPipeline(shadowPass_.pipeline);
+					}
 					for (auto& drawable : batch.drawables.transmissionQueue_) drawable.draw(cmd, shadowPass_.pipelineLayout);
 					for (auto& drawable : batch.drawables.transparentQueue_) drawable.draw(cmd, shadowPass_.pipelineLayout);
 				}

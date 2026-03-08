@@ -11,6 +11,7 @@
 enum DrawableType 
 {
 	kDrawble_Opaque,
+	kDrawble_Cutout,
 	kDrawble_Transmission,
 	kDrawble_Transparent,
 	kDrawble_Max
@@ -18,6 +19,7 @@ enum DrawableType
 struct Drawable
 {
 	DrawableType type_ = kDrawble_Opaque;
+	// ?? transmission / transparent ????????????
 	float depth_ = 0;
 
 	PushConsts pushConstant_;
@@ -32,6 +34,7 @@ struct Drawable
 struct DrawableQueueGroup
 {
 	std::vector<Drawable> opaqueQueue_;
+	std::vector<Drawable> cutoutQueue_;
 	std::vector<Drawable> transmissionQueue_;
 	std::vector<Drawable> transparentQueue_;
 

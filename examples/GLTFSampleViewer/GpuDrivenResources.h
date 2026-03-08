@@ -17,6 +17,7 @@ class SceneManager;
 enum class GpuDrivenDrawQueue
 {
 	Opaque,
+	Cutout,
 	Transmission,
 	Transparent,
 };
@@ -38,6 +39,7 @@ public:
 		VkDescriptorSet computeDescriptorSetShadow = VK_NULL_HANDLE;
 		uint32_t instanceCount = 0;
 		uint32_t opaqueInstanceCount = 0;
+		uint32_t cutoutInstanceCount = 0;
 		uint32_t transmissionInstanceCount = 0;
 		uint32_t transparentInstanceCount = 0;
 	};
