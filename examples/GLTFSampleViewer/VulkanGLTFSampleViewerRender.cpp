@@ -975,6 +975,8 @@ void VulkanGLTFSampleViewer::recordRenderGraphMainScenePassPure(VkCommandBuffer 
 		if (debugLabel_) debugLabel_->endCmdLabel(cmd);
 	};
 
+	const bool foldTransparentIntoScenePass = useSmaaPass && !hasTransmission_;
+
 	const std::string caption = vks::StringHelper::strFormat("RGMainPass.PureCRG.%d", passIndex);
 	if (debugLabel_) debugLabel_->beginCmdLabel(cmd, caption);
 
@@ -1039,6 +1041,22 @@ void VulkanGLTFSampleViewer::recordRenderGraphMainScenePassPure(VkCommandBuffer 
 			for (size_t drawIndex = 0; drawIndex < batch.drawables.opaqueQueue_.size(); ++drawIndex) {
 				Drawable& drawable = batch.drawables.opaqueQueue_[drawIndex];
 				const std::string label = vks::StringHelper::strFormat("%s.Draw.%s.Opaque.%zu", caption.c_str(), modelName.c_str(), drawIndex);
+				func_drawWithLabel(drawable, *mdlPipe, label);
+			}
+		}
+	}
+
+	if (foldTransparentIntoScenePass && !rgCutoutPurePass_) {
+		for (size_t batchIndex = 0; batchIndex < sceneBatches.size(); ++batchIndex) {
+			auto& batch = sceneBatches[batchIndex];
+			if (!batch.model) continue;
+			if (!func_bindVboIbo(*batch.model)) continue;
+			const std::string modelName = batch.model->debugName_.empty()
+				? ("Model." + std::to_string(batchIndex))
+				: batch.model->debugName_;
+			for (size_t drawIndex = 0; drawIndex < batch.drawables.transparentQueue_.size(); ++drawIndex) {
+				Drawable& drawable = batch.drawables.transparentQueue_[drawIndex];
+				const std::string label = vks::StringHelper::strFormat("%s.Draw.%s.TransparentFolded.%zu", caption.c_str(), modelName.c_str(), drawIndex);
 				func_drawWithLabel(drawable, *mdlPipe, label);
 			}
 		}
@@ -1211,6 +1229,9 @@ void VulkanGLTFSampleViewer::recordRenderGraphCutoutPassPure(VkCommandBuffer cmd
 
 	std::vector<SceneDrawBatch> sceneBatches;
 	buildSceneDrawBatches(sceneBatches);
+	for (auto& batch : sceneBatches) {
+		batch.drawables.sortTransparentQueueByDepth();
+	}
 
 	std::array<VkDescriptorSet, 3> descriptorSets = {
 		enviroment_->getDescriptorSet(),
@@ -1241,6 +1262,7 @@ void VulkanGLTFSampleViewer::recordRenderGraphCutoutPassPure(VkCommandBuffer cmd
 	vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, mdlPipe->layout, ENVIROMENT_SET, descriptorSets.size(), descriptorSets.data(), 0, nullptr);
 
 	const GpuDrivenDrawQueue queue = GpuDrivenDrawQueue::Cutout;
+	const bool foldTransparentIntoScenePass = useSmaaPass && !hasTransmission_;
 	const std::string caption = buildPureQueueCaption(passIndex, queue);
 	if (debugLabel_) debugLabel_->beginCmdLabel(cmd, caption);
 	for (size_t batchIndex = 0; batchIndex < sceneBatches.size(); ++batchIndex) {
@@ -1256,6 +1278,23 @@ void VulkanGLTFSampleViewer::recordRenderGraphCutoutPassPure(VkCommandBuffer cmd
 			if (debugLabel_) debugLabel_->beginCmdLabel(cmd, label);
 			drawable.draw(cmd, mdlPipe->layout);
 			if (debugLabel_) debugLabel_->endCmdLabel(cmd);
+		}
+	}
+	if (foldTransparentIntoScenePass) {
+		for (size_t batchIndex = 0; batchIndex < sceneBatches.size(); ++batchIndex) {
+			auto& batch = sceneBatches[batchIndex];
+			if (!batch.model) continue;
+			if (!func_bindVboIbo(*batch.model)) continue;
+			const std::string modelName = batch.model->debugName_.empty()
+				? ("Model." + std::to_string(batchIndex))
+				: batch.model->debugName_;
+			for (size_t drawIndex = 0; drawIndex < batch.drawables.transparentQueue_.size(); ++drawIndex) {
+				Drawable& drawable = batch.drawables.transparentQueue_[drawIndex];
+				const std::string label = vks::StringHelper::strFormat("%s.Draw.%s.TransparentFolded.%zu", caption.c_str(), modelName.c_str(), drawIndex);
+				if (debugLabel_) debugLabel_->beginCmdLabel(cmd, label);
+				drawable.draw(cmd, mdlPipe->layout);
+				if (debugLabel_) debugLabel_->endCmdLabel(cmd);
+			}
 		}
 	}
 	if (!useSmaaPass && !rgTransmissionPurePass_ && !rgTransparentPurePass_) {
@@ -1380,6 +1419,9 @@ void VulkanGLTFSampleViewer::recordRenderGraphTransparentPassPure(VkCommandBuffe
 
 	std::vector<SceneDrawBatch> sceneBatches;
 	buildSceneDrawBatches(sceneBatches);
+	for (auto& batch : sceneBatches) {
+		batch.drawables.sortTransparentQueueByDepth();
+	}
 
 	std::array<VkDescriptorSet, 3> descriptorSets = {
 		enviroment_->getDescriptorSet(),
@@ -1412,7 +1454,6 @@ void VulkanGLTFSampleViewer::recordRenderGraphTransparentPassPure(VkCommandBuffe
 	const GpuDrivenDrawQueue queue = GpuDrivenDrawQueue::Transparent;
 	const uint32_t frameIndex = rgFrameIndex_;
 	const bool useGpuDrivenTransparent = false;
-	const auto sortedDrawables = buildSortedSceneDrawableRefs(sceneBatches, queue);
 
 	const std::string caption = buildPureQueueCaption(passIndex, queue);
 	if (debugLabel_) debugLabel_->beginCmdLabel(cmd, caption);
@@ -1455,21 +1496,20 @@ void VulkanGLTFSampleViewer::recordRenderGraphTransparentPassPure(VkCommandBuffe
 		}
 	}
 
-	AnimatedModel* boundModel = nullptr;
-	for (size_t drawOrder = 0; drawOrder < sortedDrawables.size(); ++drawOrder) {
-		const SceneDrawableRef& drawRef = sortedDrawables[drawOrder];
-		if (!drawRef.model || !drawRef.drawable) continue;
-		if (drawRef.model != boundModel) {
-			if (!func_bindVboIbo(*drawRef.model)) continue;
-			boundModel = drawRef.model;
+	for (size_t batchIndex = 0; batchIndex < sceneBatches.size(); ++batchIndex) {
+		auto& batch = sceneBatches[batchIndex];
+		if (!batch.model) continue;
+		if (!func_bindVboIbo(*batch.model)) continue;
+		const std::string modelName = batch.model->debugName_.empty()
+			? ("Model." + std::to_string(batchIndex))
+			: batch.model->debugName_;
+		for (size_t drawIndex = 0; drawIndex < batch.drawables.transparentQueue_.size(); ++drawIndex) {
+			Drawable& drawable = batch.drawables.transparentQueue_[drawIndex];
+			const std::string label = buildPureQueueDrawLabel(caption, modelName, queue, drawIndex);
+			if (debugLabel_) debugLabel_->beginCmdLabel(cmd, label);
+			drawable.draw(cmd, mdlPipe->layout);
+			if (debugLabel_) debugLabel_->endCmdLabel(cmd);
 		}
-		const std::string modelName = drawRef.model->debugName_.empty()
-			? ("Model." + std::to_string(drawRef.batchIndex))
-			: drawRef.model->debugName_;
-		const std::string label = buildPureQueueDrawLabel(caption, modelName, queue, drawOrder);
-		if (debugLabel_) debugLabel_->beginCmdLabel(cmd, label);
-		drawRef.drawable->draw(cmd, mdlPipe->layout);
-		if (debugLabel_) debugLabel_->endCmdLabel(cmd);
 	}
 	if (!useSmaaPass && ensurePureUiPipelineForRenderPass(rgTransparentPurePass_->getRenderPass(uint32_t(passIndex)))) {
 		drawUI(cmd);
@@ -2185,6 +2225,7 @@ void VulkanGLTFSampleViewer::initRenderGraph()
 
 	auto* mainSceneInputDone = mainGpuCullDone;
 
+	const bool foldTransparentIntoScenePass = useSmaaPass && !hasTransmission_;
 	const bool useLegacyMainSceneForSmaa = useSmaaPass && !hasTransmission_ && !sceneHasCutout && !sceneHasTransparent;
 	rgUseLegacyMainSceneForSmaa_ = useLegacyMainSceneForSmaa;
 	auto& mainScenePass = rgGraph_->createPass("MainScenePass.Pure", [this, useLegacyMainSceneForSmaa](crg::FramePass const& pass, crg::GraphContext& context, crg::RunnableGraph& graph) -> std::unique_ptr<crg::RunnablePass>
@@ -2416,7 +2457,7 @@ void VulkanGLTFSampleViewer::initRenderGraph()
 		lastScenePass = &transmissionPass;
 	}
 
-	if (sceneHasTransparent && finalSceneColorAttach && finalSceneDepthAttach) {
+	if (sceneHasTransparent && !foldTransparentIntoScenePass && finalSceneColorAttach && finalSceneDepthAttach) {
 		auto& transparentGpuCullPass = rgGraph_->createPass("TransparentGpuCullPass.Pure", [this](crg::FramePass const& pass, crg::GraphContext& context, crg::RunnableGraph& graph)
 		{
 			auto pipeCallbacks = []()->crg::PipelineState {

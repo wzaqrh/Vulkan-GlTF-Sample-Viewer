@@ -3466,3 +3466,63 @@ legacy `SMAA.Scene` render pass ????scene color/depth ???? render pass final lay
 
 ### Notes
 - GPU-driven shadow 仍沿用现有 `shadow_gdr_cutout.frag`，本次主要补齐 CPU shadow 的 cutout 正确性。
+## 2026-03-08
+
+### Task
+修正 Pure CRG 在 SMAA 打开时恢复独立 transparent pass 后出现的遮挡错误。
+
+### Changes
+- 恢复 `pure + SMAA + !hasTransmission_` 条件下的 transparent 折叠路径，不再强制创建 `TransparentPass.Pure`。
+- 当场景存在 `CutoutPass.Pure` 时，将透明折叠绘制放到 cutout pass 末尾；否则仍放在主场景 pass 末尾。
+- 保留独立 transparent pass 代码，仅在不命中该兼容条件时继续使用。
+
+### Rationale
+当前工程里 non-pure + SMAA 的已验证路径并不是独立 transparent render pass，而是把这批 draw 放在同一 scene pass 中处理。Pure CRG 直接恢复独立 transparent pass 后会改变深度/遮挡行为，导致 Bistro 这类场景出现大面积遮挡错误，因此先回到已验证的兼容路径，避免继续扩散回归。
+
+### Notes
+- 这说明 Pure CRG 的真正独立 transparent 方案仍未完成，后续若要继续推进，需要单独设计与 non-pure 对齐的透明语义，而不是只恢复 pass 结构。
+## 2026-03-08
+
+### Task
+对照验证 non-pure 路径切换到透明专用 PSO 后是否会复现 Bistro 透明遮挡问题。
+
+### Changes
+- 在 `recordScenePasses()` 中新增临时对照开关，仅对 `pure=0 + SMAA + 无 transmission` 这条路径生效。
+- 保持 `opaque/cutout/transmission` 继续走原有 `solid` 管线，只把 `transparentQueue_` 改为绑定 `mdlPipe->transparent` 后在同一个 `SMAA.ScenePass` 中绘制。
+- 不拆额外 render pass，先把 `CRG/pass 拓扑` 变量排除，只验证透明 PSO 语义本身。
+
+### Rationale
+如果不改 pass 结构、只切换 `BLEND` 的图形管线语义就能复现问题，根因就不在 Pure CRG 的独立 pass，而在现有透明 PSO 与排序粒度本身。这样能更快确认当前工程的稳定基线其实并未真正使用透明专用 PSO。
+
+### Notes
+- 这是定位用改动，待验证后需要决定保留、扩展，还是整体回滚。
+## 2026-03-08
+
+### Task
+继续定位 Pure 独立透明 pass 的遮挡问题，验证是否由跨场景扁平化排序引入。
+
+### Changes
+- 在 `recordRenderGraphTransparentPassPure()` 中改为先对每个 batch 的透明队列做深度排序，再按 scene batch 顺序绘制。
+- 暂时移除该路径里的跨场景扁平化 `buildSortedSceneDrawableRefs()` 排序，只保留独立 transparent pass 与透明专用 PSO。
+- 保持 non-pure 的对照实验代码不动，用来继续排除 `PSO` 与 `pass 拓扑` 两类变量。
+
+### Rationale
+上一轮对照已经证明：在 non-pure + SMAA 中，即使把 `transparentQueue_` 切到透明专用 PSO，只要仍留在同一个 scene pass 中，Bistro 依旧正常。这说明根因不只是透明 PSO，本轮需要继续把“独立 pass”与“排序策略”拆开验证。若 Pure 独立 pass 在对齐 non-pure 的批次顺序后恢复正常，说明问题更可能是当前跨场景扁平化排序不适合该资产，而不是 CRG 拆 pass 本身。
+
+### Notes
+- 这是继续定位用改动，待验证后再决定是否保留为正式修复。
+## 2026-03-08
+
+### Task
+清理透明定位代码，并恢复 transmission 路径以便继续验证 Pure 独立透明修复。
+
+### Changes
+- 回滚 `recordScenePasses()` 里的 non-pure 透明对照代码，恢复提交态的 non-pure 绘制路径。
+- 回滚 `recordRenderGraphTransmissionPassPure()` 里误改到透明队列的逻辑，恢复 transmission 原有排序与绘制。
+- 保留 Pure 独立 `TransparentPass` 的排序修复：先按 batch 内深度排序，再按 scene batch 顺序绘制。
+
+### Rationale
+non-pure 对照代码已经完成定位任务，继续保留会污染正式路径。另一方面，前一轮替换过程中误伤了 transmission pass，导致 transmission 物体无法正确进入独立队列；必须先恢复该路径，才能继续验证当前 Pure 透明修复是否对 transmission 产生副作用。
+
+### Notes
+- transmission 的实际画面仍需人工复测确认。
