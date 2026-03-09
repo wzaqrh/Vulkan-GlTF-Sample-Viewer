@@ -23,7 +23,15 @@ function(buildExample EXAMPLE_NAME)
 			${EXAMPLE_FOLDER}/RenderGraph/RunnablePasses/*.inl
 			${EXAMPLE_FOLDER}/RenderGraph/RunnablePasses/*.natvis
 		)
+		file(GLOB_RECURSE RENDERGRAPH_TEST_SRC
+			${EXAMPLE_FOLDER}/RenderGraph/test/*.cpp
+			${EXAMPLE_FOLDER}/RenderGraph/test/*.h
+			${EXAMPLE_FOLDER}/RenderGraph/test/*.hpp
+			${EXAMPLE_FOLDER}/RenderGraph/test/*.inl
+			${EXAMPLE_FOLDER}/RenderGraph/test/*.natvis
+		)
 		list(REMOVE_ITEM RENDERGRAPH_SRC ${RENDERGRAPH_RUNNABLE_SRC})
+		list(REMOVE_ITEM RENDERGRAPH_SRC ${RENDERGRAPH_TEST_SRC})
 		SET(SOURCE ${SOURCE} ${RENDERGRAPH_SRC} ${RENDERGRAPH_RUNNABLE_SRC})
 		source_group("RenderGraph" FILES ${RENDERGRAPH_SRC})
 		source_group("RenderGraph/RunnablePasses" FILES ${RENDERGRAPH_RUNNABLE_SRC})

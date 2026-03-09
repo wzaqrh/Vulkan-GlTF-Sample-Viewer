@@ -37,7 +37,7 @@ layout(push_constant) uniform GpuCullPushConsts
     uint u_InstanceStart;
     uint u_InstanceCount;
     uint u_MaxDrawCount;
-    uint u_Padding0;
+    uint u_PreserveDrawOrder;
     vec4 u_FrustumPlanes[6];
 };
 
@@ -74,13 +74,31 @@ void main()
     bool visible = (worldRadius <= 0.0) ? true : isSphereVisible(worldCenter, worldRadius);
     if (!visible) return;
 
+    DrawIndirectCommand drawCmd;
+    drawCmd.vertexCount = 0u;
+    drawCmd.instanceCount = 0u;
+    drawCmd.firstVertex = 0u;
+    drawCmd.firstInstance = instanceIndex;
+
+    if (u_PreserveDrawOrder != 0u) {
+        if (localIndex == 0u) {
+            u_DrawCount = u_InstanceCount;
+        }
+        if (localIndex >= u_MaxDrawCount) return;
+        if (visible) {
+            drawCmd.vertexCount = primitiveData.indexCount;
+            drawCmd.instanceCount = 1u;
+        }
+        u_DrawCommands[localIndex] = drawCmd;
+        return;
+    }
+
+    if (!visible) return;
+
     uint outIndex = atomicAdd(u_DrawCount, 1u);
     if (outIndex >= u_MaxDrawCount) return;
 
-    DrawIndirectCommand drawCmd;
     drawCmd.vertexCount = primitiveData.indexCount;
     drawCmd.instanceCount = 1u;
-    drawCmd.firstVertex = 0u;
-    drawCmd.firstInstance = instanceIndex;
     u_DrawCommands[outIndex] = drawCmd;
 }

@@ -103,6 +103,32 @@ void GLTFPipelineManager::destroy()
 	cacheStats_ = {};
 }
 
+void GLTFPipelineManager::purgePipelinesForRenderPass(VkRenderPass renderPass)
+{
+	if (!config_.device || renderPass == VK_NULL_HANDLE) return;
+
+	const uint64_t renderPassKey = uint64_t(renderPass);
+	for (auto it = modelPipelines_.begin(); it != modelPipelines_.end(); ) {
+		if (it->first.renderPass != renderPassKey) {
+			++it;
+			continue;
+		}
+		destroyPipelineSet(it->second);
+		it = modelPipelines_.erase(it);
+	}
+	cacheStats_.modelLive = static_cast<uint32_t>(modelPipelines_.size());
+
+	for (auto it = skyboxPipelines_.begin(); it != skyboxPipelines_.end(); ) {
+		if (it->first.renderPass != renderPassKey) {
+			++it;
+			continue;
+		}
+		destroyPipelineSet(it->second);
+		it = skyboxPipelines_.erase(it);
+	}
+	cacheStats_.skyboxLive = static_cast<uint32_t>(skyboxPipelines_.size());
+}
+
 bool GLTFPipelineManager::createPipelineLayout(VkPipelineLayout& layout)
 {
 	VkPipelineLayoutCreateInfo pipelineLayoutCI = vks::initializers::pipelineLayoutCreateInfo(config_.descriptorSetLayouts.data(), config_.descriptorSetLayouts.size());

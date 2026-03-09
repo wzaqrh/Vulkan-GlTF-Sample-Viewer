@@ -74,6 +74,14 @@ private:
 class SceneManager
 {
 public:
+	struct RetiredModelRecord
+	{
+		std::shared_ptr<AnimatedModel> model;
+		gltfviewer::Uuid geometryId{};
+		std::vector<gltfviewer::Uuid> materialIds;
+		std::vector<gltfviewer::Uuid> textureIds;
+	};
+
 	void setDevice(VkDevice device);
 	void setModelCreateContext(vks::VulkanDevice* vulkanDevice, VkDescriptorPool descriptorPool, VkQueue queue);
 
@@ -98,6 +106,7 @@ public:
 	TextureArray& textureArray();
 	MaterialArray& materialArray();
 	MeshArray& meshArray();
+	bool consumeGdrStaticDirty();
 	void buildPrimitiveGpuArray(const std::vector<HAnimatedModel>& models, std::vector<PrimitiveGpu>& outPrimitives) const;
 	void buildPrimitiveGpuArrayAll(const std::vector<HAnimatedModel>& models, std::vector<PrimitiveGpu>& outPrimitives) const;
 	void buildInstanceGpuArrayOpaque(const std::vector<HAnimatedModel>& models, std::vector<InstanceGpu>& outInstances) const;
@@ -125,6 +134,7 @@ private:
 		uint32_t materialCount,
 		uint32_t geometryIndex,
 		uint32_t localDefaultMaterialIndex);
+	void collectModelResourceIds(const AnimatedModel& model, RetiredModelRecord& record) const;
 	void clearModelBinding(AnimatedModel& model) const;
 
 	VkDevice device_ = VK_NULL_HANDLE;
@@ -133,8 +143,9 @@ private:
 	VkQueue queue_ = VK_NULL_HANDLE;
 
 	std::vector<std::shared_ptr<AnimatedModel>> models_{};
-	std::array<std::vector<std::shared_ptr<AnimatedModel>>, gltfviewer::kMaxFramesInFlight> deferredDestroyedModelsByFrame_{};
+	std::array<std::vector<RetiredModelRecord>, gltfviewer::kMaxFramesInFlight> deferredDestroyedModelsByFrame_{};
 	TextureArray textureArray_{};
 	MaterialArray materialArray_{};
 	MeshArray meshArray_{};
+	bool gdrStaticDirty_ = false;
 };

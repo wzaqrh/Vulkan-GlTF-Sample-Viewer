@@ -326,9 +326,11 @@ public:
 	void destroyRenderGraphSyncObjects();
 	void renderWithRenderGraph();
 	void recordRenderGraphShadowPass(VkCommandBuffer cmd);
+	void recordRenderGraphShadowPostPass(VkCommandBuffer cmd);
 	void recordRenderGraphOpaquePass(VkCommandBuffer cmd);
 	void recordRenderGraphMainGpuCullPassForQueue(VkCommandBuffer cmd, GpuDrivenDrawQueue queue, const char* debugCaption);
 	void recordRenderGraphMainGpuCullPass(VkCommandBuffer cmd);
+	void recordRenderGraphCutoutGpuCullPass(VkCommandBuffer cmd);
 	void recordRenderGraphTransmissionGpuCullPass(VkCommandBuffer cmd);
 	void recordRenderGraphTransparentGpuCullPass(VkCommandBuffer cmd);
 	void recordRenderGraphShadowGpuCullPass(VkCommandBuffer cmd);

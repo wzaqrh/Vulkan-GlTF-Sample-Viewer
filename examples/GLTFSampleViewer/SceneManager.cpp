@@ -388,30 +388,44 @@ HAnimatedModel SceneManager::createModel(const std::string& debugName)
 
 void SceneManager::retireModel(const HAnimatedModel& modelHandle, uint32_t currentFrameIndex)
 {
-	AnimatedModel* model = findModel(modelHandle.id());
-	if (!model) return;
-
-	removeModel(*model);
-	const uint32_t retireFrameIndex = (currentFrameIndex + gltfviewer::kMaxFramesInFlight - 1u) % gltfviewer::kMaxFramesInFlight;
 	const auto it = std::find_if(models_.begin(), models_.end(), [&](const std::shared_ptr<AnimatedModel>& rec) {
 		return rec && rec->id_ == modelHandle.id();
 	});
-	if (it != models_.end()) {
-		deferredDestroyedModelsByFrame_[retireFrameIndex].push_back(*it);
-		models_.erase(it);
-	}
+	if (it == models_.end()) return;
+
+	RetiredModelRecord record{};
+	record.model = *it;
+	collectModelResourceIds(*record.model, record);
+	clearModelBinding(*record.model);
+
+	const uint32_t retireFrameIndex = currentFrameIndex % gltfviewer::kMaxFramesInFlight;
+	deferredDestroyedModelsByFrame_[retireFrameIndex].push_back(std::move(record));
+	models_.erase(it);
+	gdrStaticDirty_ = true;
 }
 
 void SceneManager::collectRetiredModels(uint32_t frameIndex)
 {
 	if (frameIndex >= deferredDestroyedModelsByFrame_.size()) return;
 	auto& bucket = deferredDestroyedModelsByFrame_[frameIndex];
-	for (auto& model : bucket) {
-		if (!model) continue;
-		model->destroy();
-		model.reset();
+	bool deletedResources = false;
+	for (auto& record : bucket) {
+		if (record.model) {
+			record.model->destroy();
+			record.model.reset();
+		}
+		if (!record.geometryId.empty()) {
+			deletedResources |= meshArray_.eraseById(record.geometryId);
+		}
+		for (const auto& materialId : record.materialIds) {
+			deletedResources |= materialArray_.eraseById(materialId);
+		}
+		for (const auto& textureId : record.textureIds) {
+			deletedResources |= textureArray_.eraseById(textureId);
+		}
 	}
 	bucket.clear();
+	if (deletedResources) gdrStaticDirty_ = true;
 }
 
 void SceneManager::collectAllRetiredModels()
@@ -457,6 +471,7 @@ bool SceneManager::registerModelResources(
 	textureArray_.append(std::move(textures));
 	materialArray_.append(std::move(materials));
 	assignModelResources(model, textureOffset, textureCount, materialOffset, materialCount, geometryIndex, localDefaultMaterialIndex);
+	gdrStaticDirty_ = true;
 	return true;
 }
 
@@ -480,6 +495,7 @@ void SceneManager::clear()
 	meshArray_.clear();
 	materialArray_.clear();
 	textureArray_.clear();
+	gdrStaticDirty_ = true;
 }
 
 TextureArray& SceneManager::textureArray()
@@ -495,6 +511,13 @@ MaterialArray& SceneManager::materialArray()
 MeshArray& SceneManager::meshArray()
 {
 	return meshArray_;
+}
+
+bool SceneManager::consumeGdrStaticDirty()
+{
+	const bool dirty = gdrStaticDirty_;
+	gdrStaticDirty_ = false;
+	return dirty;
 }
 
 const TextureArray& SceneManager::textureArray() const
@@ -718,6 +741,25 @@ void SceneManager::assignModelResources(
 	const Material* defaultMaterial = materialArray_.tryGet(materialOffset + safeLocalDefaultIndex);
 	if (defaultMaterial) {
 		model.defaultMaterial_.assign(this, defaultMaterial->properties.id);
+	}
+}
+
+void SceneManager::collectModelResourceIds(const AnimatedModel& model, RetiredModelRecord& record) const
+{
+	record.geometryId = model.geometry_ ? model.geometry_.id() : gltfviewer::Uuid{};
+
+	record.materialIds.clear();
+	record.materialIds.reserve(model.materials_.size());
+	for (const auto& materialHandle : model.materials_) {
+		if (!materialHandle) continue;
+		record.materialIds.push_back(materialHandle.id());
+	}
+
+	record.textureIds.clear();
+	record.textureIds.reserve(model.textures_.size());
+	for (const auto& textureHandle : model.textures_) {
+		if (!textureHandle) continue;
+		record.textureIds.push_back(textureHandle.id());
 	}
 }
 

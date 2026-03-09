@@ -3526,3 +3526,180 @@ non-pure 对照代码已经完成定位任务，继续保留会污染正式路�
 
 ### Notes
 - transmission 的实际画面仍需人工复测确认。
+## 2026-03-09
+
+### Task
+修正 transmission 图形管线误用 cutout/opaque 状态的问题。
+
+### Changes
+- 调整 `GLTFPipelineManager::createPipeline()` 内 `transmission` 管线的创建顺序。
+- 让 `transmission` 与 `transparent` 一样在开启混合、关闭深度写入后再创建，避免沿用 cutout 的状态。
+
+### Rationale
+transmission 依赖上一通道颜色并参与半透明混合，如果仍使用 `blend off + depth write on`，就会在渲染语义上退化为实体表面。这里先修正最直接的 PSO 状态错误，避免继续在错误基线上排查 Pure CRG 结果。
+
+### Notes
+- 仍需继续人工验证 pure/non-pure 两条路径下 transmission 的画面是否一致。
+## 2026-03-09
+
+### Task
+修复主程序目标误编入 `RenderGraph/test` 源文件导致无法重新编译的问题。
+
+### Changes
+- 在 `examples/CMakeLists.txt` 中为 `GLTFSampleViewer` 单独收集 `RenderGraph/test` 源文件。
+- 从 `RENDERGRAPH_SRC` 中移除 `RenderGraph/test`，避免主程序目标依赖 `gtest` 和已删除的测试文件。
+
+### Rationale
+`RenderGraph/test` 属于单元测试代码，不应进入主程序链接范围。继续把它们并入 `GLTFSampleViewer` 会让重新生成后的工程在没有 `gtest` 或测试源码被删除时直接编译失败，阻断正常回归验证。
+
+### Notes
+- 当前通过 `MSBuild` 串行编译可以稳定产出新可执行文件；工程仍有第三方库缺失 PDB 的链接警告，但不影响运行。
+## 2026-03-09
+
+### Task
+修正 Pure `TransparentPass` 仍按 batch 绘制导致跨模型透明排序错误的问题。
+
+### Changes
+- 将 `recordRenderGraphTransparentPassPure()` 改为复用 `buildSortedSceneDrawableRefs(..., GpuDrivenDrawQueue::Transparent)`。
+- 透明绘制改成按全场景扁平化后的深度顺序提交，并仅在模型切换时重新绑定顶点与索引缓冲。
+
+### Rationale
+透明独立 pass 的核心约束是跨模型也要共享同一条深度排序序列，否则每个 batch 内部虽然有序，但 batch 之间仍会出现前后关系颠倒。这里直接复用 transmission 已验证过的扁平化路径，减少两条队列实现继续漂移的风险。
+
+### Notes
+- 仍需人工复测 Bistro 等包含多模型透明面的场景，确认画面与预期一致。
+## 2026-03-09
+
+### Task
+收敛 Pure CRG 多 render pass 管线缓存，避免图重建后继续保留失效 render pass 对应的 PSO。
+
+### Changes
+- 为 `GLTFPipelineManager` 增加 `purgePipelinesForRenderPass()`，按 `VkRenderPass` 精确销毁并移除缓存条目。
+- 在 `destroyRenderGraph()` 中，在 Pure 各 pass 句柄失效前批量清理其对应的 model/skybox 管线缓存。
+
+### Rationale
+Pure CRG 需要在同一个 `GLTFPipelineManager` 里共存多套 render pass 变体，不能在 `configure()` 切 pass 时直接全清，否则会在同一帧录制期间销毁已绑定 PSO。更安全的时机是 RG 真正销毁、相关 render pass 不再被任何命令缓冲引用之后，再按 render pass 精确回收旧缓存。
+
+### Notes
+- 当前收口的是 Pure CRG pass 的缓存生命周期；legacy `mainPass_` 变体仍按现有流程保留。
+## 2026-03-09
+
+### Task
+修复 Pure CRG 销毁阶段按 render pass 清理缓存时的关闭崩溃。
+
+### Changes
+- 调整 `destroyRenderGraph()` 内的执行顺序，先按 `rg*PurePass_` 清理对应管线缓存，再释放 `rgRunnables_`。
+- 避免在 `Runnable` 已销毁后继续通过悬空的 `crg::RenderPass*` 访问 `getRenderPass()`。
+
+### Rationale
+Pure pass 指针实际由 `rgRunnables_` 中的对象拥有。先 `reset()` 再取 `VkRenderPass` 会直接变成 use-after-free，关闭程序时就会在 CRG 的 `RenderPassHolder` 内部越界/崩溃。这里必须先取句柄、后释放拥有者，保证销毁期访问顺序符合对象生命周期。
+
+### Notes
+- 这次修复只调整销毁顺序，不改变按 render pass 定点回收缓存的策略。
+## 2026-03-09
+
+### Task
+修复 Pure `TransmissionPass` 在作为最终输出 pass 时未准备兼容 UI 管线的问题。
+
+### Changes
+- 在 `recordRenderGraphTransmissionPassPure()` 中，将 `drawUI(cmd)` 改为先调用 `ensurePureUiPipelineForRenderPass(...)`。
+- 仅当 `TransmissionPass` 真正成为最终输出且 `SMAA/Transparent` 未接管时，才在该 pass 内绘制 UI。
+
+### Rationale
+UI 管线和 render pass 强耦合。`TransmissionPass.Pure` 作为最后一个颜色 pass 时，如果继续复用此前为别的 render pass 创建的 UI pipeline，就会把兼容性问题隐藏成偶发崩溃或黑屏。这里补上显式准备，保证 UI 绘制与实际 framebuffer/render pass 一致。
+
+### Notes
+- 若后续继续拆更多最终输出 pass，需沿用同一规则：谁负责最终呈现，谁负责准备对应的 UI 管线。
+## 2026-03-09
+
+### Task
+将 Pure CRG 的 Transparent 队列切换为 GDR 路径，并保留透明绘制顺序。
+
+### Changes
+- 在 `recordRenderGraphTransparentPassPure()` 中启用 Transparent 队列的 GDR 条件，并让 legacy 仅回退绘制 skinned 模型。
+- 扩展 `GpuCullPushConstants` 与 `gdr_cull.comp`，为 Transparent 队列增加“保持输入顺序”的写入模式。
+- 在 `GpuDrivenResources::updatePerFrameResources(...)` 中按相机 view 矩阵对 Transparent 实例子区间做稳定排序，再上传到实例缓冲。
+- 重新编译 `gdr_cull.comp__GDR_INDIRECT=1.spv`。
+
+### Rationale
+Transparent 不能像 Opaque 那样直接用 atomic compact 输出 indirect 命令，否则并行原子写入会打乱 CPU 侧排序结果，导致混合顺序不稳定。这里改为“先按深度排序实例，再按固定槽位写命令、仅用零顶点数表示被剔除实例”，这样既能走 GDR，又不会破坏透明混合的顺序语义。
+
+### Notes
+- 当前只对 Transparent 启用了顺序保持；Transmission 仍保持现状，后续若切到 GDR 需要沿用同一策略。
+## 2026-03-09
+
+### Task
+将 Pure CRG 的 Transmission 队列切换为 GDR 路径，并保留透射绘制顺序。
+
+### Changes
+- 在 `recordRenderGraphTransmissionPassPure()` 中启用 Transmission 队列的 GDR 条件，并让 legacy 仅回退绘制 skinned 模型。
+- 让 `GpuDrivenResources::getGraphicsPipeline(...)` 对 Transmission 复用透明混合态管线。
+- 在 `GpuDrivenResources::updatePerFrameResources(...)` 中按相机 view 深度对 Transmission 子区间做稳定排序。
+- 扩展 `recordRenderGraphMainGpuCullPassForQueue()` 的保序条件，让 Transmission 与 Transparent 共用顺序保持型 indirect 输出。
+- 重新编译 `gdr_cull.comp__GDR_INDIRECT=1.spv`。
+
+### Rationale
+Transmission 和 Transparent 一样依赖稳定的混合顺序；如果继续沿用 atomic compact，compute cull 会把排序打散，导致透射结果不稳定。这里沿用透明队列的策略：实例先按深度排序，再按固定槽位写 indirect 命令；同时复用 blend-on、depth-write-off 的 GDR 图形管线，保证 pure 路径和现有透射状态一致。
+
+### Notes
+- 当前 Transmission 仍未做更细的物理差异处理，只是先接入与 Transparent 一致的 GDR 混合路径。
+## 2026-03-09
+
+### Task
+让 Pure CRG 的 CutoutPass 接入 GDR，并去掉对非 skinned cutout 的重复 legacy 绘制。
+
+### Changes
+- 为 `GpuDrivenResources` 增加 `cutout/cutoutLinear` 图形管线，并在队列选择与调试标签里单独区分 `Cutout`。
+- 新增 `recordRenderGraphCutoutGpuCullPass()`，在 Pure 图拓扑里为 `CutoutPass.Pure` 增加独立的 compute cull 依赖。
+- `recordRenderGraphCutoutPassPure()` 启用 `useGpuDrivenCutout`，非 skinned cutout 只走 GDR，skinned 继续走 legacy。
+
+### Rationale
+Cutout 需要独立的深度写入和 alpha-test 语义，不能继续混在 opaque legacy 兼容分支里，否则 Pure 主路径会重复绘制并掩盖真实的 GDR 行为。把 compute cull 与独立 cutout PSO 一起接入后，Pure CRG 的主场景队列职责才是明确的。
+
+### Notes
+- 非 Pure 路径的 `CutoutCompat` 仍保留，后续收口提交再统一清理。
+## 2026-03-09
+
+### Task
+将 Pure CRG 的 Shadow 后处理从阴影投射 pass 中拆出，改为独立的 RG 阶段串接。
+
+### Changes
+- 新增 `recordRenderGraphShadowPostPass()`，将 VSM blur 从 `recordShadowCasterPass()` 中拆出。
+- `recordScenePasses()` 继续在非 RG 路径里显式调用 `recordVsmBlurPass(cmd)`，保持旧路径行为不变。
+- 在 Pure 图拓扑里新增 `ShadowPostPass.Pure`，让 `MainGpuCullPass.Pure` 依赖阴影后处理完成后的 token。
+
+### Rationale
+阴影投射与阴影后处理混在同一个记录函数里，会让 Pure CRG 的依赖边界不清晰，也让主场景 pass 难以明确等待“已可采样”的阴影结果。先拆成独立 RG 阶段，至少可以把 shadow 的阶段顺序和主场景依赖链表达清楚，后续再继续纯化具体的 blur/VSM pass。
+
+### Notes
+- 当前 shadow blur 仍复用既有 framebuffer/render pass 资源，后续收口提交再继续减少手工录制痕迹。
+## 2026-03-09
+
+### Task
+将场景资源销毁改为按 frame-slot 延迟回收，并在 Pure CRG/GDR 路径中按需重建静态 GDR 资源。
+
+### Changes
+- 为 `SceneManager` 新增延迟销毁记录，`retireModel()` 改为只解绑模型并把 geometry/material/texture 的 UUID 放入按帧槽位的待回收队列。
+- `collectRetiredModels()` 改为在安全帧槽位统一销毁模型实例资源与几何体、材质、纹理对象，并增加 `consumeGdrStaticDirty()` 脏标记消费接口。
+- 在 `renderWithRenderGraph()` 中，将 retired 资源回收放在当前帧槽位 fence 等待之后，并在检测到静态资源脏时重建 `GpuDrivenResources` 的静态缓冲和描述符。
+
+### Rationale
+Pure CRG 和 GDR 会让模型资源在 GPU 队列里跨帧存活，`retireModel()` 里立即释放 geometry/material/texture 会把“CPU 已解绑”误当成“GPU 已完成使用”，这是典型的生命周期错误。改成按 frame-slot 延迟回收后，资源只有在对应 flight 槽位的 fence 确认完成后才会真的释放，同时通过静态脏标记把 primitive/material/descriptor 的重建时机固定下来，避免旧 GDR 绑定继续引用已退休资源。
+
+### Notes
+- 这次没有改 `registerModelResources()` 的即时替换语义；当前模型重载路径仍依赖重建 RG 后再替换资源。
+## 2026-03-09
+
+### Task
+清理 Pure CRG 主路径里已失效的 Cutout 兼容绘制分支，收口 Cutout/Shadow 队列职责。
+
+### Changes
+- 从 `recordRenderGraphMainScenePassPureToSmaaSceneLegacy()` 中移除 `CutoutCompat` 的 legacy 兜底绘制，避免主场景 pass 再次补画 cutout。
+- 从 `recordRenderGraphCutoutPassPure()` 中移除 `TransparentFolded` 的临时兼容逻辑，保留 `TransparentPass.Pure` 作为透明队列的唯一职责方。
+- 重新编译并启动 `GLTFSampleViewer`，确认本次收口不会破坏当前 Pure CRG 路径的构建和启动。
+
+### Rationale
+Cutout 已经有独立的 GDR cull 和 `CutoutPass.Pure`，Transparent 也有自己的 pure pass。继续在主场景或 cutout pass 里保留旧的兼容补画，只会让队列职责变得模糊，并在排查重复绘制、闪烁或排序问题时制造噪音。先把已经不再需要的兼容支路裁掉，Pure CRG 的 pass 边界才是清晰的。
+
+### Notes
+- 当前 `ShadowPass` 里的 cutout 仍保持 legacy 绘制；这次收口只裁掉主场景纯路径里已经失效的兼容分支。

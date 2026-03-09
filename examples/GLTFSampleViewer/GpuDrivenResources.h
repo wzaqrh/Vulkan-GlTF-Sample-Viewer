@@ -59,6 +59,8 @@ public:
 		VkPipeline wireframe = VK_NULL_HANDLE;
 		VkPipeline solidLinear = VK_NULL_HANDLE;
 		VkPipeline wireframeLinear = VK_NULL_HANDLE;
+		VkPipeline cutout = VK_NULL_HANDLE;
+		VkPipeline cutoutLinear = VK_NULL_HANDLE;
 		VkPipeline transparent = VK_NULL_HANDLE;
 		VkPipeline transparentLinear = VK_NULL_HANDLE;
 	};
@@ -82,7 +84,7 @@ public:
 	void destroy(VkDevice device, VkDescriptorPool descriptorPool);
 
 	bool rebuildStaticResources(SceneManager& sceneManager, const std::vector<HAnimatedModel>& models);
-	bool updatePerFrameResources(uint32_t frameIndex, SceneManager& sceneManager, const std::vector<HAnimatedModel>& models);
+	bool updatePerFrameResources(uint32_t frameIndex, SceneManager& sceneManager, const std::vector<HAnimatedModel>& models, const glm::mat4& viewMatrix);
 
 	bool isReady() const;
 	bool hasDrawableInstances(uint32_t frameIndex) const;

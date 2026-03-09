@@ -72,6 +72,13 @@ uint32_t getQueueInstanceCountForFrame(const GpuDrivenResources::FrameData& fram
 		return 0u;
 	}
 }
+
+float computeInstanceViewDepth(const InstanceGpu& instance, const PrimitiveGpu& primitive, const glm::mat4& viewMatrix)
+{
+	const glm::vec4 worldCenter = instance.model * glm::vec4(primitive.sphereBounds.x, primitive.sphereBounds.y, primitive.sphereBounds.z, 1.0f);
+	const glm::vec4 viewCenter = viewMatrix * worldCenter;
+	return -viewCenter.z;
+}
 }
 
 bool GpuDrivenResources::create(
@@ -139,6 +146,8 @@ void GpuDrivenResources::destroy(VkDevice device, VkDescriptorPool descriptorPoo
 		vkSafeDestroyPipeline(device, pipelines.wireframe);
 		vkSafeDestroyPipeline(device, pipelines.solidLinear);
 		vkSafeDestroyPipeline(device, pipelines.wireframeLinear);
+		vkSafeDestroyPipeline(device, pipelines.cutout);
+		vkSafeDestroyPipeline(device, pipelines.cutoutLinear);
 		vkSafeDestroyPipeline(device, pipelines.transparent);
 		vkSafeDestroyPipeline(device, pipelines.transparentLinear);
 	}
@@ -375,6 +384,8 @@ bool GpuDrivenResources::createGraphicsPipelinesForRenderPass(VkRenderPass rende
 		vkSafeDestroyPipeline(device_, outPipelines.wireframe);
 		vkSafeDestroyPipeline(device_, outPipelines.solidLinear);
 		vkSafeDestroyPipeline(device_, outPipelines.wireframeLinear);
+		vkSafeDestroyPipeline(device_, outPipelines.cutout);
+		vkSafeDestroyPipeline(device_, outPipelines.cutoutLinear);
 		vkSafeDestroyPipeline(device_, outPipelines.transparent);
 		vkSafeDestroyPipeline(device_, outPipelines.transparentLinear);
 	};
@@ -400,6 +411,23 @@ bool GpuDrivenResources::createGraphicsPipelinesForRenderPass(VkRenderPass rende
 	ConstantValue linearConstants = constants_;
 	linearConstants.toneMap() = TONEMAP_LINEAR;
 	if (!createGraphicsForConstants(linearConstants, outPipelines.solidLinear, outPipelines.wireframeLinear)) {
+		destroyPipelinesOnError();
+		return false;
+	}
+
+	blendAttachmentStateCI.blendEnable = VK_FALSE;
+	depthStencilStateCI.depthWriteEnable = VK_TRUE;
+	VkSpecializationInfo cutoutSpecInfo = vks::initializers::specializationInfo(entries, constants_.byteSize(), constants_.data());
+	graphicsStages[1].pSpecializationInfo = &cutoutSpecInfo;
+	rasterizationStateCI.polygonMode = VK_POLYGON_MODE_FILL;
+	if (vkCreateGraphicsPipelines(device_, pipelineCache_, 1, &graphicsPipelineCI, nullptr, &outPipelines.cutout) != VK_SUCCESS) {
+		destroyPipelinesOnError();
+		return false;
+	}
+
+	VkSpecializationInfo cutoutLinearSpecInfo = vks::initializers::specializationInfo(entries, linearConstants.byteSize(), linearConstants.data());
+	graphicsStages[1].pSpecializationInfo = &cutoutLinearSpecInfo;
+	if (vkCreateGraphicsPipelines(device_, pipelineCache_, 1, &graphicsPipelineCI, nullptr, &outPipelines.cutoutLinear) != VK_SUCCESS) {
 		destroyPipelinesOnError();
 		return false;
 	}
@@ -758,7 +786,7 @@ bool GpuDrivenResources::rebuildStaticResources(SceneManager& sceneManager, cons
 	return true;
 }
 
-bool GpuDrivenResources::updatePerFrameResources(uint32_t frameIndex, SceneManager& sceneManager, const std::vector<HAnimatedModel>& models)
+bool GpuDrivenResources::updatePerFrameResources(uint32_t frameIndex, SceneManager& sceneManager, const std::vector<HAnimatedModel>& models, const glm::mat4& viewMatrix)
 {
 	if (frameIndex >= kMaxFramesInFlight) return false;
 
@@ -768,6 +796,30 @@ bool GpuDrivenResources::updatePerFrameResources(uint32_t frameIndex, SceneManag
 	uint32_t transmissionCount = 0;
 	uint32_t transparentCount = 0;
 	sceneManager.buildInstanceGpuArrayAll(models, instances, &opaqueCount, &cutoutCount, &transmissionCount, &transparentCount);
+
+	if (transmissionCount > 1 && !primitiveArrayCpu_.empty()) {
+		const size_t transmissionOffset = size_t(opaqueCount) + size_t(cutoutCount);
+		const size_t transmissionEnd = std::min(transmissionOffset + size_t(transmissionCount), instances.size());
+		if (transmissionOffset < transmissionEnd) {
+			std::stable_sort(instances.begin() + transmissionOffset, instances.begin() + transmissionEnd, [&](const InstanceGpu& lhs, const InstanceGpu& rhs) {
+				const PrimitiveGpu& lhsPrimitive = primitiveArrayCpu_[lhs.primitiveIndex];
+				const PrimitiveGpu& rhsPrimitive = primitiveArrayCpu_[rhs.primitiveIndex];
+				return computeInstanceViewDepth(lhs, lhsPrimitive, viewMatrix) > computeInstanceViewDepth(rhs, rhsPrimitive, viewMatrix);
+			});
+		}
+	}
+
+	if (transparentCount > 1 && !primitiveArrayCpu_.empty()) {
+		const size_t transparentOffset = size_t(opaqueCount) + size_t(cutoutCount) + size_t(transmissionCount);
+		const size_t transparentEnd = std::min(transparentOffset + size_t(transparentCount), instances.size());
+		if (transparentOffset < transparentEnd) {
+			std::stable_sort(instances.begin() + transparentOffset, instances.begin() + transparentEnd, [&](const InstanceGpu& lhs, const InstanceGpu& rhs) {
+				const PrimitiveGpu& lhsPrimitive = primitiveArrayCpu_[lhs.primitiveIndex];
+				const PrimitiveGpu& rhsPrimitive = primitiveArrayCpu_[rhs.primitiveIndex];
+				return computeInstanceViewDepth(lhs, lhsPrimitive, viewMatrix) > computeInstanceViewDepth(rhs, rhsPrimitive, viewMatrix);
+			});
+		}
+	}
 
 	FrameData& frame = frames_[frameIndex];
 	const bool needResize = !frame.instanceArrayBuffer.buffer
@@ -909,7 +961,12 @@ VkPipeline GpuDrivenResources::getGraphicsPipeline(VkRenderPass renderPass, GpuD
 	if (it == graphicsPipelinesByRenderPass_.end()) return VK_NULL_HANDLE;
 	const GraphicsPipelineSet& pipelines = it->second;
 
-	if (queue == GpuDrivenDrawQueue::Transparent) {
+	if (queue == GpuDrivenDrawQueue::Cutout) {
+		if (linearToneMap && pipelines.cutoutLinear) return pipelines.cutoutLinear;
+		if (pipelines.cutout) return pipelines.cutout;
+	}
+
+	if (queue == GpuDrivenDrawQueue::Transparent || queue == GpuDrivenDrawQueue::Transmission) {
 		if (linearToneMap && pipelines.transparentLinear) return pipelines.transparentLinear;
 		if (pipelines.transparent) return pipelines.transparent;
 	}
@@ -973,6 +1030,8 @@ void GpuDrivenResources::applyDebugLabels(const GLTFDebugLabelHelper* debugLabel
 		debugLabel->setPipeline(pipelines.wireframe, "GDR.Pipeline.Graphics.Wireframe" + suffix);
 		debugLabel->setPipeline(pipelines.solidLinear, "GDR.Pipeline.Graphics.Linear.Solid" + suffix);
 		debugLabel->setPipeline(pipelines.wireframeLinear, "GDR.Pipeline.Graphics.Linear.Wireframe" + suffix);
+		debugLabel->setPipeline(pipelines.cutout, "GDR.Pipeline.Graphics.Cutout" + suffix);
+		debugLabel->setPipeline(pipelines.cutoutLinear, "GDR.Pipeline.Graphics.Linear.Cutout" + suffix);
 		debugLabel->setPipeline(pipelines.transparent, "GDR.Pipeline.Graphics.Transparent" + suffix);
 		debugLabel->setPipeline(pipelines.transparentLinear, "GDR.Pipeline.Graphics.Linear.Transparent" + suffix);
 	}

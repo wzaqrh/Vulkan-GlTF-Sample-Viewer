@@ -69,6 +69,7 @@ public:
 	const GLTFPipelineSet* findSkyboxPipeline(const ConstantValue& constants, const ShaderMacros& macros) const;
 
 	void destroy();
+	void purgePipelinesForRenderPass(VkRenderPass renderPass);
 
 	const GLTFPipelineCacheStats& getPipelineCacheStats() const { return cacheStats_; }
 	void resetPipelineCacheStats() { cacheStats_ = {}; }

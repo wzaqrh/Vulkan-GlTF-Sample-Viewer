@@ -1266,5 +1266,4 @@ void VulkanGLTFSampleViewer::recordShadowCasterPass(VkCommandBuffer cmd, std::ve
 		if (debugLabel_) debugLabel_->endCmdLabel(cmd);
 	}
 
-	recordVsmBlurPass(cmd);
 }
