@@ -31,6 +31,8 @@ layout (location = 4) in vec3 v_Normal;
     int u_DiffuseTransmissionUVSet; \
     int u_DiffuseTransmissionColorUVSet; \
     int u_AnisotropyUVSet; \
+    int u_SpecularUVSet; \
+    int u_SpecularColorUVSet; \
     int u_BaseColorTexIndex; \
     int u_NormalTexIndex; \
     int u_MetallicRoughnessTexIndex; \
@@ -48,6 +50,8 @@ layout (location = 4) in vec3 v_Normal;
     int u_DiffuseTransmissionTexIndex; \
     int u_DiffuseTransmissionColorTexIndex; \
     int u_AnisotropyTexIndex; \
+    int u_SpecularTexIndex; \
+    int u_SpecularColorTexIndex; \
     int u_TexIndexPadding_0; \
     int u_TexIndexPadding_1; \
     int u_TexIndexPadding_2; \
@@ -71,6 +75,8 @@ layout (location = 4) in vec3 v_Normal;
     mat3 u_DiffuseTransmissionUVTransform; \
     mat3 u_DiffuseTransmissionColorUVTransform; \
     mat3 u_AnisotropyUVTransform; \
+    mat3 u_SpecularUVTransform; \
+    mat3 u_SpecularColorUVTransform; \
     vec4 u_BaseColorFactor; \
     vec3 u_Anisotropy; \
     float u_Dispersion; \
@@ -94,6 +100,8 @@ layout (location = 4) in vec3 v_Normal;
     float u_ClearcoatFactor; \
     vec3 u_SheenColorFactor; \
     float u_SheenRoughnessFactor; \
+    vec3 u_SpecularColorFactor; \
+    float u_SpecularFactor; \
     int u_AlphaMode; \
     int u_mtl_padding_0; \
     int u_mtl_padding_1; \
@@ -141,6 +149,8 @@ layout(set = MATERIAL_SET, binding = MTL_TEX_IRIDESCENE_THICKNESS_BINDING) unifo
 layout(set = MATERIAL_SET, binding = MTL_TEX_DIFFUSE_TRANSIMISSION_BINDING) uniform sampler2D u_DiffuseTransmissionSampler;
 layout(set = MATERIAL_SET, binding = MTL_TEX_DIFFUSE_TRANSIMISSION_COLOR_BINDING) uniform sampler2D u_DiffuseTransmissionColorSampler;
 layout(set = MATERIAL_SET, binding = MTL_TEX_ANISOTROPY_BINDING) uniform sampler2D u_AnisotropySampler;
+layout(set = MATERIAL_SET, binding = MTL_TEX_SPECULAR_BINDING) uniform sampler2D u_SpecularSampler;
+layout(set = MATERIAL_SET, binding = MTL_TEX_SPECULAR_COLOR_BINDING) uniform sampler2D u_SpecularColorSampler;
 #endif
 
 #include "gltf2_gdr_alias.glsl"
@@ -168,10 +178,12 @@ layout(set = MATERIAL_SET, binding = MTL_TEX_ANISOTROPY_BINDING) uniform sampler
 #define HAS_DIFFUSE_TRANSMISSION_MAP IS_VALID_UV_SET(u_DiffuseTransmissionUVSet)
 #define HAS_DIFFUSE_TRANSMISSION_COLOR_MAP IS_VALID_UV_SET(u_DiffuseTransmissionColorUVSet)
 #define HAS_ANISOTROPY_MAP IS_VALID_UV_SET(u_AnisotropyUVSet)
+#define HAS_SPECULAR_MAP IS_VALID_UV_SET(u_SpecularUVSet)
+#define HAS_SPECULAR_COLOR_MAP IS_VALID_UV_SET(u_SpecularColorUVSet)
 
 //#define MATERIAL_UNLIT
 //#define MATERIAL_SPECULARGLOSSINESS
-//#define MATERIAL_SPECULAR
+#define MATERIAL_SPECULAR
 #define MATERIAL_IOR
 #define MATERIAL_METALLICROUGHNESS (u_MetallicRoughnessUVSet >= -1)
 #define MATERIAL_SHEEN (u_SheenColorUVSet >= -1)
@@ -185,8 +197,8 @@ layout(set = MATERIAL_SET, binding = MTL_TEX_ANISOTROPY_BINDING) uniform sampler
 #define MATERIAL_EMISSIVE_STRENGTH (u_EmissiveStrength != 1.0)
 
 //#define HAS_DIFFUSE_UV_TRANSFORM
-//#define HAS_SPECULAR_UV_TRANSFORM
-//#define HAS_SPECULARCOLOR_UV_TRANSFORM
+#define HAS_SPECULAR_UV_TRANSFORM
+#define HAS_SPECULARCOLOR_UV_TRANSFORM
 #define HAS_BASECOLOR_UV_TRANSFORM
 #define HAS_NORMAL_UV_TRANSFORM
 #define HAS_METALLICROUGHNESS_UV_TRANSFORM
@@ -317,6 +329,7 @@ struct MaterialInfo
 
     // KHR_materials_specular 
     float specularWeight; // product of specularFactor and specularTexture.a
+    vec3 specularColorFactor;
 
     float transmissionFactor;
 
@@ -367,7 +380,8 @@ MaterialInfo initMaterialInfo()
     m.clearcoatRoughness = 0;
 
     //KHR_materials_specular 
-    m.specularWeight = 0; // product of specularFactor and specularTexture.a
+    m.specularWeight = 1; // product of specularFactor and specularTexture.a
+    m.specularColorFactor = vec3(1);
 
     m.transmissionFactor = 0;
 

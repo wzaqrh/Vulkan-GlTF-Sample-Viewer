@@ -1,7 +1,9 @@
 #include "AnimatedModel.h"
 #include "Camera.h"
 #include "Material.h"
+#include <algorithm>
 #include <glm/gtc/matrix_transform.hpp>
+#include <cstring>
 
 AnimatedModel::AnimatedModel(vks::VulkanDevice* vulkanDevice, VkDescriptorPool descriptorPool, VkQueue queue)
 {
@@ -137,6 +139,197 @@ static void generateTangents(std::vector<Vertex>& vertex, uint32_t vertexStart, 
 	}
 }
 
+struct AccessorDataView
+{
+	const uint8_t* data = nullptr;
+	size_t stride = 0;
+	size_t elementSize = 0;
+	size_t componentSize = 0;
+	int componentType = TINYGLTF_COMPONENT_TYPE_FLOAT;
+	bool normalized = false;
+	size_t componentCount = 0;
+	std::vector<uint8_t> ownedData;
+};
+
+static size_t getAccessorByteStride(const tinygltf::Accessor& accessor, const tinygltf::BufferView* view)
+{
+	if (view) {
+		const int byteStride = accessor.ByteStride(*view);
+		if (byteStride > 0) return static_cast<size_t>(byteStride);
+	}
+	const size_t componentSize = tinygltf::GetComponentSizeInBytes(accessor.componentType);
+	const size_t componentCount = tinygltf::GetNumComponentsInType(accessor.type);
+	return componentSize * componentCount;
+}
+
+static uint32_t readUnsignedIndex(const uint8_t* data, int componentType)
+{
+	switch (componentType)
+	{
+	case TINYGLTF_COMPONENT_TYPE_UNSIGNED_BYTE:
+		return static_cast<uint32_t>(data[0]);
+	case TINYGLTF_COMPONENT_TYPE_UNSIGNED_SHORT:
+	{
+		uint16_t v = 0;
+		memcpy(&v, data, sizeof(v));
+		return static_cast<uint32_t>(v);
+	}
+	case TINYGLTF_COMPONENT_TYPE_UNSIGNED_INT:
+	{
+		uint32_t v = 0;
+		memcpy(&v, data, sizeof(v));
+		return v;
+	}
+	default:
+		return 0;
+	}
+}
+
+static float readComponentAsFloat(const uint8_t* data, int componentType, bool normalized)
+{
+	switch (componentType)
+	{
+	case TINYGLTF_COMPONENT_TYPE_FLOAT:
+	{
+		float v = 0.0f;
+		memcpy(&v, data, sizeof(v));
+		return v;
+	}
+	case TINYGLTF_COMPONENT_TYPE_UNSIGNED_BYTE:
+	{
+		const uint8_t v = data[0];
+		if (normalized) return static_cast<float>(v) / 255.0f;
+		return static_cast<float>(v);
+	}
+	case TINYGLTF_COMPONENT_TYPE_BYTE:
+	{
+		int8_t v = 0;
+		memcpy(&v, data, sizeof(v));
+		if (!normalized) return static_cast<float>(v);
+		return std::max(-1.0f, static_cast<float>(v) / 127.0f);
+	}
+	case TINYGLTF_COMPONENT_TYPE_UNSIGNED_SHORT:
+	{
+		uint16_t v = 0;
+		memcpy(&v, data, sizeof(v));
+		if (normalized) return static_cast<float>(v) / 65535.0f;
+		return static_cast<float>(v);
+	}
+	case TINYGLTF_COMPONENT_TYPE_SHORT:
+	{
+		int16_t v = 0;
+		memcpy(&v, data, sizeof(v));
+		if (!normalized) return static_cast<float>(v);
+		return std::max(-1.0f, static_cast<float>(v) / 32767.0f);
+	}
+	case TINYGLTF_COMPONENT_TYPE_UNSIGNED_INT:
+	{
+		uint32_t v = 0;
+		memcpy(&v, data, sizeof(v));
+		if (normalized) return static_cast<float>(v) / 4294967295.0f;
+		return static_cast<float>(v);
+	}
+	default:
+		return 0.0f;
+	}
+}
+
+static glm::vec2 readVec2(const uint8_t* data, const AccessorDataView& view)
+{
+	glm::vec2 v(0.0f);
+	if (view.componentCount < 2 || view.componentSize == 0) return v;
+	v.x = readComponentAsFloat(data + view.componentSize * 0, view.componentType, view.normalized);
+	v.y = readComponentAsFloat(data + view.componentSize * 1, view.componentType, view.normalized);
+	return v;
+}
+
+static glm::vec3 readVec3(const uint8_t* data, const AccessorDataView& view)
+{
+	glm::vec3 v(0.0f);
+	if (view.componentCount < 3 || view.componentSize == 0) return v;
+	v.x = readComponentAsFloat(data + view.componentSize * 0, view.componentType, view.normalized);
+	v.y = readComponentAsFloat(data + view.componentSize * 1, view.componentType, view.normalized);
+	v.z = readComponentAsFloat(data + view.componentSize * 2, view.componentType, view.normalized);
+	return v;
+}
+
+static glm::vec4 readVec4(const uint8_t* data, const AccessorDataView& view)
+{
+	glm::vec4 v(0.0f);
+	if (view.componentCount < 4 || view.componentSize == 0) return v;
+	v.x = readComponentAsFloat(data + view.componentSize * 0, view.componentType, view.normalized);
+	v.y = readComponentAsFloat(data + view.componentSize * 1, view.componentType, view.normalized);
+	v.z = readComponentAsFloat(data + view.componentSize * 2, view.componentType, view.normalized);
+	v.w = readComponentAsFloat(data + view.componentSize * 3, view.componentType, view.normalized);
+	return v;
+}
+
+static uchar4 readJointIndices(const uint8_t* data, const AccessorDataView& view)
+{
+	if (view.componentCount < 4 || view.componentSize == 0) return uchar4(0);
+	return uchar4(
+		static_cast<uint8_t>(readUnsignedIndex(data + view.componentSize * 0, view.componentType)),
+		static_cast<uint8_t>(readUnsignedIndex(data + view.componentSize * 1, view.componentType)),
+		static_cast<uint8_t>(readUnsignedIndex(data + view.componentSize * 2, view.componentType)),
+		static_cast<uint8_t>(readUnsignedIndex(data + view.componentSize * 3, view.componentType)));
+}
+
+static bool buildAccessorDataView(const tinygltf::Model& input, int accessorIndex, AccessorDataView& out)
+{
+	if (accessorIndex < 0 || accessorIndex >= static_cast<int>(input.accessors.size())) return false;
+	const tinygltf::Accessor& accessor = input.accessors[accessorIndex];
+	out.componentType = accessor.componentType;
+	out.normalized = accessor.normalized;
+	out.componentCount = tinygltf::GetNumComponentsInType(accessor.type);
+	out.componentSize = tinygltf::GetComponentSizeInBytes(accessor.componentType);
+	out.elementSize = out.componentSize * out.componentCount;
+	if (out.elementSize == 0) return false;
+
+	const tinygltf::BufferView* baseView = nullptr;
+	if (accessor.bufferView >= 0 && accessor.bufferView < static_cast<int>(input.bufferViews.size())) {
+		baseView = &input.bufferViews[accessor.bufferView];
+	}
+	out.stride = getAccessorByteStride(accessor, baseView);
+	if (out.stride == 0) return false;
+
+	if (accessor.sparse.isSparse && accessor.sparse.count > 0) {
+		out.ownedData.assign(accessor.count * out.stride, 0u);
+		if (baseView) {
+			const auto& baseBuffer = input.buffers[baseView->buffer];
+			const size_t baseStart = static_cast<size_t>(baseView->byteOffset + accessor.byteOffset);
+			for (size_t i = 0; i < accessor.count; ++i) {
+				const size_t srcOffset = baseStart + i * out.stride;
+				const size_t dstOffset = i * out.stride;
+				memcpy(out.ownedData.data() + dstOffset, baseBuffer.data.data() + srcOffset, out.elementSize);
+			}
+		}
+
+		const auto& sparse = accessor.sparse;
+		if (sparse.indices.bufferView < 0 || sparse.values.bufferView < 0) return false;
+		const auto& indexView = input.bufferViews[sparse.indices.bufferView];
+		const auto& valueView = input.bufferViews[sparse.values.bufferView];
+		const auto& indexBuffer = input.buffers[indexView.buffer];
+		const auto& valueBuffer = input.buffers[valueView.buffer];
+		const size_t indexComponentSize = tinygltf::GetComponentSizeInBytes(sparse.indices.componentType);
+		const size_t indexStart = static_cast<size_t>(indexView.byteOffset + sparse.indices.byteOffset);
+		const size_t valueStart = static_cast<size_t>(valueView.byteOffset + sparse.values.byteOffset);
+		for (size_t i = 0; i < sparse.count; ++i) {
+			const uint8_t* indexPtr = indexBuffer.data.data() + indexStart + i * indexComponentSize;
+			const uint32_t index = readUnsignedIndex(indexPtr, sparse.indices.componentType);
+			if (index >= accessor.count) continue;
+			const uint8_t* valuePtr = valueBuffer.data.data() + valueStart + i * out.elementSize;
+			memcpy(out.ownedData.data() + static_cast<size_t>(index) * out.stride, valuePtr, out.elementSize);
+		}
+		out.data = out.ownedData.data();
+		return true;
+	}
+
+	if (!baseView) return false;
+	const auto& baseBuffer = input.buffers[baseView->buffer];
+	out.data = reinterpret_cast<const uint8_t*>(&(baseBuffer.data[baseView->byteOffset + accessor.byteOffset]));
+	return true;
+}
+
 void AnimatedModel::loadNode(const tinygltf::Node& inputNode, int nodeIndex, const tinygltf::Model& input, AnimatedModelNode* parent,
 	std::vector<uint32_t>& indexBuffer, std::vector<Vertex>& vertexBuffer, bool flipY)
 {
@@ -151,8 +344,13 @@ void AnimatedModel::loadNode(const tinygltf::Node& inputNode, int nodeIndex, con
 	if (inputNode.translation.size() == 3) node->position = glm::make_vec3(inputNode.translation.data());
 	if (inputNode.rotation.size() == 4) node->rotation = glm::make_quat(inputNode.rotation.data());
 	if (inputNode.scale.size() == 3) node->scale = glm::make_vec3(inputNode.scale.data());
-	if (inputNode.matrix.size() == 16) node->matrix = glm::make_mat4x4(inputNode.matrix.data());
-	node->localMatrix = Transform(node->position, node->rotation, node->scale).getMatrix() * node->matrix;
+	if (inputNode.matrix.size() == 16) {
+		node->matrix = glm::make_mat4x4(inputNode.matrix.data());
+		node->localMatrix = node->matrix;
+	}
+	else {
+		node->localMatrix = Transform(node->position, node->rotation, node->scale).getMatrix();
+	}
 	node->bindMatrix = node->localMatrix;
 
 	node->skinIndex = inputNode.skin;
@@ -174,24 +372,25 @@ void AnimatedModel::loadNode(const tinygltf::Node& inputNode, int nodeIndex, con
 			uint32_t firstIndex = static_cast<uint32_t>(indexBuffer.size());
 			uint32_t vertexStart = static_cast<uint32_t>(vertexBuffer.size());
 			uint32_t indexCount = 0;
-			const float* normalsBuffer = nullptr;
-			const float* tangentsBuffer = nullptr;
+			bool hasNormalsAccessor = false;
+			bool hasTangentsAccessor = false;
 			std::vector<double> vertexMin, vertexMax;
 			// Vertices
 			{
-				const float* positionBuffer = nullptr;
-				const float* texCoordsBuffer = nullptr;
-				const float* texCoordsBuffer1 = nullptr;
-				const uint16_t* jointIndicesBuffer = nullptr;
-				const float* jointWeightsBuffer = nullptr;
-				size_t tangentsStride = 0;
+				AccessorDataView positionView{};
+				AccessorDataView normalView{};
+				AccessorDataView tangentView{};
+				AccessorDataView texCoordView{};
+				AccessorDataView texCoord1View{};
+				AccessorDataView jointView{};
+				AccessorDataView weightView{};
 				size_t vertexCount = 0;
 
 				// Get buffer data for vertex positions
 				if (glTFPrimitive.attributes.find("POSITION") != glTFPrimitive.attributes.end()) {
-					const tinygltf::Accessor& accessor = input.accessors[glTFPrimitive.attributes.find("POSITION")->second];
-					const tinygltf::BufferView& view = input.bufferViews[accessor.bufferView];
-					positionBuffer = reinterpret_cast<const float*>(&(input.buffers[view.buffer].data[accessor.byteOffset + view.byteOffset]));
+					const int accessorIndex = glTFPrimitive.attributes.find("POSITION")->second;
+					if (!buildAccessorDataView(input, accessorIndex, positionView)) return;
+					const tinygltf::Accessor& accessor = input.accessors[accessorIndex];
 					vertexCount = accessor.count;
 					for (auto v : accessor.minValues)
 						vertexMin.push_back(v);
@@ -200,62 +399,79 @@ void AnimatedModel::loadNode(const tinygltf::Node& inputNode, int nodeIndex, con
 				}
 				// Get buffer data for vertex normals
 				if (glTFPrimitive.attributes.find("NORMAL") != glTFPrimitive.attributes.end()) {
-					const tinygltf::Accessor& accessor = input.accessors[glTFPrimitive.attributes.find("NORMAL")->second];
-					const tinygltf::BufferView& view = input.bufferViews[accessor.bufferView];
-					normalsBuffer = reinterpret_cast<const float*>(&(input.buffers[view.buffer].data[accessor.byteOffset + view.byteOffset]));
+					const int accessorIndex = glTFPrimitive.attributes.find("NORMAL")->second;
+					if (!buildAccessorDataView(input, accessorIndex, normalView)) return;
+					hasNormalsAccessor = true;
 				}
 				// Get buffer data for vertex tangents
 				if (glTFPrimitive.attributes.find("TANGENT") != glTFPrimitive.attributes.end()) {
-					const tinygltf::Accessor& accessor = input.accessors[glTFPrimitive.attributes.find("TANGENT")->second];
-					const tinygltf::BufferView& view = input.bufferViews[accessor.bufferView];
-					if (view.byteStride % 4 == 0) {
-						tangentsStride = view.byteStride / 4;
-						tangentsBuffer = reinterpret_cast<const float*>(&(input.buffers[view.buffer].data[accessor.byteOffset + view.byteOffset]));
-					}
+					const int accessorIndex = glTFPrimitive.attributes.find("TANGENT")->second;
+					if (!buildAccessorDataView(input, accessorIndex, tangentView)) return;
+					hasTangentsAccessor = true;
 				}
 				// Get buffer data for vertex texture coordinates
 				// glTF supports multiple sets, we only load the first one
 				if (glTFPrimitive.attributes.find("TEXCOORD_0") != glTFPrimitive.attributes.end()) {
-					const tinygltf::Accessor& accessor = input.accessors[glTFPrimitive.attributes.find("TEXCOORD_0")->second];
-					const tinygltf::BufferView& view = input.bufferViews[accessor.bufferView];
-					texCoordsBuffer = reinterpret_cast<const float*>(&(input.buffers[view.buffer].data[accessor.byteOffset + view.byteOffset]));
+					const int accessorIndex = glTFPrimitive.attributes.find("TEXCOORD_0")->second;
+					if (!buildAccessorDataView(input, accessorIndex, texCoordView)) return;
 				}
 				if (glTFPrimitive.attributes.find("TEXCOORD_1") != glTFPrimitive.attributes.end()) {
-					const tinygltf::Accessor& accessor = input.accessors[glTFPrimitive.attributes.find("TEXCOORD_1")->second];
-					const tinygltf::BufferView& view = input.bufferViews[accessor.bufferView];
-					texCoordsBuffer1 = reinterpret_cast<const float*>(&(input.buffers[view.buffer].data[accessor.byteOffset + view.byteOffset]));
+					const int accessorIndex = glTFPrimitive.attributes.find("TEXCOORD_1")->second;
+					if (!buildAccessorDataView(input, accessorIndex, texCoord1View)) return;
 				}
 
 				if (glTFPrimitive.attributes.find("JOINTS_0") != glTFPrimitive.attributes.end())
 				{
-					const tinygltf::Accessor& accessor = input.accessors[glTFPrimitive.attributes.find("JOINTS_0")->second];
-					const tinygltf::BufferView& view = input.bufferViews[accessor.bufferView];
-					jointIndicesBuffer = reinterpret_cast<const uint16_t*>(&(input.buffers[view.buffer].data[accessor.byteOffset + view.byteOffset]));
+					const int accessorIndex = glTFPrimitive.attributes.find("JOINTS_0")->second;
+					if (!buildAccessorDataView(input, accessorIndex, jointView)) return;
 				}
 				// Get vertex joint weights
 				if (glTFPrimitive.attributes.find("WEIGHTS_0") != glTFPrimitive.attributes.end())
 				{
-					const tinygltf::Accessor& accessor = input.accessors[glTFPrimitive.attributes.find("WEIGHTS_0")->second];
-					const tinygltf::BufferView& view = input.bufferViews[accessor.bufferView];
-					jointWeightsBuffer = reinterpret_cast<const float*>(&(input.buffers[view.buffer].data[accessor.byteOffset + view.byteOffset]));
+					const int accessorIndex = glTFPrimitive.attributes.find("WEIGHTS_0")->second;
+					if (!buildAccessorDataView(input, accessorIndex, weightView)) return;
 				}
 
 				// Append data to model's vertex buffer
-				bool hasSkin = (jointIndicesBuffer && jointWeightsBuffer);
+				bool hasSkin = (jointView.data && weightView.data);
 				for (size_t v = 0; v < vertexCount; v++) {
 					Vertex vert{};
-					vert.pos = glm::vec4(glm::make_vec3(&positionBuffer[v * 3]), 1.0f);
-					if (normalsBuffer) vert.normal = glm::normalize(glm::make_vec3(&normalsBuffer[v * 3]));
-					if (tangentsBuffer) {
-						vert.tangent = glm::normalize(glm::make_vec3(&tangentsBuffer[v * tangentsStride]));
-						if (tangentsStride >= 4) vert.tangent_w = tangentsBuffer[v * tangentsStride + 3];
-						else vert.tangent_w = 1;
+					if (!positionView.data) return;
+					const uint8_t* positionData = positionView.data + v * positionView.stride;
+					vert.pos = glm::vec4(readVec3(positionData, positionView), 1.0f);
+					if (normalView.data) {
+						const uint8_t* normalData = normalView.data + v * normalView.stride;
+						vert.normal = glm::normalize(readVec3(normalData, normalView));
+					}
+					if (tangentView.data) {
+						const uint8_t* tangentData = tangentView.data + v * tangentView.stride;
+						const glm::vec4 tangent = readVec4(tangentData, tangentView);
+						vert.tangent = glm::normalize(glm::vec3(tangent));
+						vert.tangent_w = tangent.w;
 					}
 					vert.color = -1;
-					vert.uv = texCoordsBuffer ? glm::make_vec2(&texCoordsBuffer[v * 2]) : glm::vec3(0.0f);
-					vert.uv1 = texCoordsBuffer1 ? glm::make_vec2(&texCoordsBuffer1[v * 2]) : glm::vec3(0.0f);
-					vert.blendIndex = hasSkin ? uchar4(jointIndicesBuffer[v * 4], jointIndicesBuffer[v * 4 + 1], jointIndicesBuffer[v * 4 + 2], jointIndicesBuffer[v * 4 + 3]) : uchar4(0);
-					vert.blendWeight = hasSkin ? glm::make_vec4(&jointWeightsBuffer[v * 4]) : glm::vec4(0.0f);
+					if (texCoordView.data) {
+						const uint8_t* uvData = texCoordView.data + v * texCoordView.stride;
+						vert.uv = readVec2(uvData, texCoordView);
+					}
+					else {
+						vert.uv = glm::vec2(0.0f);
+					}
+					if (texCoord1View.data) {
+						const uint8_t* uv1Data = texCoord1View.data + v * texCoord1View.stride;
+						vert.uv1 = readVec2(uv1Data, texCoord1View);
+					}
+					else {
+						vert.uv1 = glm::vec2(0.0f);
+					}
+					if (hasSkin) {
+						vert.blendIndex = readJointIndices(jointView.data + v * jointView.stride, jointView);
+						vert.blendWeight = readVec4(weightView.data + v * weightView.stride, weightView);
+					}
+					else {
+						vert.blendIndex = uchar4(0);
+						vert.blendWeight = glm::vec4(0.0f);
+					}
 					if (flipY) {
 						vert.pos.y = -vert.pos.y;
 						vert.normal.y = -vert.normal.y;
@@ -265,38 +481,15 @@ void AnimatedModel::loadNode(const tinygltf::Node& inputNode, int nodeIndex, con
 			}
 			// Indices
 			{
+				AccessorDataView indexView{};
+				if (!buildAccessorDataView(input, glTFPrimitive.indices, indexView)) return;
 				const tinygltf::Accessor& accessor = input.accessors[glTFPrimitive.indices];
-				const tinygltf::BufferView& bufferView = input.bufferViews[accessor.bufferView];
-				const tinygltf::Buffer& buffer = input.buffers[bufferView.buffer];
 
 				indexCount += static_cast<uint32_t>(accessor.count);
 
-				// glTF supports different component types of indices
-				switch (accessor.componentType) {
-				case TINYGLTF_PARAMETER_TYPE_UNSIGNED_INT: {
-					const uint32_t* buf = reinterpret_cast<const uint32_t*>(&buffer.data[accessor.byteOffset + bufferView.byteOffset]);
-					for (size_t index = 0; index < accessor.count; index++) {
-						indexBuffer.push_back(buf[index] + vertexStart);
-					}
-					break;
-				}
-				case TINYGLTF_PARAMETER_TYPE_UNSIGNED_SHORT: {
-					const uint16_t* buf = reinterpret_cast<const uint16_t*>(&buffer.data[accessor.byteOffset + bufferView.byteOffset]);
-					for (size_t index = 0; index < accessor.count; index++) {
-						indexBuffer.push_back(buf[index] + vertexStart);
-					}
-					break;
-				}
-				case TINYGLTF_PARAMETER_TYPE_UNSIGNED_BYTE: {
-					const uint8_t* buf = reinterpret_cast<const uint8_t*>(&buffer.data[accessor.byteOffset + bufferView.byteOffset]);
-					for (size_t index = 0; index < accessor.count; index++) {
-						indexBuffer.push_back(buf[index] + vertexStart);
-					}
-					break;
-				}
-				default:
-					std::cerr << "Index component type " << accessor.componentType << " not supported!" << std::endl;
-					return;
+				for (size_t index = 0; index < accessor.count; index++) {
+					const uint8_t* indexPtr = indexView.data + index * indexView.stride;
+					indexBuffer.push_back(readUnsignedIndex(indexPtr, indexView.componentType) + vertexStart);
 				}
 			}
 			Primitive primitive{};
@@ -304,8 +497,8 @@ void AnimatedModel::loadNode(const tinygltf::Node& inputNode, int nodeIndex, con
 			primitive.indexCount = indexCount;
 			primitive.materialIndex = glTFPrimitive.material;
 
-			if (!normalsBuffer) generateNormals(vertexBuffer, vertexStart, vertexBuffer.size(), indexBuffer, firstIndex, indexBuffer.size());
-			if (!tangentsBuffer) generateTangents(vertexBuffer, vertexStart, vertexBuffer.size(), indexBuffer, firstIndex, indexBuffer.size());
+			if (!hasNormalsAccessor) generateNormals(vertexBuffer, vertexStart, vertexBuffer.size(), indexBuffer, firstIndex, indexBuffer.size());
+			if (!hasTangentsAccessor) generateTangents(vertexBuffer, vertexStart, vertexBuffer.size(), indexBuffer, firstIndex, indexBuffer.size());
 
 			auto& bbox = node->bbox;
 			if (vertexMin.size() >= 3 && vertexMax.size() >= 3)
@@ -368,10 +561,16 @@ void AnimatedModel::loadSkins(tinygltf::Model& input)
 		if (glTFSkin.inverseBindMatrices > -1)
 		{
 			const tinygltf::Accessor& accessor = input.accessors[glTFSkin.inverseBindMatrices];
-			const tinygltf::BufferView& bufferView = input.bufferViews[accessor.bufferView];
-			const tinygltf::Buffer& buffer = input.buffers[bufferView.buffer];
+			AccessorDataView inverseBindView{};
+			if (!buildAccessorDataView(input, glTFSkin.inverseBindMatrices, inverseBindView)) return;
+
 			skinI.inverseBindMatrices.resize(accessor.count);
-			memcpy(skinI.inverseBindMatrices.data(), &buffer.data[accessor.byteOffset + bufferView.byteOffset], accessor.count * sizeof(glm::mat4));
+			for (size_t matrixIndex = 0; matrixIndex < accessor.count; ++matrixIndex) {
+				glm::mat4 matrix(1.0f);
+				const uint8_t* matrixData = inverseBindView.data + matrixIndex * inverseBindView.stride;
+				memcpy(&matrix, matrixData, sizeof(glm::mat4));
+				skinI.inverseBindMatrices[matrixIndex] = matrix;
+			}
 
 			// Store inverse bind matrices for this skin in a shader storage buffer object
 			// To keep this sample simple, we create a host visible shader storage buffer
@@ -684,7 +883,8 @@ void AnimatedModel::setAnimationTime(float currentTime)
 		}
 
 		Transform transform(trackNode->position, trackNode->rotation, trackNode->scale);
-		trackNode->localMatrix = transform.getMatrix() * trackNode->matrix;
+		if (trackNode->matrix != glm::mat4(1.0f)) trackNode->localMatrix = trackNode->matrix;
+		else trackNode->localMatrix = transform.getMatrix();
 	}
 
 	for (auto& node : nodes_)

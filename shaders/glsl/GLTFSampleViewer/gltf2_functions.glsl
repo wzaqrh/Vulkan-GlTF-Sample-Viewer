@@ -213,6 +213,37 @@ MaterialInfo getSheenInfo(MaterialInfo info)
 }
 #endif
 
+/*  Specular  */
+#ifdef MATERIAL_SPECULAR
+vec2 getSpecularUV()
+{
+    vec3 uv = vec3(getTexcoordBySet(u_SpecularUVSet), 1.0);
+#ifdef HAS_SPECULAR_UV_TRANSFORM
+    uv = u_SpecularUVTransform * uv;
+#endif
+    return uv.xy;
+}
+vec2 getSpecularColorUV()
+{
+    vec3 uv = vec3(getTexcoordBySet(u_SpecularColorUVSet), 1.0);
+#ifdef HAS_SPECULARCOLOR_UV_TRANSFORM
+    uv = u_SpecularColorUVTransform * uv;
+#endif
+    return uv.xy;
+}
+MaterialInfo getSpecularInfo(MaterialInfo info)
+{
+    info.specularWeight = u_SpecularFactor;
+    if (HAS_SPECULAR_MAP) info.specularWeight *= texture(u_SpecularSampler, getSpecularUV()).a;
+
+    info.specularColorFactor = u_SpecularColorFactor;
+    if (HAS_SPECULAR_COLOR_MAP) info.specularColorFactor *= texture(u_SpecularColorSampler, getSpecularColorUV()).rgb;
+
+    info.f0_dielectric *= info.specularColorFactor;
+    return info;
+}
+#endif
+
 /*  ClearCoat  */
 #ifdef MATERIAL_CLEARCOAT
 vec2 getClearcoatUV()

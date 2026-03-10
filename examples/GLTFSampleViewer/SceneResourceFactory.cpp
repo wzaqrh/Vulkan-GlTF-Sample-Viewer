@@ -1,6 +1,8 @@
 #include "SceneResourceFactory.h"
 #include "AnimatedModel.h"
 #include "SceneManager.h"
+#include "VulkanCommand.h"
+#include "VulkanCommandTaskManager.h"
 
 namespace
 {
@@ -26,12 +28,14 @@ void SceneResourceFactory::setContext(
 	vks::VulkanDevice* vulkanDevice,
 	VkQueue queue,
 	MaterialFactory* materialFactory,
-	SceneManager* sceneManager)
+	SceneManager* sceneManager,
+	vks::CommandTaskManager* commandTaskManager)
 {
 	vulkanDevice_ = vulkanDevice;
 	queue_ = queue;
 	materialFactory_ = materialFactory;
 	sceneManager_ = sceneManager;
+	commandTaskManager_ = commandTaskManager;
 }
 
 void SceneResourceFactory::resetModelResources(AnimatedModel& model) const
@@ -60,7 +64,9 @@ bool SceneResourceFactory::loadModel(AnimatedModel& model, tinygltf::Model& gltf
 	const uint32_t localDefaultMaterialIndex = 0;
 
 	std::vector<vks::Texture2D> textures;
-	if (!textureFactory_.createFromGltf(vulkanDevice_, queue_, gltfInput, textures)) {
+	vks::VulkanCommandRAII textureUploadBatch(commandTaskManager_ ? commandTaskManager_->allocPrimaryCmd(queue_) : vks::VulkanCommand{});
+	auto* uploadCommand = textureUploadBatch.command();
+	if (!textureFactory_.createFromGltf(vulkanDevice_, queue_, gltfInput, textures, uploadCommand)) {
 		destroyMaterials(materials);
 		return resetOnError();
 	}

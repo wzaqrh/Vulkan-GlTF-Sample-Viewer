@@ -3,6 +3,11 @@
 #include "GLTFConfig.h"
 #include <array>
 
+namespace vks
+{
+class CommandTaskManager;
+}
+
 class AnimatedModel;
 struct EnviromentImagesPath 
 {
@@ -29,6 +34,7 @@ class Enviroment
 	VkDevice device_ = VK_NULL_HANDLE;
 	VkDescriptorPool descriptorPool_ = VK_NULL_HANDLE;
 	VkQueue queue_ = VK_NULL_HANDLE;
+	vks::CommandTaskManager* commandTaskManager_ = nullptr;
 	uint32_t frameIndex_ = 0;
 
 	EnviromentUniforms params{};
@@ -45,7 +51,7 @@ public:
 	vks::TextureCubeMap imageLambertEnv, imageGGXEnv, imageCharlieEnv;
 	VkDescriptorImageInfo transmissionTexture_ = { VK_NULL_HANDLE, VK_NULL_HANDLE };
 public:
-	Enviroment(vks::VulkanDevice* vulkanDevice, VkDescriptorPool descriptorPool, VkQueue queue);
+	Enviroment(vks::VulkanDevice* vulkanDevice, VkDescriptorPool descriptorPool, VkQueue queue, vks::CommandTaskManager* commandTaskManager);
 	~Enviroment();
 	void reset();
 	void load(EnviromentImagesPath imagePaths, const EnvTransmissionSource* transmissionSource = nullptr);

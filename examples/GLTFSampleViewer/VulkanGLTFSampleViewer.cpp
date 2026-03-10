@@ -4,8 +4,10 @@
 #include "RenderGraph/ResourceHandler.hpp"
 #include "RenderGraph/RunnableGraph.hpp"
 #include "ModelLoadProgress.h"
+#include "TaskThreadPool.h"
 #include "TinyGltfTool.h"
 #include "TimeProfile.h"
+#include "VulkanCommandTaskManager.h"
 #include <filesystem>
 #if defined(_WIN32)
 #include <windows.h>
@@ -40,6 +42,7 @@ VulkanGLTFSampleViewer::VulkanGLTFSampleViewer()
 	debugLabel_ = std::make_unique<GLTFDebugLabelHelper>();
 	sceneResourceFactory_ = std::make_unique<SceneResourceFactory>();
 	sceneManager_ = std::make_unique<SceneManager>();
+	sceneDrawBatchThreadPool_ = std::make_unique<gltfviewer::TaskThreadPool>(gltfviewer::computeDefaultTaskThreadCount());
 	gpuDrivenResources_ = std::make_unique<GpuDrivenResources>();
 
 	modelFilleName_ = "ToyCar";
@@ -452,6 +455,7 @@ void VulkanGLTFSampleViewer::prepare()
 {
 	initSettings();
 	VulkanExampleBase::prepare();
+	textureCommandTaskManager_ = std::make_unique<vks::CommandTaskManager>(vulkanDevice, vulkanDevice->commandPool);
 	if (!initScene()) return;
 	preparePipelines();
 	buildCommandBuffers();
@@ -587,11 +591,11 @@ bool VulkanGLTFSampleViewer::rebuildSceneModels(tinygltf::Model& gltfCamera, boo
 		return modelHandle;
 	};
 
-	const HAnimatedModel floorModel = createAndLoadModel("plane", floorGltf);
-	if (!floorModel) return retireNewModelsOnFailure();
-
 	const HAnimatedModel mainModel = createAndLoadModel(BuildModelDebugName(modelFilleName_), mainGltf);
 	if (!mainModel) return retireNewModelsOnFailure();
+
+	const HAnimatedModel floorModel = createAndLoadModel("plane", floorGltf);
+	if (!floorModel) return retireNewModelsOnFailure();
 
 	for (const auto& extraModel : extraModelFiles_) {
 		if (extraModel.empty()) continue;
@@ -602,12 +606,12 @@ bool VulkanGLTFSampleViewer::rebuildSceneModels(tinygltf::Model& gltfCamera, boo
 	}
 
 	sceneModels_ = newModels;
-	if (sceneModels_.size() <= 1) return false;
+	if (sceneModels_.empty()) return false;
 
-	const BoundingBox mainModelBBox = sceneModels_[1]->getWorldBBox().transform(sceneModels_[1]->rootTransform_);
-	sceneModels_[0]->rootTransform_ = sceneModels_[0]->makeGroundTransformForTargetBBox(mainModelBBox, floorScaleXZ_, floorYOffset_);
-	model_ = sceneModels_[1];
-
+	const BoundingBox mainModelBBox = sceneModels_[0]->getWorldBBox().transform(sceneModels_[0]->rootTransform_);
+	model_ = sceneModels_[0];
+	if (sceneModels_.size() > 1) sceneModels_[1]->rootTransform_ = sceneModels_[1]->makeGroundTransformForTargetBBox(mainModelBBox, floorScaleXZ_, floorYOffset_);
+	
 	constantValue_.useSkeleton() = 0;
 	for (const auto& sceneModel : sceneModels_) {
 		if (sceneModel && sceneModel->hasSkin()) {
@@ -703,13 +707,13 @@ bool VulkanGLTFSampleViewer::initScene()
 	descriptorPoolInfo.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
 	VK_CHECK_RESULT(vkCreateDescriptorPool(device, &descriptorPoolInfo, nullptr, &descriptorPool));
 	
-	enviroment_ = std::make_shared<Enviroment>(vulkanDevice, descriptorPool, queue);
+	enviroment_ = std::make_shared<Enviroment>(vulkanDevice, descriptorPool, queue, textureCommandTaskManager_.get());
 	lightMgr_ = std::make_shared<LightManager>(vulkanDevice, descriptorPool);
 	cameraFac_ = std::make_shared<CameraFactory>(vulkanDevice, descriptorPool);
 	mtlFac_ = std::make_shared<MaterialFactory>(vulkanDevice, descriptorPool);
 	if (!sceneResourceFactory_) sceneResourceFactory_ = std::make_unique<SceneResourceFactory>();
 	if (!sceneManager_) sceneManager_ = std::make_unique<SceneManager>();
-	sceneResourceFactory_->setContext(vulkanDevice, queue, mtlFac_.get(), sceneManager_.get());
+	sceneResourceFactory_->setContext(vulkanDevice, queue, mtlFac_.get(), sceneManager_.get(), textureCommandTaskManager_.get());
 	sceneManager_->setDevice(device);
 	sceneManager_->setModelCreateContext(vulkanDevice, descriptorPool, queue);
 	sceneManager_->clear();

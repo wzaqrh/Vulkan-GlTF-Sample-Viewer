@@ -23,6 +23,8 @@ layout(location = 7) flat in int v_MaterialIndex;
 #define u_DiffuseTransmissionUVSet GDR_MATERIAL_FIELD(u_DiffuseTransmissionUVSet)
 #define u_DiffuseTransmissionColorUVSet GDR_MATERIAL_FIELD(u_DiffuseTransmissionColorUVSet)
 #define u_AnisotropyUVSet GDR_MATERIAL_FIELD(u_AnisotropyUVSet)
+#define u_SpecularUVSet GDR_MATERIAL_FIELD(u_SpecularUVSet)
+#define u_SpecularColorUVSet GDR_MATERIAL_FIELD(u_SpecularColorUVSet)
 
 #define u_Ior GDR_MATERIAL_FIELD(u_Ior)
 #define u_AlphaCutoff GDR_MATERIAL_FIELD(u_AlphaCutoff)
@@ -45,6 +47,8 @@ layout(location = 7) flat in int v_MaterialIndex;
 #define u_DiffuseTransmissionUVTransform GDR_MATERIAL_FIELD(u_DiffuseTransmissionUVTransform)
 #define u_DiffuseTransmissionColorUVTransform GDR_MATERIAL_FIELD(u_DiffuseTransmissionColorUVTransform)
 #define u_AnisotropyUVTransform GDR_MATERIAL_FIELD(u_AnisotropyUVTransform)
+#define u_SpecularUVTransform GDR_MATERIAL_FIELD(u_SpecularUVTransform)
+#define u_SpecularColorUVTransform GDR_MATERIAL_FIELD(u_SpecularColorUVTransform)
 
 #define u_BaseColorFactor GDR_MATERIAL_FIELD(u_BaseColorFactor)
 #define u_Anisotropy GDR_MATERIAL_FIELD(u_Anisotropy)
@@ -69,6 +73,8 @@ layout(location = 7) flat in int v_MaterialIndex;
 #define u_ClearcoatFactor GDR_MATERIAL_FIELD(u_ClearcoatFactor)
 #define u_SheenColorFactor GDR_MATERIAL_FIELD(u_SheenColorFactor)
 #define u_SheenRoughnessFactor GDR_MATERIAL_FIELD(u_SheenRoughnessFactor)
+#define u_SpecularColorFactor GDR_MATERIAL_FIELD(u_SpecularColorFactor)
+#define u_SpecularFactor GDR_MATERIAL_FIELD(u_SpecularFactor)
 #define u_AlphaMode GDR_MATERIAL_FIELD(u_AlphaMode)
 
 #define u_BaseColorSampler GDR_TEX_SRGB_BY_INDEX(u_MaterialArray[u_CurMtlIndex].u_BaseColorTexIndex)
@@ -88,6 +94,8 @@ layout(location = 7) flat in int v_MaterialIndex;
 #define u_DiffuseTransmissionSampler GDR_TEX_LINEAR_BY_INDEX(u_MaterialArray[u_CurMtlIndex].u_DiffuseTransmissionTexIndex)
 #define u_DiffuseTransmissionColorSampler GDR_TEX_LINEAR_BY_INDEX(u_MaterialArray[u_CurMtlIndex].u_DiffuseTransmissionColorTexIndex)
 #define u_AnisotropySampler GDR_TEX_LINEAR_BY_INDEX(u_MaterialArray[u_CurMtlIndex].u_AnisotropyTexIndex)
+#define u_SpecularSampler GDR_TEX_LINEAR_BY_INDEX(u_MaterialArray[u_CurMtlIndex].u_SpecularTexIndex)
+#define u_SpecularColorSampler GDR_TEX_SRGB_BY_INDEX(u_MaterialArray[u_CurMtlIndex].u_SpecularColorTexIndex)
 
 // ?????????????????????????
 #define u_DiffuseFactor u_BaseColorFactor

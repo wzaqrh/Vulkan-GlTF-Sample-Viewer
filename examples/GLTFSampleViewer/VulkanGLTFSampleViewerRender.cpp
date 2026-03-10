@@ -1,6 +1,8 @@
 ﻿#include "VulkanGLTFSampleViewer.h"
 #include "StringHelper.h"
+#include "TaskThreadPool.h"
 #include "TimeProfile.h"
+#include "VulkanCommandTaskManager.h"
 #include "RenderGraph/FrameGraph.hpp"
 #include "RenderGraph/FrameGraphFunctions.hpp"
 #include "RenderGraph/GraphContext.hpp"
@@ -76,17 +78,9 @@ std::string buildPureQueueDrawLabel(const std::string& caption, const std::strin
 	return vks::StringHelper::strFormat("%s.Draw.%s.%s.%zu", caption.c_str(), modelName.c_str(), getGpuDrivenQueueLabel(queue), drawIndex);
 }
 
-struct SceneDrawableRef
+std::vector<SceneDrawRef> buildSortedSceneDrawRefs(std::vector<SceneDrawBatch>& sceneBatches, GpuDrivenDrawQueue queue)
 {
-	AnimatedModel* model = nullptr;
-	Drawable* drawable = nullptr;
-	size_t batchIndex = 0;
-	size_t drawIndex = 0;
-};
-
-std::vector<SceneDrawableRef> buildSortedSceneDrawableRefs(std::vector<SceneDrawBatch>& sceneBatches, GpuDrivenDrawQueue queue)
-{
-	std::vector<SceneDrawableRef> refs;
+	std::vector<SceneDrawRef> refs;
 	for (size_t batchIndex = 0; batchIndex < sceneBatches.size(); ++batchIndex) {
 		auto& batch = sceneBatches[batchIndex];
 		std::vector<Drawable>* drawables = nullptr;
@@ -102,11 +96,28 @@ std::vector<SceneDrawableRef> buildSortedSceneDrawableRefs(std::vector<SceneDraw
 		}
 		if (!drawables || !batch.model) continue;
 		for (size_t drawIndex = 0; drawIndex < drawables->size(); ++drawIndex) {
-			refs.push_back(SceneDrawableRef{ batch.model, &(*drawables)[drawIndex], batchIndex, drawIndex });
+			refs.push_back(SceneDrawRef{ batchIndex, drawIndex });
 		}
 	}
-	std::stable_sort(refs.begin(), refs.end(), [](const SceneDrawableRef& lhs, const SceneDrawableRef& rhs) {
-		return lhs.drawable->depth_ > rhs.drawable->depth_;
+	std::stable_sort(refs.begin(), refs.end(), [&sceneBatches, queue](const SceneDrawRef& lhs, const SceneDrawRef& rhs) {
+		const auto& lhsBatch = sceneBatches[lhs.batchIndex];
+		const auto& rhsBatch = sceneBatches[rhs.batchIndex];
+		const Drawable* lhsDrawable = nullptr;
+		const Drawable* rhsDrawable = nullptr;
+		switch (queue) {
+		case GpuDrivenDrawQueue::Transmission:
+			lhsDrawable = &lhsBatch.drawables.transmissionQueue_[lhs.drawIndex];
+			rhsDrawable = &rhsBatch.drawables.transmissionQueue_[rhs.drawIndex];
+			break;
+		case GpuDrivenDrawQueue::Transparent:
+			lhsDrawable = &lhsBatch.drawables.transparentQueue_[lhs.drawIndex];
+			rhsDrawable = &rhsBatch.drawables.transparentQueue_[rhs.drawIndex];
+			break;
+		default:
+			break;
+		}
+		if (!lhsDrawable || !rhsDrawable) return false;
+		return lhsDrawable->depth_ > rhsDrawable->depth_;
 	});
 	return refs;
 }
@@ -165,15 +176,71 @@ void insertComputeToIndirectBufferBarrier(VkCommandBuffer cmd, VkBuffer indirect
 
 void VulkanGLTFSampleViewer::buildSceneDrawBatches(std::vector<SceneDrawBatch>& sceneBatches)
 {
+	TIMEPROFILE_SCOPE_INTERVAL("Scene.BuildDrawBatches");
 	sceneBatches.clear();
 	sceneBatches.reserve(sceneModels_.size());
-	for (auto& modelHandle : sceneModels_) {
-		if (!modelHandle) continue;
+	if (!userCamera_ || sceneModels_.empty()) return;
 
-		SceneDrawBatch batch;
-		batch.model = modelHandle.get();
-		modelHandle->getDrawableQueueGroup(batch.drawables, *userCamera_, modelHandle->rootTransform_);
-		sceneBatches.push_back(batch);
+	const bool useParallelBuild =
+		sceneDrawBatchThreadPool_ &&
+		sceneDrawBatchThreadPool_->isEnabled() &&
+		sceneModels_.size() >= 4;
+	if (!useParallelBuild) 
+	{
+		for (auto& modelHandle : sceneModels_) {
+			if (!modelHandle) continue;
+
+			SceneDrawBatch batch;
+			batch.model = modelHandle.get();
+			modelHandle->getDrawableQueueGroup(batch.drawables, *userCamera_, modelHandle->rootTransform_);
+			sceneBatches.push_back(std::move(batch));
+		}
+	}
+	else 
+	{
+		std::vector<SceneDrawBatch> stagedBatches(sceneModels_.size());
+		std::vector<uint8_t> validFlags(sceneModels_.size(), 0u);
+		sceneDrawBatchThreadPool_->parallelFor(sceneModels_.size(), 2, [this, &stagedBatches, &validFlags](size_t beginIndex, size_t endIndex) {
+			for (size_t modelIndex = beginIndex; modelIndex < endIndex; ++modelIndex) {
+				auto& modelHandle = sceneModels_[modelIndex];
+				if (!modelHandle) continue;
+
+				auto& batch = stagedBatches[modelIndex];
+				batch.model = modelHandle.get();
+				modelHandle->getDrawableQueueGroup(batch.drawables, *userCamera_, modelHandle->rootTransform_);
+				validFlags[modelIndex] = 1u;
+			}
+			});
+		for (size_t modelIndex = 0; modelIndex < stagedBatches.size(); ++modelIndex) {
+			if (!validFlags[modelIndex]) continue;
+			sceneBatches.push_back(std::move(stagedBatches[modelIndex]));
+		}
+	}
+}
+
+void VulkanGLTFSampleViewer::rebuildFrameSceneDrawCache()
+{
+	TIMEPROFILE_SCOPE_INTERVAL("Scene.RebuildDrawCache");
+	buildSceneDrawBatches(frameSceneDrawBatches_);
+	{
+		TIMEPROFILE_SCOPE_INTERVAL("Scene.SortPerBatchQueues");
+		for (auto& batch : frameSceneDrawBatches_) {
+			batch.drawables.sortTransparentQueueByDepth();
+			batch.drawables.sortTransmissionQueueByDepth();
+		}
+	}
+	{
+		TIMEPROFILE_SCOPE_INTERVAL("Scene.BuildTransmissionRefs");
+		frameTransmissionDrawRefs_ = buildSortedSceneDrawRefs(frameSceneDrawBatches_, GpuDrivenDrawQueue::Transmission);
+	}
+	{
+		TIMEPROFILE_SCOPE_INTERVAL("Scene.BuildTransparentRefs");
+		frameTransparentDrawRefs_ = buildSortedSceneDrawRefs(frameSceneDrawBatches_, GpuDrivenDrawQueue::Transparent);
+	}
+	frameSkyDrawables_ = {};
+	if (skyBox_ && userCamera_) {
+		TIMEPROFILE_SCOPE_INTERVAL("Scene.BuildSkyDrawables");
+		skyBox_->getDrawableQueueGroup(frameSkyDrawables_, *userCamera_);
 	}
 }
 
@@ -404,6 +471,7 @@ void VulkanGLTFSampleViewer::drawScene(int currentBuffer)
 void VulkanGLTFSampleViewer::updateScene()
 {
 	TIMEPROFILE_FUNCTION_AUTO();
+	if (textureCommandTaskManager_) textureCommandTaskManager_->collectCompleted(false);
 	if (!paused) animationTime_ += timerSpeed * frameTimer;
 	if (userCamera_) userCamera_->setFrameIndex(rgFrameIndex_);
 	if (lightMgr_) lightMgr_->setFrameIndex(rgFrameIndex_);
@@ -419,6 +487,7 @@ void VulkanGLTFSampleViewer::updateScene()
 	userCamera_->uploadParams2Gpu();
 	lightMgr_->uploadParams2Gpu();
 	enviroment_->uploadParams2Gpu();
+	rebuildFrameSceneDrawCache();
 }
 void VulkanGLTFSampleViewer::myRrenderFrame()
 {
@@ -489,9 +558,7 @@ void VulkanGLTFSampleViewer::waitRenderGraphRunnablesIdle()
 void VulkanGLTFSampleViewer::recordRenderGraphShadowPass(VkCommandBuffer cmd)
 {
 	TIMEPROFILE_SCOPE_INTERVAL("RG.ShadowPass");
-	std::vector<SceneDrawBatch> sceneBatches;
-	buildSceneDrawBatches(sceneBatches);
-	recordShadowCasterPass(cmd, sceneBatches);
+	recordShadowCasterPass(cmd, frameSceneDrawBatches_);
 }
 
 void VulkanGLTFSampleViewer::recordRenderGraphShadowPostPass(VkCommandBuffer cmd)
@@ -508,14 +575,8 @@ void VulkanGLTFSampleViewer::recordRenderGraphOpaquePass(VkCommandBuffer cmd)
 	defaultClearColor = { { 0.886f, 0.886f, 0.886f, 1.0f } };
 	auto clearValues = buildMainPassClearValues(isMSAAEnabled(), defaultClearColor);
 
-	std::vector<SceneDrawBatch> sceneBatches;
-	buildSceneDrawBatches(sceneBatches);
-	for (auto& batch : sceneBatches) {
-		batch.drawables.sortTransparentQueueByDepth();
-		batch.drawables.sortTransmissionQueueByDepth();
-	}
-	DrawableQueueGroup skyDQG;
-	skyBox_->getDrawableQueueGroup(skyDQG, *userCamera_);
+	auto& sceneBatches = frameSceneDrawBatches_;
+	auto& skyDQG = frameSkyDrawables_;
 
 	VkViewport viewport = vks::initializers::viewport((float)width, (float)height, 0.0f, 1.0f);
 	vkCmdSetViewport(cmd, 0, 1, &viewport);
@@ -927,17 +988,8 @@ void VulkanGLTFSampleViewer::recordRenderGraphMainScenePassPure(VkCommandBuffer 
 	if (!ensurePureMainScenePipelines(uint32_t(passIndex))) return;
 	if (!lightMgr_) return;
 	const bool useSmaaPass = smaaEnabled_ && smaaPass_.isReady;
-
-
-	std::vector<SceneDrawBatch> sceneBatches;
-	buildSceneDrawBatches(sceneBatches);
-	for (auto& batch : sceneBatches) {
-		batch.drawables.sortTransparentQueueByDepth();
-		batch.drawables.sortTransmissionQueueByDepth();
-	}
-
-	DrawableQueueGroup skyDQG;
-	skyBox_->getDrawableQueueGroup(skyDQG, *userCamera_);
+	auto& sceneBatches = frameSceneDrawBatches_;
+	auto& skyDQG = frameSkyDrawables_;
 
 	std::array<VkDescriptorSet, 3> descriptorSets = {
 		enviroment_->getDescriptorSet(),
@@ -1093,15 +1145,8 @@ void VulkanGLTFSampleViewer::recordRenderGraphMainScenePassPureToSmaaSceneLegacy
 	defaultClearColor = { { 0.886f, 0.886f, 0.886f, 1.0f } };
 	const auto clearValues = buildMainPassClearValues(false, defaultClearColor);
 
-	std::vector<SceneDrawBatch> sceneBatches;
-	buildSceneDrawBatches(sceneBatches);
-	for (auto& batch : sceneBatches) {
-		batch.drawables.sortTransparentQueueByDepth();
-		batch.drawables.sortTransmissionQueueByDepth();
-	}
-
-	DrawableQueueGroup skyDQG;
-	skyBox_->getDrawableQueueGroup(skyDQG, *userCamera_);
+	auto& sceneBatches = frameSceneDrawBatches_;
+	auto& skyDQG = frameSkyDrawables_;
 
 	std::array<VkDescriptorSet, 3> descriptorSets = {
 		enviroment_->getDescriptorSet(),
@@ -1237,8 +1282,7 @@ void VulkanGLTFSampleViewer::recordRenderGraphCutoutPassPure(VkCommandBuffer cmd
 	const VkRenderPass pureRenderPass = rgCutoutPurePass_->getRenderPass(uint32_t(passIndex));
 	if (!ensurePureScenePipelinesForRenderPass(pureRenderPass)) return;
 
-	std::vector<SceneDrawBatch> sceneBatches;
-	buildSceneDrawBatches(sceneBatches);
+	auto& sceneBatches = frameSceneDrawBatches_;
 
 	std::array<VkDescriptorSet, 3> descriptorSets = {
 		enviroment_->getDescriptorSet(),
@@ -1351,9 +1395,7 @@ void VulkanGLTFSampleViewer::recordRenderGraphTransmissionPassPure(VkCommandBuff
 	if (!rgTransmissionPurePass_) return;
 	const VkRenderPass pureRenderPass = rgTransmissionPurePass_->getRenderPass(uint32_t(passIndex));
 	if (!ensurePureScenePipelinesForRenderPass(pureRenderPass)) return;
-
-	std::vector<SceneDrawBatch> sceneBatches;
-	buildSceneDrawBatches(sceneBatches);
+	auto& sceneBatches = frameSceneDrawBatches_;
 
 	std::array<VkDescriptorSet, 3> descriptorSets = {
 		enviroment_->getDescriptorSet(),
@@ -1395,7 +1437,7 @@ void VulkanGLTFSampleViewer::recordRenderGraphTransmissionPassPure(VkCommandBuff
 			useGpuDrivenTransmission = false;
 		}
 	}
-	const auto sortedDrawables = buildSortedSceneDrawableRefs(sceneBatches, queue);
+	const auto& sortedDrawables = frameTransmissionDrawRefs_;
 
 	const std::string caption = buildPureQueueCaption(passIndex, queue);
 	if (debugLabel_) debugLabel_->beginCmdLabel(cmd, caption);
@@ -1441,19 +1483,23 @@ void VulkanGLTFSampleViewer::recordRenderGraphTransmissionPassPure(VkCommandBuff
 
 	AnimatedModel* boundModel = nullptr;
 	for (size_t drawOrder = 0; drawOrder < sortedDrawables.size(); ++drawOrder) {
-		const SceneDrawableRef& drawRef = sortedDrawables[drawOrder];
-		if (!drawRef.model || !drawRef.drawable) continue;
-		if (useGpuDrivenTransmission && !drawRef.model->hasSkin()) continue;
-		if (drawRef.model != boundModel) {
-			if (!func_bindVboIbo(*drawRef.model)) continue;
-			boundModel = drawRef.model;
+		const SceneDrawRef& drawRef = sortedDrawables[drawOrder];
+		if (drawRef.batchIndex >= sceneBatches.size()) continue;
+		auto& batch = sceneBatches[drawRef.batchIndex];
+		if (!batch.model) continue;
+		if (drawRef.drawIndex >= batch.drawables.transmissionQueue_.size()) continue;
+		Drawable& drawable = batch.drawables.transmissionQueue_[drawRef.drawIndex];
+		if (useGpuDrivenTransmission && !batch.model->hasSkin()) continue;
+		if (batch.model != boundModel) {
+			if (!func_bindVboIbo(*batch.model)) continue;
+			boundModel = batch.model;
 		}
-		const std::string modelName = drawRef.model->debugName_.empty()
+		const std::string modelName = batch.model->debugName_.empty()
 			? ("Model." + std::to_string(drawRef.batchIndex))
-			: drawRef.model->debugName_;
+			: batch.model->debugName_;
 		const std::string label = buildPureQueueDrawLabel(caption, modelName, queue, drawOrder);
 		if (debugLabel_) debugLabel_->beginCmdLabel(cmd, label);
-		drawRef.drawable->draw(cmd, mdlPipe->layout);
+		drawable.draw(cmd, mdlPipe->layout);
 		if (debugLabel_) debugLabel_->endCmdLabel(cmd);
 	}
 	if (!useSmaaPass && !rgTransparentPurePass_ && ensurePureUiPipelineForRenderPass(rgTransmissionPurePass_->getRenderPass(uint32_t(passIndex)))) {
@@ -1468,10 +1514,8 @@ void VulkanGLTFSampleViewer::recordRenderGraphTransparentPassPure(VkCommandBuffe
 	if (!rgTransparentPurePass_) return;
 	const VkRenderPass pureRenderPass = rgTransparentPurePass_->getRenderPass(uint32_t(passIndex));
 	if (!ensurePureScenePipelinesForRenderPass(pureRenderPass)) return;
-
-	std::vector<SceneDrawBatch> sceneBatches;
-	buildSceneDrawBatches(sceneBatches);
-	const auto sortedDrawables = buildSortedSceneDrawableRefs(sceneBatches, GpuDrivenDrawQueue::Transparent);
+	auto& sceneBatches = frameSceneDrawBatches_;
+	const auto& sortedDrawables = frameTransparentDrawRefs_;
 
 	std::array<VkDescriptorSet, 3> descriptorSets = {
 		enviroment_->getDescriptorSet(),
@@ -1557,19 +1601,23 @@ void VulkanGLTFSampleViewer::recordRenderGraphTransparentPassPure(VkCommandBuffe
 
 	AnimatedModel* boundModel = nullptr;
 	for (size_t drawOrder = 0; drawOrder < sortedDrawables.size(); ++drawOrder) {
-		const SceneDrawableRef& drawRef = sortedDrawables[drawOrder];
-		if (!drawRef.model || !drawRef.drawable) continue;
-		if (useGpuDrivenTransparent && !drawRef.model->hasSkin()) continue;
-		if (drawRef.model != boundModel) {
-			if (!func_bindVboIbo(*drawRef.model)) continue;
-			boundModel = drawRef.model;
+		const SceneDrawRef& drawRef = sortedDrawables[drawOrder];
+		if (drawRef.batchIndex >= sceneBatches.size()) continue;
+		auto& batch = sceneBatches[drawRef.batchIndex];
+		if (!batch.model) continue;
+		if (drawRef.drawIndex >= batch.drawables.transparentQueue_.size()) continue;
+		Drawable& drawable = batch.drawables.transparentQueue_[drawRef.drawIndex];
+		if (useGpuDrivenTransparent && !batch.model->hasSkin()) continue;
+		if (batch.model != boundModel) {
+			if (!func_bindVboIbo(*batch.model)) continue;
+			boundModel = batch.model;
 		}
-		const std::string modelName = drawRef.model->debugName_.empty()
+		const std::string modelName = batch.model->debugName_.empty()
 			? ("Model." + std::to_string(drawRef.batchIndex))
-			: drawRef.model->debugName_;
+			: batch.model->debugName_;
 		const std::string label = buildPureQueueDrawLabel(caption, modelName, queue, drawOrder);
 		if (debugLabel_) debugLabel_->beginCmdLabel(cmd, label);
-		drawRef.drawable->draw(cmd, mdlPipe->layout);
+		drawable.draw(cmd, mdlPipe->layout);
 		if (debugLabel_) debugLabel_->endCmdLabel(cmd);
 	}
 	if (!useSmaaPass && ensurePureUiPipelineForRenderPass(rgTransparentPurePass_->getRenderPass(uint32_t(passIndex)))) {
@@ -1584,14 +1632,8 @@ void VulkanGLTFSampleViewer::recordRenderGraphMainScenePass(VkCommandBuffer cmd,
 	defaultClearColor = { { 0.886f, 0.886f, 0.886f, 1.0f } };
 	auto clearValues = buildMainPassClearValues(isMSAAEnabled(), defaultClearColor);
 
-	std::vector<SceneDrawBatch> sceneBatches;
-	buildSceneDrawBatches(sceneBatches);
-	for (auto& batch : sceneBatches) {
-		batch.drawables.sortTransparentQueueByDepth();
-		batch.drawables.sortTransmissionQueueByDepth();
-	}
-	DrawableQueueGroup skyDQG;
-	skyBox_->getDrawableQueueGroup(skyDQG, *userCamera_);
+	auto& sceneBatches = frameSceneDrawBatches_;
+	auto& skyDQG = frameSkyDrawables_;
 
 	const VkViewport viewport = vks::initializers::viewport((float)width, (float)height, 0.0f, 1.0f);
 	vkCmdSetViewport(cmd, 0, 1, &viewport);

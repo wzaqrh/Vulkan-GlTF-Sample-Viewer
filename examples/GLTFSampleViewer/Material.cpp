@@ -32,6 +32,8 @@ void MaterialProperties::reset()
 	params.u_RoughnessFactor = 1;
 	params.u_SheenRoughnessFactor = 0;
 	params.u_SheenColorFactor = vec3(0, 0, 0);
+	params.u_SpecularColorFactor = vec3(1, 1, 1);
+	params.u_SpecularFactor = 1;
 	params.u_ClearcoatNormalScale = 1;
 	params.u_ClearcoatFactor = 0;
 	params.u_ClearcoatRoughnessFactor = 0;
@@ -158,6 +160,14 @@ void Material::rebuildFlags()
 	markFeature(MTL_TEX_IRIDESCENE_BINDING);
 	markFeature(MTL_TEX_DIFFUSE_TRANSIMISSION_BINDING);
 	markFeature(MTL_TEX_ANISOTROPY_BINDING);
+	markFeature(MTL_TEX_SPECULAR_BINDING);
+
+	if (properties.params.u_SpecularFactor != 1.0f
+		|| properties.params.u_SpecularColorFactor != vec3(1.0f)
+		|| hasTexture(MTL_TEX_SPECULAR_BINDING)
+		|| hasTexture(MTL_TEX_SPECULAR_COLOR_BINDING)) {
+		mtl_flags |= MATERIAL_SPECULAR_BIT;
+	}
 
 	if (properties.params.u_Dispersion != 0.0) mtl_flags |= MATERIAL_DISPERSION_BIT;
 	if (properties.params.u_EmissiveStrength != 1.0) mtl_flags |= MATERIAL_EMISSIVE_STRENGTH_BIT;
@@ -219,6 +229,11 @@ void Material::load(tinygltf::Material& gltfMtl)
 	parseTextureInfo(MTL_TEX_SHEEN_COLOR_BINDING, gltfMtl.extensions, "KHR_materials_sheen", "sheenColorTexture", true);
 	rd.getExtensionValue(properties.params.u_SheenRoughnessFactor, "KHR_materials_sheen", "sheenRoughnessFactor");
 	parseTextureInfo(MTL_TEX_SHEEN_ROUGHNESS_BINDING, gltfMtl.extensions, "KHR_materials_sheen", "sheenRoughnessTexture");
+
+	rd.getExtensionValue(properties.params.u_SpecularFactor, "KHR_materials_specular", "specularFactor");
+	rd.getExtensionValue(properties.params.u_SpecularColorFactor, "KHR_materials_specular", "specularColorFactor");
+	parseTextureInfo(MTL_TEX_SPECULAR_BINDING, gltfMtl.extensions, "KHR_materials_specular", "specularTexture");
+	parseTextureInfo(MTL_TEX_SPECULAR_COLOR_BINDING, gltfMtl.extensions, "KHR_materials_specular", "specularColorTexture");
 
 	rd.getExtensionValue(properties.params.u_ClearcoatFactor, "KHR_materials_clearcoat", "clearcoatFactor");
 	parseTextureInfo(MTL_TEX_CLEARCOAT_BINDING, gltfMtl.extensions, "KHR_materials_clearcoat", "clearcoatTexture", true);
@@ -304,7 +319,8 @@ void Material::uploadDescriptorSet2Gpu(
 			const bool hasSRGB = image->hasSRGBView()
 				&& (binding == MTL_TEX_BASE_COLOR_BINDING
 					|| binding == MTL_TEX_SHEEN_COLOR_BINDING
-					|| binding == MTL_TEX_CLEARCOAT_BINDING);
+					|| binding == MTL_TEX_CLEARCOAT_BINDING
+					|| binding == MTL_TEX_SPECULAR_COLOR_BINDING);
 
 			VkDescriptorImageInfo* imageDescriptor = hasSRGB ? (VkDescriptorImageInfo*)&image->sRGBDescriptor : (VkDescriptorImageInfo*)&image->descriptor;
 			writeDescriptorSet.push_back(vks::initializers::writeDescriptorSet(descriptorSet, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, binding, imageDescriptor));

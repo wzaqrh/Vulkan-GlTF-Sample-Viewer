@@ -7,11 +7,38 @@
 */
 
 #include <VulkanTexture.h>
+#include "VulkanCommand.h"
 #include "stb_image.h"
 #include <cmath>
 
 namespace vks
 {
+	namespace
+	{
+		void submitTextureUploadCommand(vks::VulkanDevice *device,
+			vks::VulkanCommand *uploadCommand,
+			VkCommandBuffer commandBuffer,
+			VkQueue copyQueue,
+			VkBuffer stagingBuffer,
+			VkDeviceMemory stagingMemory)
+		{
+			if (uploadCommand)
+			{
+				uploadCommand->onComplete([logicalDevice = device->logicalDevice, stagingBuffer, stagingMemory]()
+				{
+					if (stagingBuffer != VK_NULL_HANDLE) vkDestroyBuffer(logicalDevice, stagingBuffer, nullptr);
+					if (stagingMemory != VK_NULL_HANDLE) vkFreeMemory(logicalDevice, stagingMemory, nullptr);
+				});
+			}
+			else 
+			{
+				device->flushCommandBuffer(commandBuffer, copyQueue);
+				if (stagingBuffer != VK_NULL_HANDLE) vkDestroyBuffer(device->logicalDevice, stagingBuffer, nullptr);
+				if (stagingMemory != VK_NULL_HANDLE) vkFreeMemory(device->logicalDevice, stagingMemory, nullptr);
+			}
+		}
+	}
+
 	void Texture::updateDescriptor()
 	{
 		descriptor.sampler = sampler;
@@ -79,11 +106,12 @@ namespace vks
 		VkImageUsageFlags imageUsageFlags,
 		VkImageLayout imageLayout,
 		bool forceLinear,
-		SamplerOption	samplerOpt)
+		SamplerOption	samplerOpt,
+		vks::VulkanCommand* uploadCommand)
 	{
-		std::string extension = vks::tools::getFileNameExtension(filename);
-		if (extension == "ktx" || extension == "ktx2") return loadFromKtxFile(filename, format, device, copyQueue, imageUsageFlags, imageLayout, forceLinear, samplerOpt);
-		else if (extension == "png") return loadFromPngFile(filename, format, device, copyQueue, imageUsageFlags, imageLayout, forceLinear, samplerOpt);
+				std::string extension = vks::tools::getFileNameExtension(filename);
+		if (extension == "ktx" || extension == "ktx2") return loadFromKtxFile(filename, format, device, copyQueue, imageUsageFlags, imageLayout, forceLinear, samplerOpt, uploadCommand);
+		else if (extension == "png") return loadFromPngFile(filename, format, device, copyQueue, imageUsageFlags, imageLayout, forceLinear, samplerOpt, uploadCommand);
 		else return false;
 	}
 
@@ -94,9 +122,10 @@ namespace vks
 		VkImageUsageFlags imageUsageFlags, 
 		VkImageLayout imageLayout, 
 		bool forceLinear, 
-		SamplerOption	samplerOpt)
+		SamplerOption	samplerOpt,
+		vks::VulkanCommand* uploadCommand)
 	{
-		ktxTexture* ktxTexture;
+				ktxTexture* ktxTexture;
 		ktxResult result = loadKTXFile(filename, &ktxTexture);
 		assert(result == KTX_SUCCESS);
 
@@ -130,7 +159,8 @@ namespace vks
 		VkMemoryRequirements memReqs;
 
 		// Use a separate command buffer for texture loading
-		VkCommandBuffer copyCmd = device->createCommandBuffer(VK_COMMAND_BUFFER_LEVEL_PRIMARY, true);
+		VkCommandBuffer copyCmd = uploadCommand ? uploadCommand->getCommandBuffer() : device->createCommandBuffer(VK_COMMAND_BUFFER_LEVEL_PRIMARY, true);
+		if (copyCmd == VK_NULL_HANDLE) return false;
 
 		if (useStaging)
 		{
@@ -245,11 +275,7 @@ namespace vks
 				imageLayout,
 				subresourceRange);
 
-			device->flushCommandBuffer(copyCmd, copyQueue);
-
-			// Clean up staging resources
-			vkDestroyBuffer(device->logicalDevice, stagingBuffer, nullptr);
-			vkFreeMemory(device->logicalDevice, stagingMemory, nullptr);
+			submitTextureUploadCommand(device, uploadCommand, copyCmd, copyQueue, stagingBuffer, stagingMemory);
 		}
 		else
 		{
@@ -323,7 +349,7 @@ namespace vks
 			// Setup image memory barrier
 			vks::tools::setImageLayout(copyCmd, image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, imageLayout);
 
-			device->flushCommandBuffer(copyCmd, copyQueue);
+			submitTextureUploadCommand(device, uploadCommand, copyCmd, copyQueue, VK_NULL_HANDLE, VK_NULL_HANDLE);
 		}
 
 		ktxTexture_Destroy(ktxTexture);
@@ -415,7 +441,8 @@ namespace vks
 		VkImageUsageFlags  imageUsageFlags,
 		VkImageLayout      imageLayout,
 		bool               forceLinear,
-		SamplerOption	   samplerOpt)
+		SamplerOption	   samplerOpt,
+		vks::VulkanCommand* uploadCommand)
 	{
 		std::vector<char> buffer;
 		VkDeviceSize bufferSize;
@@ -423,7 +450,7 @@ namespace vks
 		if (!loadImageFromPng(filename, buffer, bufferSize, format, texWidth, texHeight))
 			return false;
 
-		fromBuffer(buffer.data(), bufferSize, format, texWidth, texHeight, device, copyQueue, imageUsageFlags, imageLayout, false, samplerOpt);
+		fromBuffer(buffer.data(), bufferSize, format, texWidth, texHeight, device, copyQueue, imageUsageFlags, imageLayout, false, samplerOpt, false, uploadCommand);
 		return true;
 	}
 	/**
@@ -458,9 +485,10 @@ namespace vks
 		VkImageUsageFlags imageUsageFlags, VkImageLayout imageLayout, 
 		bool mutableFormat, 
 		SamplerOption samplerOpt,
-		bool generateMipmaps)
+		bool generateMipmaps,
+		vks::VulkanCommand* uploadCommand)
 	{
-		assert(buffer);
+				assert(buffer);
 
 		this->format = format;
 		this->device = device;
@@ -475,7 +503,8 @@ namespace vks
 		VkMemoryRequirements memReqs;
 
 		// Use a separate command buffer for texture loading
-		VkCommandBuffer copyCmd = device->createCommandBuffer(VK_COMMAND_BUFFER_LEVEL_PRIMARY, true);
+		VkCommandBuffer copyCmd = uploadCommand ? uploadCommand->getCommandBuffer() : device->createCommandBuffer(VK_COMMAND_BUFFER_LEVEL_PRIMARY, true);
+		if (copyCmd == VK_NULL_HANDLE) return;
 
 		// Create a host-visible staging buffer that contains the raw image data
 		VkBuffer stagingBuffer;
@@ -652,11 +681,7 @@ namespace vks
 		}
 		this->imageLayout = imageLayout;
 
-		device->flushCommandBuffer(copyCmd, copyQueue);
-
-		// Clean up staging resources
-		vkFreeMemory(device->logicalDevice, stagingMemory, nullptr);
-		vkDestroyBuffer(device->logicalDevice, stagingBuffer, nullptr);
+		submitTextureUploadCommand(device, uploadCommand, copyCmd, copyQueue, stagingBuffer, stagingMemory);
 
 		// Create sampler
 		VkSamplerCreateInfo samplerCreateInfo = {};
@@ -716,9 +741,9 @@ namespace vks
 	* @param (Optional) imageLayout Usage layout for the texture (defaults VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
 	*
 	*/
-	void Texture2DArray::loadFromFile(std::string filename, VkFormat format, vks::VulkanDevice *device, VkQueue copyQueue, VkImageUsageFlags imageUsageFlags, VkImageLayout imageLayout)
+	void Texture2DArray::loadFromFile(std::string filename, VkFormat format, vks::VulkanDevice *device, VkQueue copyQueue, VkImageUsageFlags imageUsageFlags, VkImageLayout imageLayout, vks::VulkanCommand* uploadCommand)
 	{
-		ktxTexture* ktxTexture;
+				ktxTexture* ktxTexture;
 		ktxResult result = loadKTXFile(filename, &ktxTexture);
 		assert(result == KTX_SUCCESS);
 
@@ -817,7 +842,8 @@ namespace vks
 		VK_CHECK_RESULT(vkBindImageMemory(device->logicalDevice, image, deviceMemory, 0));
 
 		// Use a separate command buffer for texture loading
-		VkCommandBuffer copyCmd = device->createCommandBuffer(VK_COMMAND_BUFFER_LEVEL_PRIMARY, true);
+		VkCommandBuffer copyCmd = uploadCommand ? uploadCommand->getCommandBuffer() : device->createCommandBuffer(VK_COMMAND_BUFFER_LEVEL_PRIMARY, true);
+		if (copyCmd == VK_NULL_HANDLE) return;
 
 		// Image barrier for optimal image (target)
 		// Set initial layout for all array layers (faces) of the optimal (target) tiled texture
@@ -852,7 +878,7 @@ namespace vks
 			imageLayout,
 			subresourceRange);
 
-		device->flushCommandBuffer(copyCmd, copyQueue);
+		submitTextureUploadCommand(device, uploadCommand, copyCmd, copyQueue, stagingBuffer, stagingMemory);
 
 		// Create sampler
 		VkSamplerCreateInfo samplerCreateInfo = vks::initializers::samplerCreateInfo();
@@ -883,9 +909,7 @@ namespace vks
 
 		// Clean up staging resources
 		ktxTexture_Destroy(ktxTexture);
-		vkDestroyBuffer(device->logicalDevice, stagingBuffer, nullptr);
-		vkFreeMemory(device->logicalDevice, stagingMemory, nullptr);
-
+		
 		// Update descriptor image info member that can be used for setting up descriptor sets
 		updateDescriptor();
 	}
@@ -901,9 +925,9 @@ namespace vks
 	* @param (Optional) imageLayout Usage layout for the texture (defaults VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
 	*
 	*/
-	bool TextureCubeMap::loadFromFile(std::string filename, VkFormat /*format*/, vks::VulkanDevice *device, VkQueue copyQueue, VkImageUsageFlags imageUsageFlags, VkImageLayout imageLayout)
+	bool TextureCubeMap::loadFromFile(std::string filename, VkFormat /*format*/, vks::VulkanDevice *device, VkQueue copyQueue, VkImageUsageFlags imageUsageFlags, VkImageLayout imageLayout, vks::VulkanCommand* uploadCommand)
 	{
-		ktxTexture* ktxTexture;
+				ktxTexture* ktxTexture;
 		ktxResult result = loadKTXFile(filename, &ktxTexture);
 		if (result != KTX_SUCCESS) return false;
 		assert(result == KTX_SUCCESS);
@@ -1013,7 +1037,8 @@ namespace vks
 		VK_CHECK_RESULT(vkBindImageMemory(device->logicalDevice, image, deviceMemory, 0));
 
 		// Use a separate command buffer for texture loading
-		VkCommandBuffer copyCmd = device->createCommandBuffer(VK_COMMAND_BUFFER_LEVEL_PRIMARY, true);
+		VkCommandBuffer copyCmd = uploadCommand ? uploadCommand->getCommandBuffer() : device->createCommandBuffer(VK_COMMAND_BUFFER_LEVEL_PRIMARY, true);
+		if (copyCmd == VK_NULL_HANDLE) return false;
 
 		// Image barrier for optimal image (target)
 		// Set initial layout for all array layers (faces) of the optimal (target) tiled texture
@@ -1048,7 +1073,7 @@ namespace vks
 			imageLayout,
 			subresourceRange);
 
-		device->flushCommandBuffer(copyCmd, copyQueue);
+		submitTextureUploadCommand(device, uploadCommand, copyCmd, copyQueue, stagingBuffer, stagingMemory);
 
 		// Create sampler
 		VkSamplerCreateInfo samplerCreateInfo = vks::initializers::samplerCreateInfo();
@@ -1079,9 +1104,7 @@ namespace vks
 
 		// Clean up staging resources
 		ktxTexture_Destroy(ktxTexture);
-		vkDestroyBuffer(device->logicalDevice, stagingBuffer, nullptr);
-		vkFreeMemory(device->logicalDevice, stagingMemory, nullptr);
-
+		
 		// Update descriptor image info member that can be used for setting up descriptor sets
 		updateDescriptor();
 		return true;

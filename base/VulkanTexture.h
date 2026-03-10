@@ -29,6 +29,9 @@
 
 namespace vks
 {
+class CommandTaskManager;
+class VulkanCommand;
+
 class Texture
 {
   public:
@@ -78,7 +81,8 @@ public:
 		VkImageUsageFlags  imageUsageFlags = VK_IMAGE_USAGE_SAMPLED_BIT,
 		VkImageLayout      imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
 		bool               forceLinear = false,
-		SamplerOption	   samplerOpt = SamplerOption());
+		SamplerOption	   samplerOpt = SamplerOption(),
+		vks::VulkanCommand* uploadCommand = nullptr);
 	void fromBuffer(
 		void* buffer,
 		VkDeviceSize       bufferSize,
@@ -91,7 +95,8 @@ public:
 		VkImageLayout      imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
 		bool			   mutableFormat = false,
 		SamplerOption	   samplerOpt = SamplerOption(),
-		bool               generateMipmaps = false);
+		bool               generateMipmaps = false,
+		vks::VulkanCommand* uploadCommand = nullptr);
 private:
 	bool loadFromKtxFile(
 		std::string        filename,
@@ -101,7 +106,8 @@ private:
 		VkImageUsageFlags  imageUsageFlags = VK_IMAGE_USAGE_SAMPLED_BIT,
 		VkImageLayout      imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
 		bool               forceLinear = false,
-		SamplerOption	   samplerOpt = SamplerOption());
+		SamplerOption	   samplerOpt = SamplerOption(),
+		vks::VulkanCommand* uploadCommand = nullptr);
 	bool loadFromPngFile(
 		std::string        filename,
 		VkFormat           format,
@@ -110,7 +116,8 @@ private:
 		VkImageUsageFlags  imageUsageFlags = VK_IMAGE_USAGE_SAMPLED_BIT,
 		VkImageLayout      imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
 		bool               forceLinear = false,
-		SamplerOption	   samplerOpt = SamplerOption());
+		SamplerOption	   samplerOpt = SamplerOption(),
+		vks::VulkanCommand* uploadCommand = nullptr);
 };
 
 class Texture2DArray : public Texture
@@ -122,7 +129,8 @@ class Texture2DArray : public Texture
 	    vks::VulkanDevice *device,
 	    VkQueue            copyQueue,
 	    VkImageUsageFlags  imageUsageFlags = VK_IMAGE_USAGE_SAMPLED_BIT,
-	    VkImageLayout      imageLayout     = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+	    VkImageLayout      imageLayout     = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+		vks::VulkanCommand* uploadCommand = nullptr);
 };
 
 class TextureCubeMap : public Texture
@@ -134,6 +142,7 @@ class TextureCubeMap : public Texture
 	    vks::VulkanDevice *device,
 	    VkQueue            copyQueue,
 	    VkImageUsageFlags  imageUsageFlags = VK_IMAGE_USAGE_SAMPLED_BIT,
-	    VkImageLayout      imageLayout     = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+	    VkImageLayout      imageLayout     = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+		vks::VulkanCommand* uploadCommand = nullptr);
 };
 }        // namespace vks

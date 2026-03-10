@@ -1,12 +1,15 @@
 #include "Enviroment.h"
 #include "AnimatedModel.h"
+#include "VulkanCommand.h"
+#include "VulkanCommandTaskManager.h"
 
-Enviroment::Enviroment(vks::VulkanDevice* vulkanDevice, VkDescriptorPool descriptorPool, VkQueue queue)
+Enviroment::Enviroment(vks::VulkanDevice* vulkanDevice, VkDescriptorPool descriptorPool, VkQueue queue, vks::CommandTaskManager* commandTaskManager)
 {
 	vulkanDevice_ = vulkanDevice;
 	device_ = vulkanDevice_->logicalDevice;
 	descriptorPool_ = descriptorPool;
 	queue_ = queue;
+	commandTaskManager_ = commandTaskManager;
 	{
 		std::vector<VkDescriptorSetLayoutBinding> setLayoutBinding_Env;
 		setLayoutBinding_Env.push_back(vks::initializers::descriptorSetLayoutBinding(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, ENVIROMENT_BINDING));
@@ -76,6 +79,8 @@ void Enviroment::reset()
 void Enviroment::load(EnviromentImagesPath imgs, const EnvTransmissionSource* transmissionSource)
 {
 	reset();
+	vks::VulkanCommandRAII uploadBatch(commandTaskManager_ ? commandTaskManager_->allocPrimaryCmd(queue_) : vks::VulkanCommand{});
+	auto* uploadCommand = uploadBatch.command();
 
 	vks::Texture2D::SamplerOption lutOpt;
 	lutOpt.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
@@ -87,12 +92,12 @@ void Enviroment::load(EnviromentImagesPath imgs, const EnvTransmissionSource* tr
 	lutOpt.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
 	lutOpt.addressModeW = VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT;
 	lutOpt.anisotropyEnable = true;
-	SAFE_ASSERT(imageGGXEnv.loadFromFile(imgs.ggxEnvPath, VK_FORMAT_R8G8B8A8_UNORM, vulkanDevice_, queue_));
-	SAFE_ASSERT(imageGGXLut.loadFromFile(imgs.ggxLutPath, VK_FORMAT_R8G8B8A8_UNORM, vulkanDevice_, queue_, VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, false, lutOpt));
-	SAFE_ASSERT(imageLambertEnv.loadFromFile(imgs.lambertEnvPath, VK_FORMAT_R8G8B8A8_UNORM, vulkanDevice_, queue_));
-	SAFE_ASSERT(imageCharlieEnv.loadFromFile(imgs.charlieEnvPath, VK_FORMAT_R8G8B8A8_UNORM, vulkanDevice_, queue_));
-	SAFE_ASSERT(imageCharlieLut.loadFromFile(imgs.charlieLutPath, VK_FORMAT_R8G8B8A8_UNORM, vulkanDevice_, queue_, VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, false, lutOpt));
-	SAFE_ASSERT(imageSheenELut.loadFromFile(imgs.sheenLutPath, VK_FORMAT_R8G8B8A8_UNORM, vulkanDevice_, queue_, VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, false, lutOpt));
+	SAFE_ASSERT(imageGGXEnv.loadFromFile(imgs.ggxEnvPath, VK_FORMAT_R8G8B8A8_UNORM, vulkanDevice_, queue_, VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, uploadCommand));
+	SAFE_ASSERT(imageGGXLut.loadFromFile(imgs.ggxLutPath, VK_FORMAT_R8G8B8A8_UNORM, vulkanDevice_, queue_, VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, false, lutOpt, uploadCommand));
+	SAFE_ASSERT(imageLambertEnv.loadFromFile(imgs.lambertEnvPath, VK_FORMAT_R8G8B8A8_UNORM, vulkanDevice_, queue_, VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, uploadCommand));
+	SAFE_ASSERT(imageCharlieEnv.loadFromFile(imgs.charlieEnvPath, VK_FORMAT_R8G8B8A8_UNORM, vulkanDevice_, queue_, VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, uploadCommand));
+	SAFE_ASSERT(imageCharlieLut.loadFromFile(imgs.charlieLutPath, VK_FORMAT_R8G8B8A8_UNORM, vulkanDevice_, queue_, VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, false, lutOpt, uploadCommand));
+	SAFE_ASSERT(imageSheenELut.loadFromFile(imgs.sheenLutPath, VK_FORMAT_R8G8B8A8_UNORM, vulkanDevice_, queue_, VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, false, lutOpt, uploadCommand));
 
 	if (transmissionSource && transmissionSource->image != VK_NULL_HANDLE && transmissionSource->format != VK_FORMAT_UNDEFINED)
 	{

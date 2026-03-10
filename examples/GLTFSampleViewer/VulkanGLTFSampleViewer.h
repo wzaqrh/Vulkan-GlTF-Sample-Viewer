@@ -37,6 +37,11 @@ namespace crg
 namespace vks
 {
 	struct VulkanDevice;
+	class CommandTaskManager;
+}
+namespace gltfviewer
+{
+	class TaskThreadPool;
 }
 
 struct MultiSampleTarget 
@@ -59,6 +64,12 @@ struct SceneDrawBatch
 {
 	AnimatedModel* model = nullptr;
 	DrawableQueueGroup drawables;
+};
+
+struct SceneDrawRef
+{
+	size_t batchIndex = 0;
+	size_t drawIndex = 0;
 };
 
 struct MainPassResources
@@ -195,6 +206,8 @@ public:
 	std::unique_ptr<GLTFDebugLabelHelper> debugLabel_;
 	std::unique_ptr<SceneResourceFactory> sceneResourceFactory_;
 	std::unique_ptr<SceneManager> sceneManager_;
+	std::unique_ptr<vks::CommandTaskManager> textureCommandTaskManager_;
+	std::unique_ptr<gltfviewer::TaskThreadPool> sceneDrawBatchThreadPool_;
 	std::unique_ptr<GpuDrivenResources> gpuDrivenResources_;
 	std::unique_ptr<crg::GraphContext> rgContext_;
 	std::unique_ptr<crg::ResourceHandler> rgResources_;
@@ -222,6 +235,10 @@ public:
 	HAnimatedModel model_, skyBox_;
 	std::vector<HAnimatedModel> sceneModels_;
 	std::vector<std::string> extraModelFiles_;
+	std::vector<SceneDrawBatch> frameSceneDrawBatches_;
+	std::vector<SceneDrawRef> frameTransmissionDrawRefs_;
+	std::vector<SceneDrawRef> frameTransparentDrawRefs_;
+	DrawableQueueGroup frameSkyDrawables_;
 
 	float animationTime_ = 0.0f;
 	bool cameraFixed_ = false;
@@ -290,6 +307,7 @@ public:
 	void applyDebugLabelsToSceneResources();
 	BoundingBox getSceneBoundingBox() const;
 	void buildSceneDrawBatches(std::vector<SceneDrawBatch>& sceneBatches);
+	void rebuildFrameSceneDrawCache();
 	bool rebuildSceneModels(tinygltf::Model& gltfCamera, bool showProgress);
 	void refreshSceneAfterModelReload(tinygltf::Model& gltfCamera, bool rebuildPipelines, bool forceReloadEnvironment);
 	bool createShadowPassResources();

@@ -136,7 +136,9 @@ static_assert(sizeof(PushConsts) == 16 * 4, "");
 #define MTL_TEX_DIFFUSE_TRANSIMISSION_BINDING 22
 #define MTL_TEX_DIFFUSE_TRANSIMISSION_COLOR_BINDING 23
 #define MTL_TEX_ANISOTROPY_BINDING 24
-#define MATERIAL_TEXTURE_LAST_BINDING 24
+#define MTL_TEX_SPECULAR_BINDING 25
+#define MTL_TEX_SPECULAR_COLOR_BINDING 26
+#define MATERIAL_TEXTURE_LAST_BINDING 26
 #define MATERIAL_TEXTURE_COUNT (MATERIAL_TEXTURE_LAST_BINDING - MATERIAL_TEXTURE_FIRST_BINDING + 1)
 
 #define CAMERA_BINDING 0
@@ -172,17 +174,20 @@ static_assert(sizeof(PushConsts) == 16 * 4, "");
 #define HAS_DIFFUSE_TRANSMISSION_BIT           	(1<<14)
 #define HAS_DIFFUSE_TRANSMISSION_COLOR_BIT     	(1<<15)
 #define HAS_ANISOTROPY_BIT                     	(1<<16)
+#define HAS_SPECULAR_BIT                       	(1<<17)
+#define HAS_SPECULAR_COLOR_BIT                 	(1<<18)
 
-#define MATERIAL_SHEEN_BIT                     	(1<<17)
-#define MATERIAL_CLEARCOAT_BIT                 	(1<<18)
-#define MATERIAL_TRANSMISSION_BIT              	(1<<19)
-#define MATERIAL_VOLUME_BIT                    	(1<<20)
-#define MATERIAL_IRIDESCENCE_BIT               	(1<<21)
-#define MATERIAL_DIFFUSE_TRANSMISSION_BIT      	(1<<22)
-#define MATERIAL_ANISOTROPY_BIT                	(1<<23)
-#define MATERIAL_DISPERSION_BIT                	(1<<24)
-#define MATERIAL_EMISSIVE_STRENGTH_BIT         	(1<<25)
-#define MATERIAL_IOR_BIT						(1<<26)
+#define MATERIAL_SHEEN_BIT                     	(1<<19)
+#define MATERIAL_CLEARCOAT_BIT                 	(1<<20)
+#define MATERIAL_TRANSMISSION_BIT              	(1<<21)
+#define MATERIAL_VOLUME_BIT                    	(1<<22)
+#define MATERIAL_IRIDESCENCE_BIT               	(1<<23)
+#define MATERIAL_DIFFUSE_TRANSMISSION_BIT      	(1<<24)
+#define MATERIAL_ANISOTROPY_BIT                	(1<<25)
+#define MATERIAL_SPECULAR_BIT                  	(1<<26)
+#define MATERIAL_DISPERSION_BIT                	(1<<27)
+#define MATERIAL_EMISSIVE_STRENGTH_BIT         	(1<<28)
+#define MATERIAL_IOR_BIT						(1<<29)
 
 #define ALPHAMODE_OPAQUE 0
 #define ALPHAMODE_MASK 1
@@ -211,6 +216,8 @@ struct PbrMaterialUniforms
 	int u_DiffuseTransmissionUVSet;
 	int u_DiffuseTransmissionColorUVSet;
 	int u_AnisotropyUVSet;
+	int u_SpecularUVSet;
+	int u_SpecularColorUVSet;
 
 	int u_BaseColorTexIndex;
 	int u_NormalTexIndex;
@@ -229,6 +236,8 @@ struct PbrMaterialUniforms
 	int u_DiffuseTransmissionTexIndex;
 	int u_DiffuseTransmissionColorTexIndex;
 	int u_AnisotropyTexIndex;
+	int u_SpecularTexIndex;
+	int u_SpecularColorTexIndex;
 	int u_TexIndexPadding_0;
 	int u_TexIndexPadding_1;
 	int u_TexIndexPadding_2;
@@ -254,6 +263,8 @@ struct PbrMaterialUniforms
 	mat3 u_DiffuseTransmissionUVTransform;
 	mat3 u_DiffuseTransmissionColorUVTransform;
 	mat3 u_AnisotropyUVTransform;
+	mat3 u_SpecularUVTransform;
+	mat3 u_SpecularColorUVTransform;
 
 	vec4 u_BaseColorFactor;
 
@@ -287,6 +298,9 @@ struct PbrMaterialUniforms
 	vec3 u_SheenColorFactor;
 	float u_SheenRoughnessFactor;
 
+	vec3 u_SpecularColorFactor;
+	float u_SpecularFactor;
+
 	int	u_AlphaMode;
 	int u_mtl_padding_0;
 	int u_mtl_padding_1;
@@ -299,7 +313,7 @@ struct PbrMaterialUniforms
 	int getSamplerTexIndex(int bindingIdx) const { return (&u_BaseColorTexIndex)[bindingIdx]; }
 	bool isFeatureEnabled(int binding) const { return (&u_BaseColorUVSet)[binding - MATERIAL_TEXTURE_FIRST_BINDING] >= -1; }
 };
-static_assert(sizeof(PbrMaterialUniforms) == 16 * 71, "");
+static_assert(sizeof(PbrMaterialUniforms) == 16 * 79, "");
 
 struct CameraUniforms 
 {

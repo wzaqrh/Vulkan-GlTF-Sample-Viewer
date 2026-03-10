@@ -259,6 +259,23 @@ RenderGraph ???????????????????????????????????????
 - RenderGraph ? RunnablePasses ????????? source_group
 - RunnablePasses ??? RenderGraph\RunnablePasses
 
+## 2026-03-09
+
+### Task
+为 vks 纹理上传链路引入异步命令抽象，并替换每次上传都阻塞等待的 flush 用法。
+
+### Changes
+- 在 `base/VulkanDevice.h` 与 `base/VulkanDevice.cpp` 新增 `CommandTask`、`submitCommandTask`、`waitCommandTask`、`collectCommandTasks`，支持命令提交后的完成回调。
+- 保持 `flushCommandBuffer` 兼容：内部改为复用新命令抽象并等待指定任务完成。
+- 在 `base/VulkanTexture.cpp` 将 `Texture2D`、`Texture2DArray`、`TextureCubeMap` 的 staging 上传路径改为 `submitCommandTask`，并用完成回调释放 `stagingBuffer/stagingMemory`。
+- 在纹理加载入口与帧开始阶段调用 `collectCommandTasks(false)`，及时执行已完成任务的回调释放。
+
+### Rationale
+原实现每次纹理上传都 fence 等待，CPU 串行阻塞明显；改为异步提交后，GPU 仍按队列顺序执行拷贝与布局转换，staging 资源通过 fence 完成回调释放，减少同步开销并保证资源生命周期正确。
+
+### Notes
+- `cmake --build build --target GLTFSampleViewer --config Debug` 已通过；存在工程内既有的编码/PDB 警告，本次未处理。
+
 ### Rationale
 ???????? RunnablePasses ???? RenderGraph ?????? TREE ?????????
 
@@ -3703,3 +3720,236 @@ Cutout 已经有独立的 GDR cull 和 `CutoutPass.Pure`，Transparent 也有自
 
 ### Notes
 - 当前 `ShadowPass` 里的 cutout 仍保持 legacy 绘制；这次收口只裁掉主场景纯路径里已经失效的兼容分支。
+## 2026-03-09
+
+### Task
+将纹理上传改为独立命令任务管理器，避免与 `VulkanDevice` 职责耦合。
+
+### Changes
+- 新增 `base/VulkanCommandTaskManager.h/.cpp`，封装一次性命令缓冲创建、异步提交、fence 轮询与完成回调。
+- `VulkanTexture` 系列接口增加可选 `CommandTaskManager*` 参数；提供管理器时改为异步提交并在回调里释放 staging 资源，未提供时保持原同步 `flushCommandBuffer` 行为。
+- `Enviroment`、`TextureFactory`、`SceneResourceFactory`、`VulkanGLTFSampleViewer` 打通管理器注入链路，并在渲染循环中定期 `collectCompleted(false)` 回收已完成任务。
+- 重新构建 `GLTFSampleViewer`（Debug）通过。
+
+### Rationale
+纹理上传需要短生命周期命令与 staging 资源回收，但这属于“任务调度”而非 `VulkanDevice` 的核心职责。独立管理器可以把提交策略、回调释放和等待语义集中在同一模块，降低 `VulkanDevice` 耦合度，同时保留旧调用路径以控制改动风险。
+
+### Notes
+- 当前默认 copy 队列仍沿用既有传入队列；若后续切换到独立 transfer queue，需要补充队列间同步策略。
+## 2026-03-09
+
+### Task
+按“命令对象化”重构纹理上传接口：Texture 只接收 `VulkanCommand`，`VulkanCommandRAII` 仅用于作用域提交。
+
+### Changes
+- 新增 `base/VulkanCommand.h/.cpp`，实现 `VulkanCommand`（持有命令缓冲、完成回调、submit）与 `VulkanCommandRAII`（构造 begin、析构自动 end+submit）。
+- 扩展 `CommandTaskManager`：新增 `allocPrimaryCmd(...)` 返回 `VulkanCommand`，继续保留 fence 追踪与回调回收能力。
+- `VulkanTexture` 全部上传入口改为可选 `VulkanCommand* uploadCommand` 参数；传入命令时仅录制与注册 staging 回调，不在 Texture 内部提交命令。
+- `SceneResourceFactory::loadModel`、`Enviroment::load` 改为创建局部 `VulkanCommandRAII` 批量录制多次纹理上传，并把 `VulkanCommand` 传给 `TextureFactory`。
+- 重新 `cmake -S . -B build` 并构建 `GLTFSampleViewer`（Debug）通过。
+
+### Rationale
+把“命令提交生命周期”从 Texture 抽离后，Texture 只关注数据上传录制本身，提交时机由外层批处理控制，职责更单一。`VulkanCommandRAII` 只做作用域管理，不参与业务传参，避免上层接口混入 RAII 语义。
+
+### Notes
+- 当前 `VulkanCommandRAII` 采用析构自动提交；若后续需要“录制失败可取消”，可再补充显式 `cancel()` 语义。
+## 2026-03-10
+
+### Task
+简化上传批次调用写法：去掉 `unique_ptr`，让 `VulkanCommandRAII` 直接提供可空 `command()` 指针。
+
+### Changes
+- `VulkanCommandRAII` 增加默认/`nullptr`/`VulkanCommand*` 构造，`command()` 改为返回 `VulkanCommand*`（无效命令返回空指针）。
+- `Enviroment::load` 与 `SceneResourceFactory::loadModel` 改为栈对象写法：`VulkanCommandRAII uploadBatch(...)` + `auto* uploadCommand = uploadBatch.command();`。
+- 重新构建 `GLTFSampleViewer`（Debug）通过。
+
+### Rationale
+上传批次本质是作用域对象，使用栈对象比 `unique_ptr` 更直观，且不用分支管理释放。`command()` 可空后，上层可以统一把命令指针下传给 Texture，无需再维护额外三元表达式分支。
+
+### Notes
+- 当前仍保留 `commandTaskManager_` 判空分支，避免无管理器场景崩溃。
+## 2026-03-10
+
+### Task
+修复 `SceneResourceFactory::loadModel` 结束时 `vkEndCommandBuffer` 非录制态报错。
+
+### Changes
+- `CommandTaskManager::submit(...)` 增加 `endCommandBuffer` 参数，允许提交已 `end` 的命令缓冲。
+- `VulkanCommand::submit()` 改为根据自身状态决定是否由 `CommandTaskManager` 执行 `vkEndCommandBuffer`，避免重复 `end`。
+- 重新构建 `GLTFSampleViewer`（Debug）通过。
+
+### Rationale
+此前 `VulkanCommand::submit()` 与 `CommandTaskManager::submit()` 都可能执行 `vkEndCommandBuffer`，在部分路径触发二次 `end`，导致 validation 报错。把“是否需要 end”的责任显式传给提交层可消除该类状态错配。
+
+### Notes
+- 若后续新增手动 `end()` 调用路径，仍应统一走 `VulkanCommand::submit()`，避免直接调用 manager 造成状态分叉。
+## 2026-03-10
+
+### Task
+修复 glTF 顶点属性解析对 stride/组件类型处理不完整导致的局部网格错位问题（龙眼睛错位到茶壶）。
+
+### Changes
+- 在 `AnimatedModel.cpp` 增加 accessor 读取辅助函数，统一处理 `ByteStride`、组件大小与归一化转换。
+- 顶点装载改为按字节步长读取 `POSITION/NORMAL/TANGENT/TEXCOORD_0/TEXCOORD_1`，不再假设属性紧密连续存储。
+- `JOINTS_0` 支持 `UNSIGNED_BYTE/UNSIGNED_SHORT`，`WEIGHTS_0` 支持 `FLOAT/UNSIGNED_BYTE/UNSIGNED_SHORT` 并按规范归一化。
+- 法线/切线自动生成判断改为基于 accessor 是否存在，避免被指针类型替换影响。
+
+### Rationale
+原实现把多种属性按固定类型和固定步长强制解释，遇到 interleaved buffer 或非 float skin 数据时会读错，最终表现为局部顶点/蒙皮异常。按 accessor 元数据读取可消除该类模型相关偏移错误。
+
+### Notes
+- 该修复主要针对 glTF 规范内常见组合；若后续接入稀疏 accessor（sparse）仍需单独补充。
+## 2026-03-10
+
+### Task
+继续修复同一模型错位问题：补齐 sparse accessor 与非 float 顶点分量读取。
+
+### Changes
+- `AnimatedModel.cpp` 新增 `AccessorDataView` 与 `buildAccessorDataView(...)`，统一处理 `bufferView`、`byteStride`、`normalized`、`sparse` 覆盖。
+- 顶点属性读取改为通用分量解码（`BYTE/UNSIGNED_BYTE/SHORT/UNSIGNED_SHORT/UNSIGNED_INT/FLOAT`），并按 `normalized` 语义转换为 float。
+- 索引装载改为走 accessor 视图路径，支持 stride 与 sparse 索引覆盖，不再依赖“紧密无偏移”的假设。
+- 重新编译 `GLTFSampleViewer`（Debug）通过。
+
+### Rationale
+部分 glb/gltf 会使用 interleaved+normalized 或 sparse accessor。若仍按固定 float 指针读取，会出现局部面片错位/漂移。将解析逻辑完全绑定 accessor 元数据，可以避免这类模型相关错误。
+
+### Notes
+- 关节索引仍写入 `uchar4`，当骨骼索引超过 255 时会截断；这是现有顶点格式约束，不在本次修复范围内。
+## 2026-03-10
+
+### Task
+继续排查局部子 mesh 错位问题，修正节点矩阵与 inverse bind matrix 的 glTF 语义。
+
+### Changes
+- `AnimatedModel::loadNode(...)` 改为当 glTF 节点存在 `matrix` 时直接采用该矩阵，不再与 `TRS` 叠乘。
+- `AnimatedModel::setAnimationTime(...)` 同步收口，避免动画更新阶段再次把 `matrix` 与 `TRS` 重复叠加。
+- `loadSkins(...)` 的 `inverseBindMatrices` 改为走通用 accessor 读取路径，避免 stride/sparse 场景下直接 `memcpy` 读错。
+- 重新编译 `GLTFSampleViewer`（Debug）通过。
+
+### Rationale
+“单独挂件/眼球跑到别处”除了顶点 accessor 读取错误，另一类高概率原因就是节点局部变换被重复应用。glTF 规范要求节点使用 `matrix` 与 `TRS` 二选一；继续叠乘会把局部子节点偏移放大到明显错误位置。
+
+### Notes
+- 若问题仍存在，下一步应直接在加载后打印“节点名/primitive firstIndex/indexCount/materialIndex/局部矩阵”，核对是解析错还是绘制映射错。
+## 2026-03-10
+
+### Task
+优化渲染 CPU 侧的场景批次构建，避免同一帧重复执行 `buildSceneDrawBatches`。
+
+### Changes
+- 在 `VulkanGLTFSampleViewer` 增加帧级缓存：`frameSceneDrawBatches_`、透明/透射排序引用和 skybox 队列，并在 `updateScene()` 末尾统一重建一次。
+- 各个 RG pass 改为直接消费帧级缓存，不再在 `Shadow/Opaque/Main/Cutout/Transmission/Transparent` 这些 pass 内重复调用 `buildSceneDrawBatches`。
+- `buildSceneDrawBatches` 增加基于 `std::thread` 的按模型分块并行构建，小场景自动退回单线程，避免为默认两三个模型场景引入额外线程开销。
+- 重新构建 `GLTFSampleViewer`（Debug）通过。
+
+### Rationale
+原实现会在一帧内被多个 pass 反复调用 `buildSceneDrawBatches`，同一批节点遍历、材质分类和透明深度排序被重复做多次，属于确定性的 CPU 浪费。先把构建收敛到每帧一次，再在“模型级天然可并行”的边界上补标准库线程，可以在不改构建系统的前提下获得更稳定的收益。之所以不直接引入 OpenMP，是为了避免额外编译选项和平台差异把优化问题变成构建维护问题。
+
+### Notes
+- 当前并行粒度是“每个 `AnimatedModel` 一次分类”，因此对“单个超大 glb + 很少子模型”的场景收益有限；若后续要继续压榨 CPU，需要再下钻到节点级或 primitive 级任务拆分。
+## 2026-03-10
+
+### Task
+打开 `TIMEPROFILE` 并补齐场景批次缓存相关的细分统计，便于继续分析 CPU 热点。
+
+### Changes
+- `TimeProfile.h` 中将 `TIMEPROFILE_ENABLE` 默认值改为 `1`，让当前工程直接输出耗时日志。
+- 在 `rebuildFrameSceneDrawCache()` 中补充 `Scene.SortPerBatchQueues`、`Scene.BuildTransmissionRefs`、`Scene.BuildTransparentRefs`、`Scene.BuildSkyDrawables` 四个细分统计项。
+- 重新构建 `GLTFSampleViewer`（Debug）通过。
+
+### Rationale
+前一轮优化只是减少了重复构建次数，但是否真的把 CPU 时间压下来，需要把“分类”“排序”“透明引用展开”“skybox 队列构建”拆开看。先把采样点补齐，再根据真实日志决定后续是继续拆任务，还是转向别的热点。
+
+### Notes
+- 当前会持续打印时间统计日志；如果后续不再需要，应把 `TIMEPROFILE_ENABLE` 改回 `0` 或在工程配置里覆写。
+## 2026-03-10
+
+### Task
+把 `buildSceneDrawBatches` 的并行构建从“每帧临时起线程”改为复用常驻线程池。
+
+### Changes
+- 新增 `examples/GLTFSampleViewer/TaskThreadPool.h` 与 `examples/GLTFSampleViewer/TaskThreadPool.cpp`，提供阻塞式 `parallelFor(...)`，后台线程常驻复用，主线程也参与执行一段任务。
+- `VulkanGLTFSampleViewer` 新增 `sceneDrawBatchThreadPool_` 成员，并在构造时按 `hardware_concurrency() - 1` 初始化默认工作线程数。
+- `buildSceneDrawBatches(...)` 改为优先使用线程池并行构建；仅在模型数量较少时退回串行路径，避免小场景被线程调度开销反噬。
+- 重新执行 `cmake -S . -B build` 与 `cmake --build build --target GLTFSampleViewer --config Debug`，构建通过。
+
+### Rationale
+上一版并行化虽然避免了单线程遍历，但每帧都创建和销毁 `std::thread`，这类开销会直接污染 CPU profile，尤其在场景规模不大时更不划算。把并行能力收敛到一个独立线程池类里，可以保留高内聚、低耦合，同时让并行调度成本稳定可控。
+
+### Notes
+- 当前线程池只服务于 `buildSceneDrawBatches`；若后续要扩展到其它 CPU 任务，应继续沿用同一个池，避免再出现多个小池互相争抢核心。
+## 2026-03-10
+
+### Task
+补齐 `KHR_materials_specular` 的材质结构、binding 常量与默认值，为后续解析和着色打通数据通道。
+
+### Changes
+- 扩展 `examples/GLTFSampleViewer/gltfShaderStruct.h` 中的 `PbrMaterialUniforms`，新增 specular 因子、颜色、UV 集、纹理索引与 UV 变换，并同步追加两个材质纹理 binding 常量。
+- 扩展 `shaders/glsl/GLTFSampleViewer/gltf2_constants.glsl` 与 `shaders/glsl/GLTFSampleViewer/gltf2_uniforms.glsl`，保持 GLSL 侧材质布局、采样器声明与 `MaterialInfo` 字段一致。
+- 在 `examples/GLTFSampleViewer/Material.cpp` 中补上 specular 默认值，并重新执行 `cmake --build build --target GLTFSampleViewer --config Debug` 与 `compileshaders_dbg.py` 验证通过。
+
+### Rationale
+`KHR_materials_specular` 后续无论走 legacy descriptor 还是 GDR 材质数组，底层都依赖同一份 `PbrMaterialUniforms` 布局。先把 C++ 与 GLSL 的字段、binding 和默认值一次对齐，后面解析扩展与 shader 计算时才不会把问题混成“数据没进来”还是“着色算错了”。
+
+### Notes
+- 这一步只打通数据通道，尚未解析 glTF 扩展内容，也未启用 shader 里的 specular BRDF 计算。
+## 2026-03-10
+
+### Task
+接入 `KHR_materials_specular` 的材质解析、feature bit 与 legacy descriptor 写入。
+
+### Changes
+- `examples/GLTFSampleViewer/Material.cpp` 中新增 `KHR_materials_specular` 的 `specularFactor`、`specularTexture`、`specularColorFactor`、`specularColorTexture` 解析。
+- `Material::rebuildFlags()` 新增 `MATERIAL_SPECULAR_BIT` 判定逻辑，确保参数偏离默认值或启用任一 specular 贴图时都会打上材质特征位。
+- `Material::uploadDescriptorSet2Gpu()` 补齐 `specularColorTexture` 的 sRGB 采样路径，并重新执行 Debug 构建与 shader 编译验证。
+
+### Rationale
+这一步的目标是让 glTF 扩展数据先正确进入材质系统，而不是直接把问题推到 shader 侧。只要参数、纹理索引和 descriptor 都先落稳，后面的 BRDF 计算就能专注处理“怎么算”，不用再混着排查“数据有没有读对”。
+
+### Notes
+- 当前只是把 specular 数据解析并上传到 GPU；shader 尚未真正使用这些字段参与光照计算。
+## 2026-03-10
+
+### Task
+在 legacy shader 路径中接通 `KHR_materials_specular` 的 BRDF 输入与采样逻辑。
+
+### Changes
+- 在 `shaders/glsl/GLTFSampleViewer/gltf2_functions.glsl` 中新增 `getSpecularUV()`、`getSpecularColorUV()` 与 `getSpecularInfo(...)`，按规范读取 `specularTexture.a` 与 `specularColorTexture.rgb`。
+- 在 `shaders/glsl/GLTFSampleViewer/gltf2_uniforms.glsl` 中启用 legacy 路径下的 `MATERIAL_SPECULAR` 宏，并补齐 specular UV transform 宏与默认初始化值。
+- 重新执行 Debug 构建与 `compileshaders_dbg.py`，确保 legacy 与 GDR 变体都能继续编译。
+
+### Rationale
+现有 shader 已经为 `KHR_materials_specular` 留了入口，但真正的采样与 Fresnel 输入一直是空的。先把 legacy 路径补完整，可以直接验证 glTF 扩展读进来的数据是否确实影响高光；同时保留 GDR 的编译稳定性，把“材质数组 alias 同步”留到下一步单独收口。
+
+### Notes
+- 这一步只让 legacy shader 真正使用 specular 数据；GDR 路径还没有把新增字段映射到 bindless 材质别名。
+## 2026-03-10
+
+### Task
+把 `KHR_materials_specular` 的新增字段同步接到 GDR 材质数组 alias，保证 bindless 路径也能读到同一套数据。
+
+### Changes
+- 在 `shaders/glsl/GLTFSampleViewer/gltf2_gdr_alias.glsl` 中补齐 specular UV、UVTransform、因子和两张纹理的别名映射。
+- 在 `shaders/glsl/GLTFSampleViewer/gltf2_uniforms.glsl` 中将 `MATERIAL_SPECULAR` 恢复为全路径可用，让 legacy 与 GDR 共享同一段 fragment shader 逻辑。
+- 重新执行 Debug 构建与 `compileshaders_dbg.py`，确认 `gltf2.frag` 与 `gltf2.frag__GDR_INDIRECT=1` 变体都能成功生成。
+
+### Rationale
+前一提交虽然已经把 specular 的光照逻辑补起来了，但 GDR 变体仍然看不到这些新增字段，等于 legacy 与 bindless 实际上跑的是两套材质能力。把 alias 同步后，`PbrMaterialUniforms` 才真正成为唯一数据源，后续排查渲染差异时也不会再被“路径不同”干扰。
+
+### Notes
+- 当前没有新增 GDR 专用特判；如果后续发现 legacy 与 GDR 视觉仍有差异，优先检查纹理数组中的 sRGB / linear 采样分桶是否完整覆盖所有颜色贴图。
+## 2026-03-10
+
+### Task
+完成 `KHR_materials_specular` 接入后的收口校验，确认 binding、shader 变体与程序启动链路一致。
+
+### Changes
+- 全局检查 specular 相关 binding、材质字段、legacy sampler 与 GDR alias 的引用，确认没有遗漏旧常量或悬空字段。
+- 重新执行 `cmake --build build --target GLTFSampleViewer --config Debug` 与 `compileshaders_dbg.py`，验证普通与 `GDR_INDIRECT=1` 变体都能成功生成。
+- 启动 `build/bin/Debug/GLTFSampleViewer.exe` 做最小运行验证，确保本轮接入没有引入启动阶段的 shader / pipeline 崩溃。
+
+### Rationale
+这一步不是继续加能力，而是把前面四步留下的“可能只编译没跑到”的风险收掉。`KHR_materials_specular` 牵涉材质结构、descriptor binding、shader 变体和 GDR alias，只要其中一个环节漏掉，通常要到运行时才会暴露成 layout mismatch 或采样错槽位，所以需要单独做一轮收口校验。
+
+### Notes
+- 本轮只做了最小启动验证，尚未针对官方 `KHR_materials_specular` 样例资源做人工视觉比对。

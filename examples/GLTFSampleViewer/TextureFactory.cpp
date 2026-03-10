@@ -14,7 +14,8 @@ bool TextureFactory::createFromGltf(
 	vks::VulkanDevice* vulkanDevice,
 	VkQueue queue,
 	tinygltf::Model& input,
-	std::vector<vks::Texture2D>& outTextures) const
+	std::vector<vks::Texture2D>& outTextures,
+	vks::VulkanCommand* uploadCommand) const
 {
 	if (!vulkanDevice) return false;
 
@@ -72,7 +73,8 @@ bool TextureFactory::createFromGltf(
 			VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
 			true,
 			samplerOpt,
-			true);
+			true,
+			uploadCommand);
 		outTextures[i].id = createResourceUuid();
 
 		if (deleteBuffer) delete[] buffer;
