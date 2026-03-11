@@ -1,4 +1,4 @@
-#include "VulkanGLTFSampleViewer.h"
+﻿#include "VulkanGLTFSampleViewer.h"
 #include "TimeProfile.h"
 #include "frustum.hpp"
 #include <algorithm>
@@ -118,6 +118,21 @@ bool computeViewDepthRange(const BoundingBox& bbox, const glm::mat4& viewMatrix,
 	outMinDepth = minDepth;
 	outMaxDepth = maxDepth;
 	return true;
+}
+
+float estimateShadowMaxDistanceFromSceneBounds(const BoundingBox& sceneBounds, const glm::mat4& viewMatrix, float nearClip, float fallbackDistance)
+{
+	if (!sceneBounds) return fallbackDistance;
+
+	float minDepth = 0.0f;
+	float maxDepth = 0.0f;
+	if (!computeViewDepthRange(sceneBounds, viewMatrix, minDepth, maxDepth)) return fallbackDistance;
+	if (maxDepth <= nearClip) return fallbackDistance;
+
+	const float clampedNear = std::max(nearClip, minDepth);
+	const float depthSpan = std::max(1.0f, maxDepth - clampedNear);
+	const float margin = std::max(2.0f, depthSpan * 0.02f);
+	return std::max(nearClip + 1.0f, maxDepth + margin);
 }
 
 bool intersectsViewDepthRange(const BoundingBox& bbox, const glm::mat4& viewMatrix, float rangeNear, float rangeFar)
@@ -943,20 +958,19 @@ void VulkanGLTFSampleViewer::updateShadowCamera()
 		lightMgr_->params.u_ShadowViewProjection[i] = glm::mat4(1.0f);
 	}
 
-	const float nearClip = std::max(0.01f, userCamera_->getNearClip());
-	float farClip = userCamera_->getFarClip();
-	farClip = std::max(nearClip + 0.01f, std::min(farClip, std::max(nearClip + 1.0f, shadowPass_.maxDistance)));
-
-	std::array<float, SHADOW_CASCADE_MAX> cascadeSplits = {};
-	buildCascadeSplits(nearClip, farClip, cascadeCount, shadowPass_.splitLambda, cascadeSplits);
-	lightMgr_->params.u_ShadowCascadeCount = static_cast<int>(cascadeCount);
-	lightMgr_->params.u_ShadowCascadeBlend = 0.0f;
-	lightMgr_->params.u_ShadowMaxDistance = farClip;
-	lightMgr_->params.u_ShadowSplitLambda = shadowPass_.splitLambda;
-	lightMgr_->params.u_ShadowCascadeSplits = glm::vec4(farClip);
-	for (uint32_t i = 0; i < cascadeCount; ++i) {
-		lightMgr_->params.u_ShadowCascadeSplits[i] = cascadeSplits[i];
+	float nearClip = std::max(0.01f, userCamera_->getNearClip());
+	const glm::mat4 viewMatrix = userCamera_->getViewMatrix();
+	
+	const float manualShadowDistanceCap = std::max(nearClip + 1.0f, shadowPass_.maxDistance);
+	float shadowDistanceLimit = manualShadowDistanceCap;
+	shadowMaxDistanceAutoValue_ = manualShadowDistanceCap;
+	if (shadowMaxDistanceAuto_) {
+		shadowMaxDistanceAutoValue_ = estimateShadowMaxDistanceFromSceneBounds(getSceneBoundingBox(), viewMatrix, nearClip, manualShadowDistanceCap);
+		shadowDistanceLimit = std::clamp(shadowMaxDistanceAutoValue_, nearClip + 1.0f, manualShadowDistanceCap);
 	}
+
+	float farClip = userCamera_->getFarClip();
+	farClip = std::max(nearClip + 0.01f, std::min(farClip, std::max(nearClip + 1.0f, shadowDistanceLimit)));
 
 	glm::vec3 lightDir = glm::normalize(glm::vec3(-0.6f, -1.0f, -0.2f));
 	for (int i = 0; i < lightMgr_->params.u_LightCount; ++i) {
@@ -969,30 +983,72 @@ void VulkanGLTFSampleViewer::updateShadowCamera()
 	if (glm::length(lightDir) < 1e-5f) lightDir = glm::normalize(glm::vec3(-0.6f, -1.0f, -0.2f));
 
 	std::vector<BoundingBox> visibleObjectBoxes;
-	vks::Frustum cameraFrustum(userCamera_->getViewProjectionMatrix());
+	const glm::mat4 cameraViewProjection = userCamera_->getViewProjectionMatrix();
+	vks::Frustum cameraFrustum(cameraViewProjection);
 	for (const auto& modelHandle : sceneModels_) {
-		if (modelHandle) {
-			const BoundingBox worldBBox = modelHandle->getWorldBBox().transform(modelHandle->rootTransform_);
-			if (worldBBox && cameraFrustum.checkAABB(worldBBox.min, worldBBox.max)) {
-				visibleObjectBoxes.push_back(worldBBox);
-			}
+		if (!modelHandle) continue;
+	#if 0
+		const BoundingBox worldBBox = modelHandle->getWorldBBox().transform(modelHandle->rootTransform_);
+		if (worldBBox && cameraFrustum.checkAABB(worldBBox.min, worldBBox.max)) {
+			visibleObjectBoxes.push_back(worldBBox);
 		}
+	#else
+		modelHandle->appendVisibleNodeWorldBBoxes(cameraViewProjection, visibleObjectBoxes);
+	#endif
 	}
-#if 0
-	if (visibleObjectBoxes.empty()) {
-		const BoundingBox sceneBBox = getSceneBoundingBox();
-		if (sceneBBox) visibleObjectBoxes.push_back(sceneBBox);
-	}
-#endif
 	if (visibleObjectBoxes.empty()) return;
 
-	const glm::mat4 viewMatrix = userCamera_->getViewMatrix();
 	const glm::mat4 cameraProjection = userCamera_->getProjectionMatrix();
+
+	std::array<float, SHADOW_CASCADE_MAX> cascadeSplits = {};
+	auto buildShadowCascades = [&]() 
+	{
+		float effectiveNear = std::numeric_limits<float>::max();
+		float effectiveFar = -std::numeric_limits<float>::max();
+		for (const auto& box : visibleObjectBoxes) {
+			float boxMinDepth = 0.0f;
+			float boxMaxDepth = 0.0f;
+			if (computeViewDepthRange(box, viewMatrix, boxMinDepth, boxMaxDepth)) {
+				if (boxMinDepth < boxMaxDepth && boxMinDepth < farClip && boxMaxDepth > nearClip) {
+					effectiveNear = std::min(effectiveNear, boxMinDepth);
+					effectiveFar = std::max(effectiveFar, boxMaxDepth);
+				}
+			}
+		}
+		effectiveNear = std::max(effectiveNear, nearClip);
+		effectiveFar = std::min(effectiveFar, farClip);
+		if (effectiveNear >= effectiveFar) {
+			effectiveNear = nearClip;
+			effectiveFar = farClip;
+		}
+
+		const float effectiveSpan = std::max(0.01f, effectiveFar - effectiveNear);
+		const float effectiveMargin = std::max(0.25f, effectiveSpan * 0.05f);
+		const float extendedNear = std::max(nearClip, effectiveNear - effectiveMargin);
+		const float extendedFar = std::min(farClip, effectiveFar + effectiveMargin);
+		if (extendedNear < extendedFar - 0.01f) {
+			effectiveNear = extendedNear;
+			effectiveFar = extendedFar;
+		}
+
+		buildCascadeSplits(effectiveNear, effectiveFar, cascadeCount, shadowPass_.splitLambda, cascadeSplits);
+		lightMgr_->params.u_ShadowCascadeCount = static_cast<int>(cascadeCount);
+		lightMgr_->params.u_ShadowCascadeBlend = 0.0f;
+		lightMgr_->params.u_ShadowMaxDistance = effectiveFar;
+		lightMgr_->params.u_ShadowSplitLambda = shadowPass_.splitLambda;
+		lightMgr_->params.u_ShadowCascadeSplits = glm::vec4(effectiveFar);
+		for (uint32_t i = 0; i < cascadeCount; ++i) {
+			lightMgr_->params.u_ShadowCascadeSplits[i] = cascadeSplits[i];
+		}
+		return effectiveNear;
+	};
+	float effectiveNear = buildShadowCascades();
+
 	const glm::vec3 upRef = (std::abs(glm::dot(lightDir, glm::vec3(0.0f, 1.0f, 0.0f))) > 0.99f)
 		? glm::vec3(1.0f, 0.0f, 0.0f)
 		: glm::vec3(0.0f, 1.0f, 0.0f);
 	for (uint32_t cascadeIndex = 0; cascadeIndex < cascadeCount; ++cascadeIndex) {
-		const float cascadeNear = (cascadeIndex == 0) ? nearClip : cascadeSplits[cascadeIndex - 1];
+		const float cascadeNear = (cascadeIndex == 0) ? effectiveNear : cascadeSplits[cascadeIndex - 1];
 		const float cascadeFar = cascadeSplits[cascadeIndex];
 		glm::mat4 cascadeProjection{};
 		if (!buildCascadeProjectionFromCamera(cameraProjection, cascadeNear, cascadeFar, cascadeProjection)) continue;
@@ -1003,26 +1059,18 @@ void VulkanGLTFSampleViewer::updateShadowCamera()
 	#if GLTF_SHADOW_CASCADE_CLIP_MODE == GLTF_SHADOW_CASCADE_CLIP_MODE_PRECISE
 		std::vector<glm::vec3> clippedPoints;
 		clippedPoints.reserve(64);
-	#else
-		std::array<glm::vec3, 8> clippedCorners{};
-	#endif
 		for (const auto& box : visibleObjectBoxes) {
 			if (!intersectsViewDepthRange(box, viewMatrix, cascadeNear, cascadeFar)) continue;
-		#if GLTF_SHADOW_CASCADE_CLIP_MODE == GLTF_SHADOW_CASCADE_CLIP_MODE_PRECISE
 			clippedPoints.clear();
 			if (!cascadeFrustum.clipAABB(box.min, box.max, clippedPoints)) continue;
 			receiverPoints.insert(receiverPoints.end(), clippedPoints.begin(), clippedPoints.end());
-		#else
+		}
+	#else
+		std::array<glm::vec3, 8> clippedCorners{};
+		for (const auto& box : visibleObjectBoxes) {
+			if (!intersectsViewDepthRange(box, viewMatrix, cascadeNear, cascadeFar)) continue;
 			if (!clipAABBByCascadeFrustumFast(cascadeFrustum, box, clippedCorners)) continue;
 			receiverPoints.insert(receiverPoints.end(), clippedCorners.begin(), clippedCorners.end());
-		#endif
-		}
-	#if 0
-		if (receiverPoints.empty()) {
-			for (const auto& box : visibleObjectBoxes) {
-				const auto corners = box.corners();
-				receiverPoints.insert(receiverPoints.end(), corners.begin(), corners.end());
-			}
 		}
 	#endif
 		if (receiverPoints.empty()) continue;

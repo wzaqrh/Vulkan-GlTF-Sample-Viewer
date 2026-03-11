@@ -10,5 +10,5 @@
 #include "common_functions.glsl"
 #include "gltf2_functions.glsl"
 #include "shadow.glsl"
-#include "debug.hlsl"
+#include "debug.glsl"
 #include "gltf2_main.glsl"

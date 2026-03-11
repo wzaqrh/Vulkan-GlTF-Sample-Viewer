@@ -21,7 +21,7 @@ struct ConstantValue
 		1,
 		0,
 		0,
-		SHADOW_MODE_PCF
+		SHADOW_MODE_VSM
 	};
 
 	int& toneMap() { return values[kTonemap]; }

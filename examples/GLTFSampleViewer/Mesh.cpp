@@ -4,15 +4,17 @@
 
 namespace
 {
-void collectGeometryData(AnimatedModelNode* node, std::vector<Mesh>& meshes, std::vector<Primitive>& primitives)
+void collectGeometryData(const AnimatedModelNodeVector& nodes, uint32_t nodeIndex, std::vector<Mesh>& meshes, std::vector<Primitive>& primitives)
 {
+	const AnimatedModelNode* node = nodes.tryGetNode(nodeIndex);
 	if (!node) return;
+
 	meshes.push_back(node->mesh);
 	for (auto& primitive : node->mesh.primitives) {
 		primitives.push_back(primitive);
 	}
-	for (auto* child : node->children) {
-		collectGeometryData(child, meshes, primitives);
+	for (uint32_t childIndex : node->childrenIndices) {
+		collectGeometryData(nodes, childIndex, meshes, primitives);
 	}
 }
 }
@@ -71,10 +73,10 @@ void Geometry::clear()
 	id = createResourceUuid();
 }
 
-void Geometry::rebuild(const std::vector<AnimatedModelNode*>& roots)
+void Geometry::rebuild(const AnimatedModelNodeVector& nodes)
 {
 	clear();
-	for (auto* root : roots) {
-		collectGeometryData(root, meshes, primitives);
+	for (uint32_t rootIndex : nodes.rootNodeIndices()) {
+		collectGeometryData(nodes, rootIndex, meshes, primitives);
 	}
 }

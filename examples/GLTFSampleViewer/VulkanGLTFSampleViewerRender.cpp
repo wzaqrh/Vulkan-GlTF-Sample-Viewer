@@ -180,6 +180,7 @@ void VulkanGLTFSampleViewer::buildSceneDrawBatches(std::vector<SceneDrawBatch>& 
 	sceneBatches.clear();
 	sceneBatches.reserve(sceneModels_.size());
 	if (!userCamera_ || sceneModels_.empty()) return;
+	const glm::mat4 cameraViewProjection = userCamera_->getViewProjectionMatrix();
 
 	const bool useParallelBuild =
 		sceneDrawBatchThreadPool_ &&
@@ -192,7 +193,7 @@ void VulkanGLTFSampleViewer::buildSceneDrawBatches(std::vector<SceneDrawBatch>& 
 
 			SceneDrawBatch batch;
 			batch.model = modelHandle.get();
-			modelHandle->getDrawableQueueGroup(batch.drawables, *userCamera_, modelHandle->rootTransform_);
+			modelHandle->getDrawableQueueGroupCulled(batch.drawables, *userCamera_, cameraViewProjection, modelHandle->rootTransform_);
 			sceneBatches.push_back(std::move(batch));
 		}
 	}
@@ -200,14 +201,14 @@ void VulkanGLTFSampleViewer::buildSceneDrawBatches(std::vector<SceneDrawBatch>& 
 	{
 		std::vector<SceneDrawBatch> stagedBatches(sceneModels_.size());
 		std::vector<uint8_t> validFlags(sceneModels_.size(), 0u);
-		sceneDrawBatchThreadPool_->parallelFor(sceneModels_.size(), 2, [this, &stagedBatches, &validFlags](size_t beginIndex, size_t endIndex) {
+		sceneDrawBatchThreadPool_->parallelFor(sceneModels_.size(), 2, [this, &stagedBatches, &validFlags, cameraViewProjection](size_t beginIndex, size_t endIndex) {
 			for (size_t modelIndex = beginIndex; modelIndex < endIndex; ++modelIndex) {
 				auto& modelHandle = sceneModels_[modelIndex];
 				if (!modelHandle) continue;
 
 				auto& batch = stagedBatches[modelIndex];
 				batch.model = modelHandle.get();
-				modelHandle->getDrawableQueueGroup(batch.drawables, *userCamera_, modelHandle->rootTransform_);
+				modelHandle->getDrawableQueueGroupCulled(batch.drawables, *userCamera_, cameraViewProjection, modelHandle->rootTransform_);
 				validFlags[modelIndex] = 1u;
 			}
 			});

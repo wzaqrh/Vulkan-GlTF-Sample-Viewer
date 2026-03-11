@@ -271,105 +271,447 @@ static bool readIniFloat(const std::string& iniPath, const std::string& section,
 	return true;
 }
 
-static bool saveCameraStateToIni(const std::string& iniPath, const Camera1::CameraState& state)
+static bool writeIniInt(const std::string& iniPath, const std::string& section, const std::string& key, int value)
 {
-	const std::string section = "Camera";
-	bool ok = true;
-	ok = ok && IniFileHelper::writeValue(iniPath, section, "format_version", "1");
-	ok = ok && writeIniFloat(iniPath, section, "position_x", state.position.x);
-	ok = ok && writeIniFloat(iniPath, section, "position_y", state.position.y);
-	ok = ok && writeIniFloat(iniPath, section, "position_z", state.position.z);
-	ok = ok && writeIniFloat(iniPath, section, "direction_x", state.direction.x);
-	ok = ok && writeIniFloat(iniPath, section, "direction_y", state.direction.y);
-	ok = ok && writeIniFloat(iniPath, section, "direction_z", state.direction.z);
-	ok = ok && writeIniFloat(iniPath, section, "up_x", state.up.x);
-	ok = ok && writeIniFloat(iniPath, section, "up_y", state.up.y);
-	ok = ok && writeIniFloat(iniPath, section, "up_z", state.up.z);
-	ok = ok && writeIniFloat(iniPath, section, "near", state.nearClip);
-	ok = ok && writeIniFloat(iniPath, section, "far", state.farClip);
-	ok = ok && writeIniFloat(iniPath, section, "fov", state.fov);
-	ok = ok && writeIniFloat(iniPath, section, "aspect", state.aspect);
-	ok = ok && writeIniFloat(iniPath, section, "distance", state.distance);
-	ok = ok && writeIniFloat(iniPath, section, "base_distance", state.baseDistance);
-	ok = ok && writeIniFloat(iniPath, section, "exposure", state.exposure);
-	return ok;
+	return IniFileHelper::writeValue(iniPath, section, key, std::to_string(value));
 }
 
-static bool loadCameraStateFromIni(const std::string& iniPath, Camera1::CameraState& outState)
+static bool readIniInt(const std::string& iniPath, const std::string& section, const std::string& key, int& outValue)
 {
-	const std::string section = "Camera";
-	bool ok = true;
-	ok = ok && readIniFloat(iniPath, section, "position_x", outState.position.x);
-	ok = ok && readIniFloat(iniPath, section, "position_y", outState.position.y);
-	ok = ok && readIniFloat(iniPath, section, "position_z", outState.position.z);
-	ok = ok && readIniFloat(iniPath, section, "direction_x", outState.direction.x);
-	ok = ok && readIniFloat(iniPath, section, "direction_y", outState.direction.y);
-	ok = ok && readIniFloat(iniPath, section, "direction_z", outState.direction.z);
-	ok = ok && readIniFloat(iniPath, section, "up_x", outState.up.x);
-	ok = ok && readIniFloat(iniPath, section, "up_y", outState.up.y);
-	ok = ok && readIniFloat(iniPath, section, "up_z", outState.up.z);
-	ok = ok && readIniFloat(iniPath, section, "near", outState.nearClip);
-	ok = ok && readIniFloat(iniPath, section, "far", outState.farClip);
-	ok = ok && readIniFloat(iniPath, section, "fov", outState.fov);
-	ok = ok && readIniFloat(iniPath, section, "aspect", outState.aspect);
-	ok = ok && readIniFloat(iniPath, section, "distance", outState.distance);
-	ok = ok && readIniFloat(iniPath, section, "base_distance", outState.baseDistance);
-	ok = ok && readIniFloat(iniPath, section, "exposure", outState.exposure);
-	return ok;
-}
-
-static bool handleSaveCameraToIni(Camera1& camera, Camera1::CameraState& outSavedState, std::string& outStatus)
-{
-	Camera1::CameraState currentState{};
-	if (!camera.saveCurrentState(currentState)) {
-		outStatus = "Camera save failed.";
+	const std::string value = IniFileHelper::readValue(iniPath, section, key);
+	if (value.empty()) return false;
+	try {
+		outValue = std::stoi(value);
+	}
+	catch (...) {
 		return false;
 	}
-
-	std::string initPath;
-	ImGuiIOHelper::readValueApp("GLTFSampleViewer", "LastCameraFile", initPath);
-	if (initPath.empty()) initPath = "camera_state.ini";
-	const std::string savePath = SaveCameraIniFileDialog(initPath);
-	if (savePath.empty()) {
-		outStatus = "Camera save canceled.";
-		return false;
-	}
-
-	if (!saveCameraStateToIni(savePath, currentState)) {
-		outStatus = "Camera INI write failed.";
-		return false;
-	}
-
-	outSavedState = currentState;
-	outStatus = "Camera saved to INI.";
-	ImGuiIOHelper::writeValueApp("GLTFSampleViewer", "LastCameraFile", savePath);
 	return true;
 }
 
-static bool handleLoadCameraFromIni(Camera1& camera, Camera1::CameraState& outLoadedState, std::string& outStatus)
+static bool writeIniBool(const std::string& iniPath, const std::string& section, const std::string& key, bool value)
+{
+	return IniFileHelper::writeValue(iniPath, section, key, value ? "1" : "0");
+}
+
+static bool readIniBool(const std::string& iniPath, const std::string& section, const std::string& key, bool& outValue)
+{
+	std::string value = IniFileHelper::readValue(iniPath, section, key);
+	if (value.empty()) return false;
+	std::transform(value.begin(), value.end(), value.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+	if (value == "1" || value == "true" || value == "on") {
+		outValue = true;
+		return true;
+	}
+	if (value == "0" || value == "false" || value == "off") {
+		outValue = false;
+		return true;
+	}
+	return false;
+}
+
+struct ViewerSettingsState
+{
+	Camera1::CameraState cameraState{};
+	int cameraIndex = 0;
+	int animationIndex = 0;
+	std::string modelFileName;
+	bool modelGlb = false;
+	glm::vec2 floorScaleXZ = glm::vec2(2.0f, 2.0f);
+	float floorYOffset = 0.0f;
+	bool wireframe = false;
+	std::string enviromentName;
+	bool showEnviromentMap = true;
+	bool enviromentBlur = false;
+	int enviromentRotation = 0;
+	float envIntensity = 1.0f;
+	int toneMap = TONEMAP_KHR_PBR_NEUTRAL;
+	int debugChannel = DEBUG_NONE;
+	int useIbl = 1;
+	int usePunctual = 1;
+	bool smaaEnabled = true;
+	int shadowMode = SHADOW_MODE_VSM;
+	int shadowPcfQuality = SHADOW_PCF_QUALITY_MEDIUM;
+	uint32_t shadowCascadeCount = SHADOW_CASCADE_MAX;
+	float shadowSplitLambda = 0.6f;
+	float shadowMaxDistance = 20.0f;
+	bool shadowMaxDistanceAuto = true;
+	bool shadowTexelSnapping = true;
+	bool shadowZHysteresis = true;
+	float shadowBias = 0.0008f;
+	float shadowNormalBias = 0.0020f;
+	glm::vec4 shadowCascadeBiasScale = glm::vec4(1.0f);
+	float shadowRpdb = 1.0f;
+	float shadowPcfRadius = 1.0f;
+	float shadowVsmMinVariance = 0.00002f;
+	float shadowVsmLightBleedReduction = 0.2f;
+	float shadowZDeadZoneRatio = 0.0025f;
+	float shadowZNearTightenRatio = 0.03f;
+	float shadowZFarTightenRatio = 0.05f;
+	float shadowZNearTightenMinStep = 0.02f;
+	float shadowZFarTightenMinStep = 0.04f;
+	int lightCount = 0;
+	std::array<Light, LIGHT_COUNT> lights{};
+};
+
+static bool captureViewerSettings(const VulkanGLTFSampleViewer& viewer, ViewerSettingsState& outState)
+{
+	if (!viewer.userCamera_ || !viewer.lightMgr_) return false;
+	if (!viewer.userCamera_->saveCurrentState(outState.cameraState)) return false;
+
+	outState.cameraIndex = viewer.userCamera_->getCurrentIndex();
+	outState.animationIndex = viewer.model_ ? viewer.model_->getAnimationIndex() : 0;
+	outState.modelFileName = viewer.modelFilleName_;
+	outState.modelGlb = viewer.modelGlb_;
+	outState.floorScaleXZ = viewer.floorScaleXZ_;
+	outState.floorYOffset = viewer.floorYOffset_;
+	outState.wireframe = viewer.wireframe_;
+	outState.enviromentName = viewer.enviromentName_;
+	outState.showEnviromentMap = viewer.showEnviromentMap_;
+	outState.enviromentBlur = viewer.enviroment_ ? viewer.enviroment_->environmentBlur : false;
+	outState.enviromentRotation = viewer.enviroment_ ? viewer.enviroment_->environmentRotation : 0;
+	outState.envIntensity = viewer.enviroment_ ? viewer.enviroment_->envIntensity : 1.0f;
+	outState.toneMap = viewer.constantValue_.toneMap();
+	outState.debugChannel = viewer.constantValue_.debugChannel();
+	outState.useIbl = viewer.constantValue_.useIbl();
+	outState.usePunctual = viewer.constantValue_.usePunctual();
+	outState.smaaEnabled = viewer.smaaEnabled_;
+	outState.shadowMode = viewer.constantValue_.shadowMode();
+	outState.shadowPcfQuality = viewer.lightMgr_->params.u_ShadowPcfQuality;
+	outState.shadowCascadeCount = viewer.shadowPass_.cascadeCount;
+	outState.shadowSplitLambda = viewer.shadowPass_.splitLambda;
+	outState.shadowMaxDistance = viewer.shadowPass_.maxDistance;
+	outState.shadowMaxDistanceAuto = viewer.shadowMaxDistanceAuto_;
+	outState.shadowTexelSnapping = viewer.shadowTexelSnapping_;
+	outState.shadowZHysteresis = viewer.shadowZHysteresis_;
+	outState.shadowBias = viewer.lightMgr_->params.u_ShadowBias;
+	outState.shadowNormalBias = viewer.lightMgr_->params.u_ShadowNormalBias;
+	outState.shadowCascadeBiasScale = viewer.lightMgr_->params.u_ShadowCascadeBiasScale;
+	outState.shadowRpdb = viewer.lightMgr_->params.u_ShadowRpdb;
+	outState.shadowPcfRadius = viewer.lightMgr_->params.u_ShadowPcfRadius;
+	outState.shadowVsmMinVariance = viewer.lightMgr_->params.u_ShadowVsmMinVariance;
+	outState.shadowVsmLightBleedReduction = viewer.lightMgr_->params.u_ShadowVsmLightBleedReduction;
+	outState.shadowZDeadZoneRatio = viewer.shadowZDeadZoneRatio_;
+	outState.shadowZNearTightenRatio = viewer.shadowZNearTightenRatio_;
+	outState.shadowZFarTightenRatio = viewer.shadowZFarTightenRatio_;
+	outState.shadowZNearTightenMinStep = viewer.shadowZNearTightenMinStep_;
+	outState.shadowZFarTightenMinStep = viewer.shadowZFarTightenMinStep_;
+	outState.lightCount = std::clamp(viewer.lightMgr_->params.u_LightCount, 0, LIGHT_COUNT);
+	for (int i = 0; i < outState.lightCount; ++i) {
+		outState.lights[i] = viewer.lightMgr_->params.u_Lights[i];
+	}
+	return true;
+}
+
+static bool applyViewerSettings(VulkanGLTFSampleViewer& viewer, const ViewerSettingsState& state)
+{
+	if (!viewer.userCamera_ || !viewer.lightMgr_) return false;
+
+	viewer.modelFilleName_ = state.modelFileName;
+	viewer.modelGlb_ = state.modelGlb;
+	viewer.floorScaleXZ_ = state.floorScaleXZ;
+	viewer.floorYOffset_ = state.floorYOffset;
+	viewer.wireframe_ = state.wireframe;
+	viewer.enviromentName_ = state.enviromentName;
+	viewer.showEnviromentMap_ = state.showEnviromentMap;
+	if (viewer.enviroment_) {
+		viewer.enviroment_->environmentBlur = state.enviromentBlur;
+		viewer.enviroment_->environmentRotation = state.enviromentRotation;
+		viewer.enviroment_->envIntensity = state.envIntensity;
+	}
+	viewer.constantValue_.toneMap() = state.toneMap;
+	viewer.constantValue_.debugChannel() = state.debugChannel;
+	viewer.constantValue_.useIbl() = state.useIbl;
+	viewer.constantValue_.usePunctual() = state.usePunctual;
+	viewer.smaaEnabled_ = state.smaaEnabled;
+	viewer.constantValue_.shadowMode() = state.shadowMode;
+	viewer.lightMgr_->params.u_ShadowPcfQuality = state.shadowPcfQuality;
+	viewer.shadowPass_.cascadeCount = std::clamp(state.shadowCascadeCount, 1u, uint32_t(SHADOW_CASCADE_MAX));
+	viewer.shadowPass_.splitLambda = state.shadowSplitLambda;
+	viewer.shadowPass_.maxDistance = std::max(1.0f, state.shadowMaxDistance);
+	viewer.shadowMaxDistanceAuto_ = state.shadowMaxDistanceAuto;
+	viewer.shadowTexelSnapping_ = state.shadowTexelSnapping;
+	viewer.shadowZHysteresis_ = state.shadowZHysteresis;
+	viewer.lightMgr_->params.u_ShadowBias = state.shadowBias;
+	viewer.lightMgr_->params.u_ShadowNormalBias = state.shadowNormalBias;
+	viewer.lightMgr_->params.u_ShadowCascadeBiasScale = state.shadowCascadeBiasScale;
+	viewer.lightMgr_->params.u_ShadowRpdb = state.shadowRpdb;
+	viewer.lightMgr_->params.u_ShadowPcfRadius = state.shadowPcfRadius;
+	viewer.lightMgr_->params.u_ShadowVsmMinVariance = state.shadowVsmMinVariance;
+	viewer.lightMgr_->params.u_ShadowVsmLightBleedReduction = state.shadowVsmLightBleedReduction;
+	viewer.shadowZDeadZoneRatio_ = state.shadowZDeadZoneRatio;
+	viewer.shadowZNearTightenRatio_ = state.shadowZNearTightenRatio;
+	viewer.shadowZFarTightenRatio_ = state.shadowZFarTightenRatio;
+	viewer.shadowZNearTightenMinStep_ = state.shadowZNearTightenMinStep;
+	viewer.shadowZFarTightenMinStep_ = state.shadowZFarTightenMinStep;
+	viewer.lightMgr_->params.u_LightCount = std::clamp(state.lightCount, 0, LIGHT_COUNT);
+	for (int i = 0; i < viewer.lightMgr_->params.u_LightCount; ++i) {
+		viewer.lightMgr_->params.u_Lights[i] = state.lights[i];
+	}
+
+	const int cameraNameCount = static_cast<int>(viewer.userCamera_->getCameraNames().size());
+	const int cameraIndex = (cameraNameCount > 0) ? std::clamp(state.cameraIndex, 0, cameraNameCount - 1) : 0;
+	viewer.userCamera_->setCurrentIndex(cameraIndex);
+	if (!viewer.userCamera_->loadCurrentState(state.cameraState)) return false;
+
+	if (viewer.model_) {
+		const auto animationNames = viewer.model_->getAnimationNames();
+		if (!animationNames.empty()) {
+			const int animationIndex = std::clamp(state.animationIndex, 0, static_cast<int>(animationNames.size()) - 1);
+			viewer.model_->setAnimationIndex(animationIndex);
+		}
+	}
+	return true;
+}
+
+static bool saveSettingsStateToIni(const std::string& iniPath, const ViewerSettingsState& state)
+{
+	bool ok = true;
+	ok = ok && IniFileHelper::writeValue(iniPath, "Settings", "format_version", "2");
+	ok = ok && IniFileHelper::writeValue(iniPath, "Model", "model_file", state.modelFileName);
+	ok = ok && writeIniBool(iniPath, "Model", "model_glb", state.modelGlb);
+	ok = ok && writeIniFloat(iniPath, "Model", "floor_scale_x", state.floorScaleXZ.x);
+	ok = ok && writeIniFloat(iniPath, "Model", "floor_scale_z", state.floorScaleXZ.y);
+	ok = ok && writeIniFloat(iniPath, "Model", "floor_y_offset", state.floorYOffset);
+	ok = ok && writeIniInt(iniPath, "Model", "animation_index", state.animationIndex);
+
+	ok = ok && writeIniBool(iniPath, "Rendering", "wireframe", state.wireframe);
+	ok = ok && IniFileHelper::writeValue(iniPath, "Rendering", "enviroment_name", state.enviromentName);
+	ok = ok && writeIniBool(iniPath, "Rendering", "show_enviroment_map", state.showEnviromentMap);
+	ok = ok && writeIniBool(iniPath, "Rendering", "enviroment_blur", state.enviromentBlur);
+	ok = ok && writeIniInt(iniPath, "Rendering", "enviroment_rotation", state.enviromentRotation);
+	ok = ok && writeIniFloat(iniPath, "Rendering", "env_intensity", state.envIntensity);
+	ok = ok && writeIniInt(iniPath, "Rendering", "tone_map", state.toneMap);
+	ok = ok && writeIniInt(iniPath, "Rendering", "debug_channel", state.debugChannel);
+	ok = ok && writeIniInt(iniPath, "Rendering", "use_ibl", state.useIbl);
+	ok = ok && writeIniInt(iniPath, "Rendering", "use_punctual", state.usePunctual);
+	ok = ok && writeIniBool(iniPath, "Rendering", "smaa_enabled", state.smaaEnabled);
+
+	ok = ok && writeIniInt(iniPath, "Shadow", "shadow_mode", state.shadowMode);
+	ok = ok && writeIniInt(iniPath, "Shadow", "shadow_pcf_quality", state.shadowPcfQuality);
+	ok = ok && writeIniInt(iniPath, "Shadow", "cascade_count", int(state.shadowCascadeCount));
+	ok = ok && writeIniFloat(iniPath, "Shadow", "split_lambda", state.shadowSplitLambda);
+	ok = ok && writeIniFloat(iniPath, "Shadow", "max_distance", state.shadowMaxDistance);
+	ok = ok && writeIniBool(iniPath, "Shadow", "max_distance_auto", state.shadowMaxDistanceAuto);
+	ok = ok && writeIniBool(iniPath, "Shadow", "texel_snapping", state.shadowTexelSnapping);
+	ok = ok && writeIniBool(iniPath, "Shadow", "z_hysteresis", state.shadowZHysteresis);
+	ok = ok && writeIniFloat(iniPath, "Shadow", "bias", state.shadowBias);
+	ok = ok && writeIniFloat(iniPath, "Shadow", "normal_bias", state.shadowNormalBias);
+	ok = ok && writeIniFloat(iniPath, "Shadow", "normal_bias_near_scale", state.shadowCascadeBiasScale.x);
+	ok = ok && writeIniFloat(iniPath, "Shadow", "normal_bias_far_scale", state.shadowCascadeBiasScale.y);
+	ok = ok && writeIniFloat(iniPath, "Shadow", "rpdb", state.shadowRpdb);
+	ok = ok && writeIniFloat(iniPath, "Shadow", "rpdb_near_scale", state.shadowCascadeBiasScale.z);
+	ok = ok && writeIniFloat(iniPath, "Shadow", "rpdb_far_scale", state.shadowCascadeBiasScale.w);
+	ok = ok && writeIniFloat(iniPath, "Shadow", "pcf_radius", state.shadowPcfRadius);
+	ok = ok && writeIniFloat(iniPath, "Shadow", "vsm_min_variance", state.shadowVsmMinVariance);
+	ok = ok && writeIniFloat(iniPath, "Shadow", "vsm_light_bleed", state.shadowVsmLightBleedReduction);
+	ok = ok && writeIniFloat(iniPath, "Shadow", "z_dead_zone_ratio", state.shadowZDeadZoneRatio);
+	ok = ok && writeIniFloat(iniPath, "Shadow", "z_near_tighten_ratio", state.shadowZNearTightenRatio);
+	ok = ok && writeIniFloat(iniPath, "Shadow", "z_far_tighten_ratio", state.shadowZFarTightenRatio);
+	ok = ok && writeIniFloat(iniPath, "Shadow", "z_near_tighten_min_step", state.shadowZNearTightenMinStep);
+	ok = ok && writeIniFloat(iniPath, "Shadow", "z_far_tighten_min_step", state.shadowZFarTightenMinStep);
+
+	ok = ok && writeIniInt(iniPath, "Camera", "camera_index", state.cameraIndex);
+	ok = ok && writeIniFloat(iniPath, "Camera", "position_x", state.cameraState.position.x);
+	ok = ok && writeIniFloat(iniPath, "Camera", "position_y", state.cameraState.position.y);
+	ok = ok && writeIniFloat(iniPath, "Camera", "position_z", state.cameraState.position.z);
+	ok = ok && writeIniFloat(iniPath, "Camera", "direction_x", state.cameraState.direction.x);
+	ok = ok && writeIniFloat(iniPath, "Camera", "direction_y", state.cameraState.direction.y);
+	ok = ok && writeIniFloat(iniPath, "Camera", "direction_z", state.cameraState.direction.z);
+	ok = ok && writeIniFloat(iniPath, "Camera", "up_x", state.cameraState.up.x);
+	ok = ok && writeIniFloat(iniPath, "Camera", "up_y", state.cameraState.up.y);
+	ok = ok && writeIniFloat(iniPath, "Camera", "up_z", state.cameraState.up.z);
+	ok = ok && writeIniFloat(iniPath, "Camera", "near", state.cameraState.nearClip);
+	ok = ok && writeIniFloat(iniPath, "Camera", "far", state.cameraState.farClip);
+	ok = ok && writeIniFloat(iniPath, "Camera", "fov", state.cameraState.fov);
+	ok = ok && writeIniFloat(iniPath, "Camera", "aspect", state.cameraState.aspect);
+	ok = ok && writeIniFloat(iniPath, "Camera", "distance", state.cameraState.distance);
+	ok = ok && writeIniFloat(iniPath, "Camera", "base_distance", state.cameraState.baseDistance);
+	ok = ok && writeIniFloat(iniPath, "Camera", "exposure", state.cameraState.exposure);
+
+	ok = ok && writeIniInt(iniPath, "Lights", "light_count", state.lightCount);
+	for (int i = 0; i < state.lightCount; ++i) {
+		const std::string keyPrefix = "light_" + std::to_string(i) + "_";
+		const Light& light = state.lights[i];
+		ok = ok && writeIniInt(iniPath, "Lights", keyPrefix + "type", light.type);
+		ok = ok && writeIniFloat(iniPath, "Lights", keyPrefix + "color_x", light.color.x);
+		ok = ok && writeIniFloat(iniPath, "Lights", keyPrefix + "color_y", light.color.y);
+		ok = ok && writeIniFloat(iniPath, "Lights", keyPrefix + "color_z", light.color.z);
+		ok = ok && writeIniFloat(iniPath, "Lights", keyPrefix + "intensity", light.intensity);
+		ok = ok && writeIniFloat(iniPath, "Lights", keyPrefix + "position_x", light.position.x);
+		ok = ok && writeIniFloat(iniPath, "Lights", keyPrefix + "position_y", light.position.y);
+		ok = ok && writeIniFloat(iniPath, "Lights", keyPrefix + "position_z", light.position.z);
+		ok = ok && writeIniFloat(iniPath, "Lights", keyPrefix + "range", light.range);
+		ok = ok && writeIniFloat(iniPath, "Lights", keyPrefix + "direction_x", light.direction.x);
+		ok = ok && writeIniFloat(iniPath, "Lights", keyPrefix + "direction_y", light.direction.y);
+		ok = ok && writeIniFloat(iniPath, "Lights", keyPrefix + "direction_z", light.direction.z);
+		ok = ok && writeIniFloat(iniPath, "Lights", keyPrefix + "inner_cone_cos", light.innerConeCos);
+		ok = ok && writeIniFloat(iniPath, "Lights", keyPrefix + "outer_cone_cos", light.outerConeCos);
+	}
+	return ok;
+}
+
+static bool loadSettingsStateFromIni(const std::string& iniPath, ViewerSettingsState& outState)
+{
+	const std::string formatVersion = IniFileHelper::readValue(iniPath, "Settings", "format_version");
+	if (formatVersion.empty()) return false;
+
+	auto readOptFloat = [&](const std::string& section, const std::string& key, float& target) {
+		float value = 0.0f;
+		if (readIniFloat(iniPath, section, key, value)) target = value;
+	};
+	auto readOptInt = [&](const std::string& section, const std::string& key, int& target) {
+		int value = 0;
+		if (readIniInt(iniPath, section, key, value)) target = value;
+	};
+	auto readOptBool = [&](const std::string& section, const std::string& key, bool& target) {
+		bool value = false;
+		if (readIniBool(iniPath, section, key, value)) target = value;
+	};
+	auto readOptString = [&](const std::string& section, const std::string& key, std::string& target) {
+		const std::string value = IniFileHelper::readValue(iniPath, section, key);
+		if (!value.empty()) target = value;
+	};
+
+	readOptString("Model", "model_file", outState.modelFileName);
+	readOptBool("Model", "model_glb", outState.modelGlb);
+	readOptFloat("Model", "floor_scale_x", outState.floorScaleXZ.x);
+	readOptFloat("Model", "floor_scale_z", outState.floorScaleXZ.y);
+	readOptFloat("Model", "floor_y_offset", outState.floorYOffset);
+	readOptInt("Model", "animation_index", outState.animationIndex);
+
+	readOptBool("Rendering", "wireframe", outState.wireframe);
+	readOptString("Rendering", "enviroment_name", outState.enviromentName);
+	readOptBool("Rendering", "show_enviroment_map", outState.showEnviromentMap);
+	readOptBool("Rendering", "enviroment_blur", outState.enviromentBlur);
+	readOptInt("Rendering", "enviroment_rotation", outState.enviromentRotation);
+	readOptFloat("Rendering", "env_intensity", outState.envIntensity);
+	readOptInt("Rendering", "tone_map", outState.toneMap);
+	readOptInt("Rendering", "debug_channel", outState.debugChannel);
+	readOptInt("Rendering", "use_ibl", outState.useIbl);
+	readOptInt("Rendering", "use_punctual", outState.usePunctual);
+	readOptBool("Rendering", "smaa_enabled", outState.smaaEnabled);
+
+	readOptInt("Shadow", "shadow_mode", outState.shadowMode);
+	readOptInt("Shadow", "shadow_pcf_quality", outState.shadowPcfQuality);
+	int cascadeCount = int(outState.shadowCascadeCount);
+	readOptInt("Shadow", "cascade_count", cascadeCount);
+	outState.shadowCascadeCount = std::clamp(cascadeCount, 1, SHADOW_CASCADE_MAX);
+	readOptFloat("Shadow", "split_lambda", outState.shadowSplitLambda);
+	readOptFloat("Shadow", "max_distance", outState.shadowMaxDistance);
+	readOptBool("Shadow", "max_distance_auto", outState.shadowMaxDistanceAuto);
+	readOptBool("Shadow", "texel_snapping", outState.shadowTexelSnapping);
+	readOptBool("Shadow", "z_hysteresis", outState.shadowZHysteresis);
+	readOptFloat("Shadow", "bias", outState.shadowBias);
+	readOptFloat("Shadow", "normal_bias", outState.shadowNormalBias);
+	readOptFloat("Shadow", "normal_bias_near_scale", outState.shadowCascadeBiasScale.x);
+	readOptFloat("Shadow", "normal_bias_far_scale", outState.shadowCascadeBiasScale.y);
+	readOptFloat("Shadow", "rpdb", outState.shadowRpdb);
+	readOptFloat("Shadow", "rpdb_near_scale", outState.shadowCascadeBiasScale.z);
+	readOptFloat("Shadow", "rpdb_far_scale", outState.shadowCascadeBiasScale.w);
+	readOptFloat("Shadow", "pcf_radius", outState.shadowPcfRadius);
+	readOptFloat("Shadow", "vsm_min_variance", outState.shadowVsmMinVariance);
+	readOptFloat("Shadow", "vsm_light_bleed", outState.shadowVsmLightBleedReduction);
+	readOptFloat("Shadow", "z_dead_zone_ratio", outState.shadowZDeadZoneRatio);
+	readOptFloat("Shadow", "z_near_tighten_ratio", outState.shadowZNearTightenRatio);
+	readOptFloat("Shadow", "z_far_tighten_ratio", outState.shadowZFarTightenRatio);
+	readOptFloat("Shadow", "z_near_tighten_min_step", outState.shadowZNearTightenMinStep);
+	readOptFloat("Shadow", "z_far_tighten_min_step", outState.shadowZFarTightenMinStep);
+
+	readOptInt("Camera", "camera_index", outState.cameraIndex);
+	readOptFloat("Camera", "position_x", outState.cameraState.position.x);
+	readOptFloat("Camera", "position_y", outState.cameraState.position.y);
+	readOptFloat("Camera", "position_z", outState.cameraState.position.z);
+	readOptFloat("Camera", "direction_x", outState.cameraState.direction.x);
+	readOptFloat("Camera", "direction_y", outState.cameraState.direction.y);
+	readOptFloat("Camera", "direction_z", outState.cameraState.direction.z);
+	readOptFloat("Camera", "up_x", outState.cameraState.up.x);
+	readOptFloat("Camera", "up_y", outState.cameraState.up.y);
+	readOptFloat("Camera", "up_z", outState.cameraState.up.z);
+	readOptFloat("Camera", "near", outState.cameraState.nearClip);
+	readOptFloat("Camera", "far", outState.cameraState.farClip);
+	readOptFloat("Camera", "fov", outState.cameraState.fov);
+	readOptFloat("Camera", "aspect", outState.cameraState.aspect);
+	readOptFloat("Camera", "distance", outState.cameraState.distance);
+	readOptFloat("Camera", "base_distance", outState.cameraState.baseDistance);
+	readOptFloat("Camera", "exposure", outState.cameraState.exposure);
+
+	readOptInt("Lights", "light_count", outState.lightCount);
+	outState.lightCount = std::clamp(outState.lightCount, 0, LIGHT_COUNT);
+	for (int i = 0; i < outState.lightCount; ++i) {
+		const std::string keyPrefix = "light_" + std::to_string(i) + "_";
+		readOptInt("Lights", keyPrefix + "type", outState.lights[i].type);
+		readOptFloat("Lights", keyPrefix + "color_x", outState.lights[i].color.x);
+		readOptFloat("Lights", keyPrefix + "color_y", outState.lights[i].color.y);
+		readOptFloat("Lights", keyPrefix + "color_z", outState.lights[i].color.z);
+		readOptFloat("Lights", keyPrefix + "intensity", outState.lights[i].intensity);
+		readOptFloat("Lights", keyPrefix + "position_x", outState.lights[i].position.x);
+		readOptFloat("Lights", keyPrefix + "position_y", outState.lights[i].position.y);
+		readOptFloat("Lights", keyPrefix + "position_z", outState.lights[i].position.z);
+		readOptFloat("Lights", keyPrefix + "range", outState.lights[i].range);
+		readOptFloat("Lights", keyPrefix + "direction_x", outState.lights[i].direction.x);
+		readOptFloat("Lights", keyPrefix + "direction_y", outState.lights[i].direction.y);
+		readOptFloat("Lights", keyPrefix + "direction_z", outState.lights[i].direction.z);
+		readOptFloat("Lights", keyPrefix + "inner_cone_cos", outState.lights[i].innerConeCos);
+		readOptFloat("Lights", keyPrefix + "outer_cone_cos", outState.lights[i].outerConeCos);
+	}
+	return true;
+}
+
+static bool handleSaveSettingsToIni(VulkanGLTFSampleViewer& viewer, std::string& outStatus)
+{
+	ViewerSettingsState currentState{};
+	if (!captureViewerSettings(viewer, currentState)) {
+		outStatus = "Settings capture failed.";
+		return false;
+	}
+
+	std::string initPath;
+	ImGuiIOHelper::readValueApp("GLTFSampleViewer", "LastSettingsFile", initPath);
+	if (initPath.empty()) initPath = "settings_state.ini";
+	const std::string savePath = SaveCameraIniFileDialog(initPath);
+	if (savePath.empty()) {
+		outStatus = "Settings save canceled.";
+		return false;
+	}
+
+	if (!saveSettingsStateToIni(savePath, currentState)) {
+		outStatus = "Settings INI write failed.";
+		return false;
+	}
+
+	outStatus = "Settings saved to INI.";
+	ImGuiIOHelper::writeValueApp("GLTFSampleViewer", "LastSettingsFile", savePath);
+	return true;
+}
+
+static bool handleLoadSettingsFromIni(VulkanGLTFSampleViewer& viewer, std::string& outStatus)
 {
 	std::string initPath;
-	ImGuiIOHelper::readValueApp("GLTFSampleViewer", "LastCameraFile", initPath);
-	if (initPath.empty()) initPath = "camera_state.ini";
+	ImGuiIOHelper::readValueApp("GLTFSampleViewer", "LastSettingsFile", initPath);
+	if (initPath.empty()) initPath = "settings_state.ini";
 	const std::string loadPath = OpenCameraIniFileDialog(initPath);
 	if (loadPath.empty()) {
-		outStatus = "Camera load canceled.";
+		outStatus = "Settings load canceled.";
 		return false;
 	}
 
-	Camera1::CameraState loadedState{};
-	if (!loadCameraStateFromIni(loadPath, loadedState)) {
-		outStatus = "Camera INI parse failed.";
+	ViewerSettingsState loadedState{};
+	if (!captureViewerSettings(viewer, loadedState)) {
+		outStatus = "Settings capture failed.";
 		return false;
 	}
-	if (!camera.loadCurrentState(loadedState)) {
-		outStatus = "Camera load failed.";
+	if (!loadSettingsStateFromIni(loadPath, loadedState)) {
+		outStatus = "Settings INI parse failed.";
+		return false;
+	}
+	if (!applyViewerSettings(viewer, loadedState)) {
+		outStatus = "Settings apply failed.";
 		return false;
 	}
 
-	outLoadedState = loadedState;
-	outStatus = "Camera loaded from INI.";
-	ImGuiIOHelper::writeValueApp("GLTFSampleViewer", "LastCameraFile", loadPath);
+	outStatus = "Settings loaded from INI.";
+	ImGuiIOHelper::writeValueApp("GLTFSampleViewer", "LastSettingsFile", loadPath);
 	return true;
 }
 
@@ -520,6 +862,7 @@ void VulkanGLTFSampleViewer::OnUpdateUIOverlay(vks::UIOverlay* overlay)
 	const uint32_t oldShadowCascadeCount = shadowPass_.cascadeCount;
 	const float oldShadowSplitLambda = shadowPass_.splitLambda;
 	const float oldShadowMaxDistance = shadowPass_.maxDistance;
+	const bool oldShadowMaxDistanceAuto = shadowMaxDistanceAuto_;
 	const float oldShadowZDeadZoneRatio = shadowZDeadZoneRatio_;
 	const float oldShadowZNearTightenRatio = shadowZNearTightenRatio_;
 	const float oldShadowZFarTightenRatio = shadowZFarTightenRatio_;
@@ -569,12 +912,12 @@ void VulkanGLTFSampleViewer::OnUpdateUIOverlay(vks::UIOverlay* overlay)
 		overlay->checkBox("Enable Punctual", &constantValue_.usePunctual());
 
 		ImGui_Combo("Cameras", vector2map(userCamera_->getCameraNames()), cameraIndex);
-		if (ImGui::Button("Save Camera...")) {
-			if (handleSaveCameraToIni(*userCamera_, savedCameraState_, cameraStateStatus_)) savedCameraStateValid_ = true;
+		if (ImGui::Button("Save Settings...")) {
+			if (handleSaveSettingsToIni(*this, cameraStateStatus_)) savedCameraStateValid_ = true;
 		}
 		ImGui::SameLine();
-		if (ImGui::Button("Load Camera...")) {
-			if (handleLoadCameraFromIni(*userCamera_, savedCameraState_, cameraStateStatus_)) {
+		if (ImGui::Button("Load Settings...")) {
+			if (handleLoadSettingsFromIni(*this, cameraStateStatus_)) {
 				savedCameraStateValid_ = true;
 				for (auto& valid : shadowPass_.zHysteresisValidByCascade) {
 					valid = false;
@@ -621,7 +964,13 @@ void VulkanGLTFSampleViewer::OnUpdateUIOverlay(vks::UIOverlay* overlay)
 		ImGui::SliderInt("Shadow Cascades", &shadowCascadeCount, 1, SHADOW_CASCADE_MAX);
 		shadowPass_.cascadeCount = static_cast<uint32_t>(shadowCascadeCount);
 		ImGui::SliderFloat("Shadow Split Lambda", &shadowPass_.splitLambda, 0.0f, 1.0f, "%.2f", 10);
-		ImGui::SliderFloat("Shadow Max Distance", &shadowPass_.maxDistance, 1.0f, 1000.0f, "%.1f", 10);
+		overlay->checkBox("Auto Shadow Max Distance", &shadowMaxDistanceAuto_);
+		if (shadowMaxDistanceAuto_) {
+			ImGui::Text("Auto Estimate: %.2f", shadowMaxDistanceAutoValue_);
+			ImGui::SliderFloat("Shadow Max Distance Cap", &shadowPass_.maxDistance, 1.0f, 1000.0f, "%.1f", 10);
+			ImGui::Text("Applied (capped): %.2f", std::min(shadowMaxDistanceAutoValue_, std::max(1.0f, shadowPass_.maxDistance)));
+		}
+		else ImGui::SliderFloat("Shadow Max Distance", &shadowPass_.maxDistance, 1.0f, 1000.0f, "%.1f", 10);
 		ImGui::SliderFloat("Shadow Bias", &lightMgr_->params.u_ShadowBias, 0.0f, 0.01f, "%.5f", 10);
 		ImGui::SliderFloat("Shadow NormalBias", &lightMgr_->params.u_ShadowNormalBias, 0.0f, 0.05f, "%.4f", 10);
 		ImGui::SliderFloat("NormalBias Near Scale", &lightMgr_->params.u_ShadowCascadeBiasScale.x, 0.0f, 4.0f, "%.3f", 10);
@@ -705,6 +1054,7 @@ void VulkanGLTFSampleViewer::OnUpdateUIOverlay(vks::UIOverlay* overlay)
 		oldShadowZHysteresis != shadowZHysteresis_ ||
 		oldShadowCascadeCount != shadowPass_.cascadeCount ||
 		oldShadowSplitLambda != shadowPass_.splitLambda ||
+		oldShadowMaxDistanceAuto != shadowMaxDistanceAuto_ ||
 		oldShadowMaxDistance != shadowPass_.maxDistance ||
 		oldShadowZDeadZoneRatio != shadowZDeadZoneRatio_ ||
 		oldShadowZNearTightenRatio != shadowZNearTightenRatio_ ||
@@ -712,6 +1062,8 @@ void VulkanGLTFSampleViewer::OnUpdateUIOverlay(vks::UIOverlay* overlay)
 		oldShadowZNearTightenMinStep != shadowZNearTightenMinStep_ ||
 		oldShadowZFarTightenMinStep != shadowZFarTightenMinStep_) {
 		for (auto& valid : shadowPass_.zHysteresisValidByCascade) valid = false;
+		ImGuiIOHelper::writeBoolApp("GLTFSampleViewer", "ShadowMaxDistanceAuto", shadowMaxDistanceAuto_);
+		ImGuiIOHelper::writeValueApp("GLTFSampleViewer", "ShadowMaxDistance", std::to_string(shadowPass_.maxDistance));
 	}
 	if (enviromentIndex != enviromentIndexOld)
 	{
@@ -756,6 +1108,19 @@ void VulkanGLTFSampleViewer::OnUpdateUIOverlay(vks::UIOverlay* overlay)
 
 void VulkanGLTFSampleViewer::loadSettingsFromIni()
 {
+	{
+		std::string maxDistanceValue;
+		if (ImGuiIOHelper::readValueApp("GLTFSampleViewer", "ShadowMaxDistance", maxDistanceValue)) {
+			try {
+				shadowPass_.maxDistance = std::max(1.0f, std::stof(maxDistanceValue));
+			}
+			catch (...) {
+			}
+		}
+		ImGuiIOHelper::readBoolApp("GLTFSampleViewer", "ShadowMaxDistanceAuto", shadowMaxDistanceAuto_);
+		shadowMaxDistanceAutoValue_ = shadowPass_.maxDistance;
+	}
+
 	const std::string section = "Validation";
 	ImGuiIOHelper::readBoolApp(section, "Enable", settings.validation);
 	ImGuiIOHelper::readBoolApp(section, "GpuAssisted", settings.validationGpuAssisted);

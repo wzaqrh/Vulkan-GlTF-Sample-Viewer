@@ -62,7 +62,7 @@ GdrQueueType classifyGdrQueue(const Material& material)
 void appendGpuEntriesByNode(
 	const AnimatedModel& model,
 	const MaterialArray& materialArray,
-	const AnimatedModelNode* node,
+	uint32_t nodeIndex,
 	const glm::mat4& rootTransform,
 	const uint64_t vbAddress,
 	const uint64_t ibAddress,
@@ -71,8 +71,10 @@ void appendGpuEntriesByNode(
 	std::vector<PrimitiveGpu>* primitivesOut,
 	std::vector<InstanceGpu>* instancesOut)
 {
+	const AnimatedModelNode* node = model.nodes_.tryGetNode(nodeIndex);
 	if (!node) return;
-	const glm::mat4 modelMatrix = rootTransform * node->getWorldMatrix();
+
+	const glm::mat4 modelMatrix = rootTransform * model.nodes_.getWorldMatrix(nodeIndex);
 	const glm::mat4 normalMatrix = glm::transpose(glm::inverse(modelMatrix));
 
 	for (const Primitive& primitive : node->mesh.primitives) {
@@ -93,8 +95,6 @@ void appendGpuEntriesByNode(
 		primitiveGpu.indexCount = primitive.indexCount;
 		primitiveGpu.materialIndex = resolveMaterialArrayIndex(materialArray, material);
 		primitiveGpu.flags = model.hasSkin() ? 1u : 0u;
-		// GDR cull ? shader ??? instance.model ??????????????
-		// ?????????????? CPU ? GPU ??????????????
 		primitiveGpu.sphereBounds = computeSphereFromLocalBBox(primitive.bbox);
 
 		uint32_t primitiveIndex = 0;
@@ -118,11 +118,11 @@ void appendGpuEntriesByNode(
 		}
 	}
 
-	for (const auto* child : node->children) {
+	for (uint32_t childIndex : node->childrenIndices) {
 		appendGpuEntriesByNode(
 			model,
 			materialArray,
-			child,
+			childIndex,
 			rootTransform,
 			vbAddress,
 			ibAddress,
@@ -552,11 +552,11 @@ void SceneManager::buildPrimitiveGpuArray(const std::vector<HAnimatedModel>& mod
 		const uint64_t ibAddress = getBufferDeviceAddress(device_, geometry->indexBuffer.buffer);
 		if (vbAddress == 0 || ibAddress == 0) continue;
 
-		for (const auto* node : model->nodes_) {
+		for (uint32_t rootIndex : model->nodes_.rootNodeIndices()) {
 			appendGpuEntriesByNode(
 				*model,
 				materialArray_,
-				node,
+				rootIndex,
 				model->rootTransform_,
 				vbAddress,
 				ibAddress,
@@ -591,11 +591,11 @@ void SceneManager::buildPrimitiveGpuArrayAll(const std::vector<HAnimatedModel>& 
 			const uint64_t ibAddress = getBufferDeviceAddress(device_, geometry->indexBuffer.buffer);
 			if (vbAddress == 0 || ibAddress == 0) continue;
 
-			for (const auto* node : model->nodes_) {
+			for (uint32_t rootIndex : model->nodes_.rootNodeIndices()) {
 				appendGpuEntriesByNode(
 					*model,
 					materialArray_,
-					node,
+					rootIndex,
 					model->rootTransform_,
 					vbAddress,
 					ibAddress,
@@ -613,9 +613,10 @@ namespace
 uint32_t countGpuEntriesByNode(
 	const AnimatedModel& model,
 	const MaterialArray& materialArray,
-	const AnimatedModelNode* node,
+	uint32_t nodeIndex,
 	GdrQueueType queueType)
 {
+	const AnimatedModelNode* node = model.nodes_.tryGetNode(nodeIndex);
 	if (!node) return 0u;
 
 	uint32_t count = 0u;
@@ -627,8 +628,8 @@ uint32_t countGpuEntriesByNode(
 		++count;
 	}
 
-	for (const auto* child : node->children) {
-		count += countGpuEntriesByNode(model, materialArray, child, queueType);
+	for (uint32_t childIndex : node->childrenIndices) {
+		count += countGpuEntriesByNode(model, materialArray, childIndex, queueType);
 	}
 	return count;
 }
@@ -645,8 +646,8 @@ uint32_t countGpuEntriesForQueue(const std::vector<HAnimatedModel>& models, cons
 		if (!geometry) continue;
 		if (!geometry->vertexBuffer.buffer || !geometry->indexBuffer.buffer) continue;
 
-		for (const auto* node : model->nodes_) {
-			totalCount += countGpuEntriesByNode(*model, materialArray, node, queueType);
+		for (uint32_t rootIndex : model->nodes_.rootNodeIndices()) {
+			totalCount += countGpuEntriesByNode(*model, materialArray, rootIndex, queueType);
 		}
 	}
 	return totalCount;
@@ -672,10 +673,12 @@ void appendShadowGpuInstancesForQueue(
 		if (getBufferDeviceAddress(device, geometry->vertexBuffer.buffer) == 0) continue;
 		if (getBufferDeviceAddress(device, geometry->indexBuffer.buffer) == 0) continue;
 
-		for (const auto* node : model->nodes_) {
-			std::function<void(const AnimatedModelNode*)> appendNode = [&](const AnimatedModelNode* curNode) {
+		for (uint32_t rootIndex : model->nodes_.rootNodeIndices()) {
+			std::function<void(uint32_t)> appendNode = [&](uint32_t curNodeIndex) {
+				const AnimatedModelNode* curNode = model->nodes_.tryGetNode(curNodeIndex);
 				if (!curNode) return;
-				const glm::mat4 curModelMatrix = model->rootTransform_ * curNode->getWorldMatrix();
+
+				const glm::mat4 curModelMatrix = model->rootTransform_ * model->nodes_.getWorldMatrix(curNodeIndex);
 				const glm::mat4 curNormalMatrix = glm::transpose(glm::inverse(curModelMatrix));
 				for (const Primitive& primitive : curNode->mesh.primitives) {
 					if (primitive.indexCount == 0) continue;
@@ -692,11 +695,11 @@ void appendShadowGpuInstancesForQueue(
 					instance.objectId = instance.primitiveIndex;
 					outInstances.push_back(instance);
 				}
-				for (const auto* child : curNode->children) {
-					appendNode(child);
+				for (uint32_t childIndex : curNode->childrenIndices) {
+					appendNode(childIndex);
 				}
 			};
-			appendNode(node);
+			appendNode(rootIndex);
 		}
 	}
 }
@@ -719,11 +722,11 @@ void SceneManager::buildInstanceGpuArrayOpaque(const std::vector<HAnimatedModel>
 		const uint64_t ibAddress = getBufferDeviceAddress(device_, geometry->indexBuffer.buffer);
 		if (vbAddress == 0 || ibAddress == 0) continue;
 
-		for (const auto* node : model->nodes_) {
+		for (uint32_t rootIndex : model->nodes_.rootNodeIndices()) {
 			appendGpuEntriesByNode(
 				*model,
 				materialArray_,
-				node,
+				rootIndex,
 				model->rootTransform_,
 				vbAddress,
 				ibAddress,
@@ -775,11 +778,11 @@ void SceneManager::buildInstanceGpuArrayAll(const std::vector<HAnimatedModel>& m
 			const uint64_t ibAddress = getBufferDeviceAddress(device_, geometry->indexBuffer.buffer);
 			if (vbAddress == 0 || ibAddress == 0) continue;
 
-			for (const auto* node : model->nodes_) {
+			for (uint32_t rootIndex : model->nodes_.rootNodeIndices()) {
 				appendGpuEntriesByNode(
 					*model,
 					materialArray_,
-					node,
+					rootIndex,
 					model->rootTransform_,
 					vbAddress,
 					ibAddress,

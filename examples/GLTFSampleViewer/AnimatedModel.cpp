@@ -1,9 +1,298 @@
-#include "AnimatedModel.h"
+﻿#include "AnimatedModel.h"
 #include "Camera.h"
 #include "Material.h"
+#include "frustum.hpp"
+#include "bvh/v2/default_builder.h"
 #include <algorithm>
 #include <glm/gtc/matrix_transform.hpp>
 #include <cstring>
+#include <span>
+
+namespace
+{
+bvh::v2::BBox<float, 3> toBvhBBox(const BoundingBox& bbox)
+{
+	return bvh::v2::BBox<float, 3>(
+		bvh::v2::Vec<float, 3>(bbox.min.x, bbox.min.y, bbox.min.z),
+		bvh::v2::Vec<float, 3>(bbox.max.x, bbox.max.y, bbox.max.z));
+}
+
+bvh::v2::Vec<float, 3> toBvhCenter(const BoundingBox& bbox)
+{
+	const glm::vec3 center = bbox.center();
+	return bvh::v2::Vec<float, 3>(center.x, center.y, center.z);
+}
+
+void appendVisibleNodeIndicesFromBvh(
+	const AnimatedModelNodeVector::DrawableNodeBvh& bvh,
+	const vks::Frustum& frustum,
+	std::vector<uint32_t>& outNodeIndices)
+{
+	outNodeIndices.clear();
+	if (bvh.nodes.empty()) return;
+
+	std::vector<uint32_t> stack;
+	stack.reserve(64);
+	stack.push_back(0u);
+
+	while (!stack.empty()) {
+		const uint32_t nodeIndex = stack.back();
+		stack.pop_back();
+		if (nodeIndex >= bvh.nodes.size()) continue;
+
+		const auto& node = bvh.nodes[nodeIndex];
+		const auto bbox = node.get_bbox();
+		const glm::vec3 bboxMin(bbox.min[0], bbox.min[1], bbox.min[2]);
+		const glm::vec3 bboxMax(bbox.max[0], bbox.max[1], bbox.max[2]);
+		if (!frustum.checkAABB(bboxMin, bboxMax)) continue;
+
+		if (node.is_leaf()) {
+			const size_t begin = node.index.first_id();
+			const size_t end = begin + node.index.prim_count();
+			for (size_t i = begin; i < end; ++i) {
+				if (i >= bvh.prim_ids.size()) continue;
+				const size_t primId = bvh.prim_ids[i];
+				outNodeIndices.push_back(static_cast<uint32_t>(primId));
+			}
+		}
+		else {
+			const uint32_t firstChild = static_cast<uint32_t>(node.index.first_id());
+			stack.push_back(firstChild);
+			stack.push_back(firstChild + 1u);
+		}
+	}
+}
+}
+
+void AnimatedModelNodeVector::clear()
+{
+	nodes_.clear();
+	rootNodeIndices_.clear();
+	gltfToInternalIndex_.clear();
+	invalidateBvh();
+}
+
+uint32_t AnimatedModelNodeVector::addNode(const AnimatedModelNode& nodeTemplate, uint32_t parentIndex)
+{
+	AnimatedModelNode node = nodeTemplate;
+	const uint32_t nodeIndex = static_cast<uint32_t>(nodes_.size());
+	node.parentIndex = parentIndex;
+	node.childrenIndices.clear();
+
+	nodes_.push_back(node);
+	if (parentIndex != AnimatedModelNode::kInvalidIndex) {
+		if (parentIndex < nodes_.size()) nodes_[parentIndex].childrenIndices.push_back(nodeIndex);
+	}
+	else {
+		rootNodeIndices_.push_back(nodeIndex);
+	}
+
+	if (node.nodeIndex >= 0) {
+		if (size_t(node.nodeIndex + 1) > gltfToInternalIndex_.size()) gltfToInternalIndex_.resize(size_t(node.nodeIndex + 1), -1);
+		gltfToInternalIndex_[size_t(node.nodeIndex)] = int32_t(nodeIndex);
+	}
+	invalidateBvh();
+	return nodeIndex;
+}
+
+AnimatedModelNode* AnimatedModelNodeVector::tryGetNode(uint32_t index)
+{
+	if (index >= nodes_.size()) return nullptr;
+	return &nodes_[index];
+}
+
+const AnimatedModelNode* AnimatedModelNodeVector::tryGetNode(uint32_t index) const
+{
+	if (index >= nodes_.size()) return nullptr;
+	return &nodes_[index];
+}
+
+AnimatedModelNode* AnimatedModelNodeVector::tryGetNodeByGltfIndex(int gltfNodeIndex)
+{
+	const int32_t internalIndex = tryGetInternalIndexByGltfIndex(gltfNodeIndex);
+	if (internalIndex < 0) return nullptr;
+	return tryGetNode(static_cast<uint32_t>(internalIndex));
+}
+
+const AnimatedModelNode* AnimatedModelNodeVector::tryGetNodeByGltfIndex(int gltfNodeIndex) const
+{
+	const int32_t internalIndex = tryGetInternalIndexByGltfIndex(gltfNodeIndex);
+	if (internalIndex < 0) return nullptr;
+	return tryGetNode(static_cast<uint32_t>(internalIndex));
+}
+
+int32_t AnimatedModelNodeVector::tryGetInternalIndexByGltfIndex(int gltfNodeIndex) const
+{
+	if (gltfNodeIndex < 0 || size_t(gltfNodeIndex) >= gltfToInternalIndex_.size()) return -1;
+	return gltfToInternalIndex_[size_t(gltfNodeIndex)];
+}
+
+glm::mat4 AnimatedModelNodeVector::getWorldMatrix(uint32_t index) const
+{
+	const AnimatedModelNode* node = tryGetNode(index);
+	if (!node) return glm::mat4(1.0f);
+
+	glm::mat4 nodeMatrix = node->localMatrix;
+	uint32_t currentParent = node->parentIndex;
+	while (currentParent != AnimatedModelNode::kInvalidIndex) {
+		const AnimatedModelNode* parent = tryGetNode(currentParent);
+		if (!parent) break;
+		nodeMatrix = parent->localMatrix * nodeMatrix;
+		currentParent = parent->parentIndex;
+	}
+	return nodeMatrix;
+}
+
+BoundingBox AnimatedModelNodeVector::getWorldBBox(uint32_t index) const
+{
+	const AnimatedModelNode* node = tryGetNode(index);
+	if (!node) return BoundingBox{};
+
+	BoundingBox worldBBox;
+	const glm::mat4 worldMatrix = getWorldMatrix(index);
+	for (const auto& primitive : node->mesh.primitives) {
+		worldBBox.merge(primitive.bbox.transform(worldMatrix));
+	}
+	for (uint32_t childIndex : node->childrenIndices) {
+		worldBBox.merge(getWorldBBox(childIndex));
+	}
+	return worldBBox;
+}
+
+BoundingBox AnimatedModelNodeVector::getWorldBBoxOfRoots() const
+{
+	BoundingBox worldBBox;
+	for (uint32_t rootIndex : rootNodeIndices_) {
+		worldBBox.merge(getWorldBBox(rootIndex));
+	}
+	return worldBBox;
+}
+
+void AnimatedModelNodeVector::invalidateBvh() const
+{
+	drawableNodeBvhDirty_ = true;
+	drawableNodeIndicesForBvh_.clear();
+	drawableNodeLocalBoxIndexByNode_.clear();
+	drawableNodeLocalBoxes_.clear();
+	drawableNodeBvhBoxes_.clear();
+	drawableNodeBvhCenters_.clear();
+	drawableNodeVisibleIndices_.clear();
+	drawableNodeBvh_.nodes.clear();
+	drawableNodeBvh_.prim_ids.clear();
+}
+
+void AnimatedModelNodeVector::collectDrawableNodesForBvh(uint32_t nodeIndex, const glm::mat4& parentMatrix) const
+{
+	const AnimatedModelNode* node = tryGetNode(nodeIndex);
+	if (!node) return;
+
+	const glm::mat4 worldMatrix = parentMatrix * node->localMatrix;
+	BoundingBox nodeLocalBox;
+	bool hasDrawablePrimitive = false;
+	for (const Primitive& primitive : node->mesh.primitives) {
+		if (primitive.indexCount == 0) continue;
+		hasDrawablePrimitive = true;
+		if (!primitive.bbox) continue;
+		nodeLocalBox.merge(primitive.bbox.transform(worldMatrix));
+	}
+	if (!nodeLocalBox && hasDrawablePrimitive && node->bbox) {
+		nodeLocalBox.merge(node->bbox.transform(worldMatrix));
+	}
+	if (nodeLocalBox) {
+		const int32_t localBoxIndex = static_cast<int32_t>(drawableNodeLocalBoxes_.size());
+		drawableNodeIndicesForBvh_.push_back(nodeIndex);
+		drawableNodeLocalBoxes_.push_back(nodeLocalBox);
+		if (nodeIndex < drawableNodeLocalBoxIndexByNode_.size()) drawableNodeLocalBoxIndexByNode_[nodeIndex] = localBoxIndex;
+	}
+
+	for (uint32_t childIndex : node->childrenIndices) {
+		collectDrawableNodesForBvh(childIndex, worldMatrix);
+	}
+}
+
+void AnimatedModelNodeVector::ensureDrawableNodeBvhCache() const
+{
+	if (!drawableNodeBvhDirty_) return;
+	drawableNodeBvhDirty_ = false;
+	invalidateBvh();
+	drawableNodeBvhDirty_ = false;
+
+	if (nodes_.empty()) return;
+
+	drawableNodeIndicesForBvh_.reserve(nodes_.size());
+	drawableNodeLocalBoxIndexByNode_.assign(nodes_.size(), -1);
+	drawableNodeLocalBoxes_.reserve(nodes_.size());
+	for (uint32_t rootIndex : rootNodeIndices_) {
+		collectDrawableNodesForBvh(rootIndex, glm::mat4(1.0f));
+	}
+	if (drawableNodeIndicesForBvh_.empty()) return;
+
+	drawableNodeBvhBoxes_.reserve(drawableNodeLocalBoxes_.size());
+	drawableNodeBvhCenters_.reserve(drawableNodeLocalBoxes_.size());
+	for (const BoundingBox& localBox : drawableNodeLocalBoxes_) {
+		drawableNodeBvhBoxes_.push_back(toBvhBBox(localBox));
+		drawableNodeBvhCenters_.push_back(toBvhCenter(localBox));
+	}
+
+	bvh::v2::DefaultBuilder<DrawableNodeBvhNode>::Config config{};
+	config.quality = bvh::v2::DefaultBuilder<DrawableNodeBvhNode>::Quality::Medium;
+	drawableNodeBvh_ = bvh::v2::DefaultBuilder<DrawableNodeBvhNode>::build(
+		std::span<const DrawableNodeBvhBBox>(drawableNodeBvhBoxes_.data(), drawableNodeBvhBoxes_.size()),
+		std::span<const DrawableNodeBvhVec>(drawableNodeBvhCenters_.data(), drawableNodeBvhCenters_.size()),
+		config);
+}
+
+void AnimatedModelNodeVector::queryVisibleDrawableNodeIndices(const glm::mat4& viewProjectionWithRoot, std::vector<uint32_t>& outNodeIndices) const
+{
+	ensureDrawableNodeBvhCache();
+
+	const vks::Frustum frustum(viewProjectionWithRoot);
+	outNodeIndices.clear();
+	if (drawableNodeBvh_.nodes.size()) {
+		appendVisibleNodeIndicesFromBvh(drawableNodeBvh_, frustum, drawableNodeVisibleIndices_);
+	}
+	else {
+		drawableNodeVisibleIndices_.clear();
+		drawableNodeVisibleIndices_.reserve(drawableNodeLocalBoxes_.size());
+		for (uint32_t i = 0; i < drawableNodeLocalBoxes_.size(); ++i) {
+			const BoundingBox& localBox = drawableNodeLocalBoxes_[i];
+			if (!localBox) continue;
+			if (!frustum.checkAABB(localBox.min, localBox.max)) continue;
+			drawableNodeVisibleIndices_.push_back(i);
+		}
+	}
+
+	outNodeIndices.reserve(drawableNodeVisibleIndices_.size());
+	for (uint32_t visibleIndex : drawableNodeVisibleIndices_) {
+		if (visibleIndex >= drawableNodeIndicesForBvh_.size()) continue;
+		outNodeIndices.push_back(drawableNodeIndicesForBvh_[visibleIndex]);
+	}
+}
+
+bool AnimatedModelNodeVector::hasDrawableNodeBvhData() const
+{
+	ensureDrawableNodeBvhCache();
+	return !drawableNodeIndicesForBvh_.empty() && !drawableNodeBvh_.nodes.empty();
+}
+
+void AnimatedModelNodeVector::appendVisibleNodeWorldBBoxes(
+	const glm::mat4& viewProjection,
+	const glm::mat4& rootTransform,
+	std::vector<BoundingBox>& outBoxes) const
+{
+	ensureDrawableNodeBvhCache();
+	if (drawableNodeIndicesForBvh_.empty()) return;
+
+	std::vector<uint32_t> visibleNodeIndices;
+	queryVisibleDrawableNodeIndices(viewProjection * rootTransform, visibleNodeIndices);
+	for (uint32_t nodeIndex : visibleNodeIndices) {
+		if (nodeIndex >= drawableNodeLocalBoxIndexByNode_.size()) continue;
+		const int32_t localIndex = drawableNodeLocalBoxIndexByNode_[nodeIndex];
+		if (localIndex < 0) continue;
+		if (size_t(localIndex) >= drawableNodeLocalBoxes_.size()) continue;
+		outBoxes.push_back(drawableNodeLocalBoxes_[size_t(localIndex)].transform(rootTransform));
+	}
+}
 
 AnimatedModel::AnimatedModel(vks::VulkanDevice* vulkanDevice, VkDescriptorPool descriptorPool, VkQueue queue)
 {
@@ -29,11 +318,6 @@ AnimatedModel::AnimatedModel(vks::VulkanDevice* vulkanDevice, VkDescriptorPool d
 }
 AnimatedModel::~AnimatedModel()
 {
-	for (auto node : nodes_) {
-		delete node;
-	}
-	nodes_.clear();
-
 	destroy();
 }
 void AnimatedModel::destroy()
@@ -43,15 +327,12 @@ void AnimatedModel::destroy()
 }
 void AnimatedModel::reset()
 {
-	for (auto node : nodes_) {
-		delete node;
-	}
 	nodes_.clear();
-	nodeByIndex_.clear();
 	animations_.clear();
 	animationIndex_ = 0;
 	debugName_.clear();
 	rootTransform_ = glm::mat4(1.0f);
+	clearDrawableNodeBvhCache();
 	geometry_.reset();
 	materials_.clear();
 	textures_.clear();
@@ -330,43 +611,36 @@ static bool buildAccessorDataView(const tinygltf::Model& input, int accessorInde
 	return true;
 }
 
-void AnimatedModel::loadNode(const tinygltf::Node& inputNode, int nodeIndex, const tinygltf::Model& input, AnimatedModelNode* parent,
+void AnimatedModel::loadNode(const tinygltf::Node& inputNode, int nodeIndex, const tinygltf::Model& input, uint32_t parentIndex,
 	std::vector<uint32_t>& indexBuffer, std::vector<Vertex>& vertexBuffer, bool flipY)
 {
-	AnimatedModelNode* node = new AnimatedModelNode{};
-	node->parent = parent;
-	node->bbox.reset();
-
-	node->position = glm::vec3(0);
-	node->rotation = glm::quat();
-	node->scale = glm::vec3(1,1,1);
-	node->matrix = glm::mat4(1.0);
-	if (inputNode.translation.size() == 3) node->position = glm::make_vec3(inputNode.translation.data());
-	if (inputNode.rotation.size() == 4) node->rotation = glm::make_quat(inputNode.rotation.data());
-	if (inputNode.scale.size() == 3) node->scale = glm::make_vec3(inputNode.scale.data());
+	AnimatedModelNode node{};
+	node.nodeIndex = nodeIndex;
+	node.parentIndex = parentIndex;
+	node.bbox.reset();
+	node.position = glm::vec3(0);
+	node.rotation = glm::quat();
+	node.scale = glm::vec3(1, 1, 1);
+	node.matrix = glm::mat4(1.0f);
+	if (inputNode.translation.size() == 3) node.position = glm::make_vec3(inputNode.translation.data());
+	if (inputNode.rotation.size() == 4) node.rotation = glm::make_quat(inputNode.rotation.data());
+	if (inputNode.scale.size() == 3) node.scale = glm::make_vec3(inputNode.scale.data());
 	if (inputNode.matrix.size() == 16) {
-		node->matrix = glm::make_mat4x4(inputNode.matrix.data());
-		node->localMatrix = node->matrix;
+		node.matrix = glm::make_mat4x4(inputNode.matrix.data());
+		node.localMatrix = node.matrix;
 	}
 	else {
-		node->localMatrix = Transform(node->position, node->rotation, node->scale).getMatrix();
+		node.localMatrix = Transform(node.position, node.rotation, node.scale).getMatrix();
 	}
-	node->bindMatrix = node->localMatrix;
+	node.bindMatrix = node.localMatrix;
+	node.skinIndex = inputNode.skin;
 
-	node->skinIndex = inputNode.skin;
+	const uint32_t selfIndex = nodes_.addNode(node, parentIndex);
+	AnimatedModelNode* selfNode = nodes_.tryGetNode(selfIndex);
+	if (!selfNode) return;
 
-	// Load node's children
-	if (inputNode.children.size() > 0) {
-		for (size_t i = 0; i < inputNode.children.size(); i++) {
-			loadNode(input.nodes[inputNode.children[i]], inputNode.children[i], input, node, indexBuffer, vertexBuffer, flipY);
-		}
-	}
-
-	// If the node contains mesh data, we load vertices and indices from the buffers
-	// In glTF this is done via accessors and buffer views
 	if (inputNode.mesh > -1) {
 		const tinygltf::Mesh mesh = input.meshes[inputNode.mesh];
-		// Iterate through all primitives of this node's mesh
 		for (size_t i = 0; i < mesh.primitives.size(); i++) {
 			const tinygltf::Primitive& glTFPrimitive = mesh.primitives[i];
 			uint32_t firstIndex = static_cast<uint32_t>(indexBuffer.size());
@@ -500,7 +774,7 @@ void AnimatedModel::loadNode(const tinygltf::Node& inputNode, int nodeIndex, con
 			if (!hasNormalsAccessor) generateNormals(vertexBuffer, vertexStart, vertexBuffer.size(), indexBuffer, firstIndex, indexBuffer.size());
 			if (!hasTangentsAccessor) generateTangents(vertexBuffer, vertexStart, vertexBuffer.size(), indexBuffer, firstIndex, indexBuffer.size());
 
-			auto& bbox = node->bbox;
+			auto& bbox = selfNode->bbox;
 			if (vertexMin.size() >= 3 && vertexMax.size() >= 3)
 			{
 				BoundingBox nodeBBox(toVec3(vertexMin), toVec3(vertexMax));
@@ -515,22 +789,22 @@ void AnimatedModel::loadNode(const tinygltf::Node& inputNode, int nodeIndex, con
 				}
 			}
 
-			node->mesh.primitives.push_back(primitive);
+			selfNode->mesh.primitives.push_back(primitive);
 		}
 	}
 
-	if (parent) parent->children.push_back(node);
-	else nodes_.push_back(node);
-
-	if (node->bbox) {
-		glm::vec3 center = node->bbox.center();
-		float radius = glm::distance(node->bbox.max, center);
-		node->bbox = BoundingBox(center - vec3(radius), center + vec3(radius));
+	if (selfNode->bbox) {
+		glm::vec3 center = selfNode->bbox.center();
+		float radius = glm::distance(selfNode->bbox.max, center);
+		selfNode->bbox = BoundingBox(center - vec3(radius), center + vec3(radius));
 	}
 
-	node->nodeIndex = nodeIndex;
-	if (nodeIndex >= nodeByIndex_.size()) nodeByIndex_.resize(nodeIndex + 1);
-	nodeByIndex_[nodeIndex] = node;
+	if (inputNode.children.size() > 0) {
+		for (size_t i = 0; i < inputNode.children.size(); i++) {
+			loadNode(input.nodes[inputNode.children[i]], inputNode.children[i], input, selfIndex, indexBuffer, vertexBuffer, flipY);
+		}
+	}
+	invalidateDrawableNodeBvhCache();
 }
 void AnimatedModel::loadAnimations(tinygltf::Model& input)
 {
@@ -546,16 +820,12 @@ void AnimatedModel::loadSkins(tinygltf::Model& input)
 	skins_.resize(input.skins.size());
 	for (size_t i = 0; i < input.skins.size(); i++)
 	{
-		std::vector<AnimatedModelNode*> skinNodes;
 		tinygltf::Skin glTFSkin = input.skins[i];
 
 		auto& skinI = skins_[i];
 		skinI.name = glTFSkin.name;
 		skinI.rootNodeIndex = glTFSkin.skeleton;
 		skinI.jointNodeIndexs = glTFSkin.joints;
-
-		for (int j : skinI.jointNodeIndexs)
-			skinNodes.push_back(nodeByIndex_[j]);
 
 		// Get the inverse bind matrices from the buffer associated to this skin
 		if (glTFSkin.inverseBindMatrices > -1)
@@ -622,6 +892,102 @@ void AnimatedModel::loadSkins(tinygltf::Model& input)
 	}
 }
 
+void AnimatedModel::clearDrawableNodeBvhCache()
+{
+	nodes_.invalidateBvh();
+}
+
+void AnimatedModel::invalidateDrawableNodeBvhCache()
+{
+	nodes_.invalidateBvh();
+}
+
+void AnimatedModel::queryVisibleDrawableNodeIndices(const glm::mat4& viewProjectionWithRoot, std::vector<uint32_t>& outIndices) const
+{
+	nodes_.queryVisibleDrawableNodeIndices(viewProjectionWithRoot, outIndices);
+}
+
+void AnimatedModel::appendDrawableQueueGroupBySingleNode(
+	DrawableQueueGroup& drwQueGrp,
+	Camera1& camera,
+	uint32_t nodeIndex,
+	const glm::mat4& rootTransform) const
+{
+	const AnimatedModelNode* node = nodes_.tryGetNode(nodeIndex);
+	if (!node || materials_.empty()) return;
+
+	if (!node->mesh.primitives.empty()) {
+		const glm::mat4 modelMatrix = rootTransform * nodes_.getWorldMatrix(nodeIndex);
+
+		for (const Primitive& primitive : node->mesh.primitives) {
+			if (primitive.indexCount == 0) continue;
+
+			const Material* mtl = nullptr;
+			if (primitive.materialIndex >= 0 && primitive.materialIndex < static_cast<int32_t>(materials_.size())) {
+				mtl = materials_[primitive.materialIndex].get();
+			}
+			if (!mtl) mtl = defaultMaterial_.get();
+			if (!mtl) continue;
+
+			Drawable drawable;
+			drawable.firstIndex_ = primitive.firstIndex;
+			drawable.indexCount_ = primitive.indexCount;
+			drawable.descriptorSets_[0] = mtl->getDescriptorSet(frameIndex_);
+			drawable.pushConstant_.u_ModelMatrix = modelMatrix;
+
+			const glm::vec3 bboxCenter = primitive.bbox ? primitive.bbox.center() : node->bbox.center();
+			const glm::vec4 viewPos = camera.getViewMatrix() * modelMatrix * glm::vec4(bboxCenter, 1.0f);
+			drawable.depth_ = -viewPos.z;
+
+			if (mtl->properties.params.isFeatureEnabled(MTL_TEX_TRANSMISSION_BINDING)) {
+				drawable.type_ = kDrawble_Transmission;
+				drwQueGrp.transmissionQueue_.push_back(drawable);
+			}
+			else if (mtl->properties.params.u_AlphaMode == ALPHAMODE_MASK) {
+				drawable.type_ = kDrawble_Cutout;
+				drwQueGrp.cutoutQueue_.push_back(drawable);
+			}
+			else if (mtl->properties.params.u_AlphaMode == ALPHAMODE_OPAQUE) {
+				drawable.type_ = kDrawble_Opaque;
+				drwQueGrp.opaqueQueue_.push_back(drawable);
+			}
+			else {
+				drawable.type_ = kDrawble_Transparent;
+				drwQueGrp.transparentQueue_.push_back(drawable);
+			}
+		}
+	}
+}
+
+bool AnimatedModel::hasDrawableNodeBvhData() const
+{
+	return nodes_.hasDrawableNodeBvhData();
+}
+
+void AnimatedModel::appendVisibleNodeWorldBBoxes(const glm::mat4& viewProjection, std::vector<BoundingBox>& outBoxes) const
+{
+	nodes_.appendVisibleNodeWorldBBoxes(viewProjection, rootTransform_, outBoxes);
+}
+
+void AnimatedModel::getDrawableQueueGroupCulled(
+	DrawableQueueGroup& drwQueGrp,
+	Camera1& camera,
+	const glm::mat4& viewProjection,
+	const glm::mat4& rootTransform) const
+{
+	if (materials_.empty()) return;
+	if (!nodes_.hasDrawableNodeBvhData()) {
+		getDrawableQueueGroup(drwQueGrp, camera, rootTransform);
+		return;
+	}
+
+	std::vector<uint32_t> visibleNodeIndices;
+	queryVisibleDrawableNodeIndices(viewProjection * rootTransform, visibleNodeIndices);
+	for (uint32_t nodeIndex : visibleNodeIndices) {
+		appendDrawableQueueGroupBySingleNode(drwQueGrp, camera, nodeIndex, rootTransform);
+	}
+}
+
 struct CompareDrawableDepth
 {
 	bool operator()(const Drawable& l, const Drawable& r) const {
@@ -647,95 +1013,30 @@ void Drawable::draw(VkCommandBuffer commandBuffer, VkPipelineLayout pipelineLayo
 void AnimatedModel::getDrawableQueueGroupByNode(
 	DrawableQueueGroup& drwQueGrp,
 	Camera1& camera,
-	AnimatedModelNode* node,
-	const glm::mat4& rootTransform)
+	uint32_t nodeIndex,
+	const glm::mat4& rootTransform) const
 {
-	if (materials_.empty()) return;
+	const AnimatedModelNode* node = nodes_.tryGetNode(nodeIndex);
+	if (!node) return;
 
-	if (node->mesh.primitives.size() > 0) {
-		glm::mat4 modelMatrix = rootTransform * node->getWorldMatrix();
-
-		for (Primitive& primitive : node->mesh.primitives) {
-			if (primitive.indexCount > 0) {
-				const Material* mtl = nullptr;
-				if (primitive.materialIndex >= 0 && primitive.materialIndex < static_cast<int32_t>(materials_.size())) {
-					mtl = materials_[primitive.materialIndex].get();
-				}
-				if (!mtl) mtl = defaultMaterial_.get();
-				if (!mtl) continue;
-				
-				Drawable drawable;
-				drawable.firstIndex_ = primitive.firstIndex;
-				drawable.indexCount_ = primitive.indexCount;
-				
-				drawable.descriptorSets_[0] = mtl->getDescriptorSet(frameIndex_);
-				drawable.pushConstant_.u_ModelMatrix = modelMatrix;
-
-				const glm::vec4 viewPos = camera.getViewMatrix() * modelMatrix * glm::vec4(primitive.bbox.center(), 1.0f);
-				drawable.depth_ = -viewPos.z;
-
-				if (mtl->properties.params.isFeatureEnabled(MTL_TEX_TRANSMISSION_BINDING)) {
-					drawable.type_ = kDrawble_Transmission;
-					drwQueGrp.transmissionQueue_.push_back(drawable);
-				}
-				else if (mtl->properties.params.u_AlphaMode == ALPHAMODE_MASK) {
-					drawable.type_ = kDrawble_Cutout;
-					drwQueGrp.cutoutQueue_.push_back(drawable);
-				}
-				else if (mtl->properties.params.u_AlphaMode == ALPHAMODE_OPAQUE) {
-					drawable.type_ = kDrawble_Opaque;
-					drwQueGrp.opaqueQueue_.push_back(drawable);
-				}
-				else {
-					drawable.type_ = kDrawble_Transparent;
-					drwQueGrp.transparentQueue_.push_back(drawable);
-				}
-			}
-		}
-	}
-	for (auto& child : node->children) {
-		getDrawableQueueGroupByNode(drwQueGrp, camera, child, rootTransform);
+	appendDrawableQueueGroupBySingleNode(drwQueGrp, camera, nodeIndex, rootTransform);
+	for (uint32_t childIndex : node->childrenIndices) {
+		getDrawableQueueGroupByNode(drwQueGrp, camera, childIndex, rootTransform);
 	}
 }
 void AnimatedModel::getDrawableQueueGroup(
 	DrawableQueueGroup& drwQueGrp,
 	Camera1& camera,
-	const glm::mat4& rootTransform)
+	const glm::mat4& rootTransform) const
 {
-	for (auto& node : nodes_) {
-		getDrawableQueueGroupByNode(drwQueGrp, camera, node, rootTransform);
+	for (uint32_t rootIndex : nodes_.rootNodeIndices()) {
+		getDrawableQueueGroupByNode(drwQueGrp, camera, rootIndex, rootTransform);
 	}
 }
 
-glm::mat4 AnimatedModelNode::getWorldMatrix() const
-{
-	glm::mat4 nodeMatrix = this->localMatrix;
-	AnimatedModelNode* currentParent = this->parent;
-	while (currentParent) {
-		nodeMatrix = currentParent->localMatrix * nodeMatrix;
-		currentParent = currentParent->parent;
-	}
-	return nodeMatrix;
-}
-BoundingBox AnimatedModelNode::getWorldBBox() const
-{
-	BoundingBox worldBBox;
-	const glm::mat4 worldMatrix = getWorldMatrix();
-	for (const auto& primitive : mesh.primitives) {
-		worldBBox.merge(primitive.bbox.transform(worldMatrix));
-	}
-	for (auto child : children) {
-		worldBBox.merge(child->getWorldBBox());
-	}
-	return worldBBox;
-}
 BoundingBox AnimatedModel::getWorldBBox() const
 {
-	BoundingBox worldBBox;
-	for (auto node : nodes_) {
-		worldBBox.merge(node->getWorldBBox());
-	}
-	return worldBBox;
+	return nodes_.getWorldBBoxOfRoots();
 }
 
 glm::mat4 AnimatedModel::makeGroundTransformForTargetBBox(const BoundingBox& targetBBox, const glm::vec2& scaleXZ, float yOffset) const
@@ -809,28 +1110,31 @@ static bool selectFrameByTime(const std::vector<float>& times, float curTime, in
 	fParam = 0;
 	return true;
 }
-void AnimatedModel::updateJoints(AnimatedModelNode* node)
+void AnimatedModel::updateJoints(uint32_t nodeIndex)
 {
+	AnimatedModelNode* node = nodes_.tryGetNode(nodeIndex);
+	if (!node) return;
+
 	if (node->skinIndex > -1)
 	{
-		glm::mat4 inverseTransform = glm::inverse(node->getWorldMatrix());
+		glm::mat4 inverseTransform = glm::inverse(nodes_.getWorldMatrix(nodeIndex));
 		
 		Skin& skin = skins_[node->skinIndex];
 		std::vector<glm::mat4> jointMatrices(skin.jointNodeIndexs.size(), glm::mat4(1.0));
 		for (int i = 0; i < skin.jointNodeIndexs.size(); i++) {
-			int nodeIndex = skin.jointNodeIndexs[i];
-			if (nodeIndex > nodeByIndex_.size()) continue;
+			const int jointNodeIndex = skin.jointNodeIndexs[i];
+			const int32_t internalJointIndex = nodes_.tryGetInternalIndexByGltfIndex(jointNodeIndex);
+			if (internalJointIndex < 0) continue;
 
-			jointMatrices[i] = inverseTransform * nodeByIndex_[nodeIndex]->getWorldMatrix() * skin.inverseBindMatrices[i];
+			jointMatrices[i] = inverseTransform * nodes_.getWorldMatrix(static_cast<uint32_t>(internalJointIndex)) * skin.inverseBindMatrices[i];
 		}
 
 		// Update ssbo
 		skin.ssbos[frameIndex_].copyTo(jointMatrices.data(), jointMatrices.size() * sizeof(glm::mat4));
 	}
 
-	for (auto& child : node->children) 
-	{
-		updateJoints(child);
+	for (uint32_t childIndex : node->childrenIndices) {
+		updateJoints(childIndex);
 	}
 }
 void AnimatedModel::setAnimationTime(float currentTime)
@@ -839,24 +1143,26 @@ void AnimatedModel::setAnimationTime(float currentTime)
 	auto& animation = animations_[animationIndex_];
 	if (animation.getDuration() <= Eplison) return;
 
+	bool animationUpdated = false;
 	currentTime = fmod(currentTime, animation.getDuration());
-	for (int i = 0; i < animation.getTrackCount(); ++i)
+	for (int trackIndex = 0; trackIndex < animation.getTrackCount(); ++trackIndex)
 	{
-		const AnimationTrack& track = animation.getTrackByIndex(i);
-		if (track.nodeIndex >= nodeByIndex_.size()) continue;
-		AnimatedModelNode* trackNode = nodeByIndex_[track.nodeIndex];
+		const AnimationTrack& track = animation.getTrackByIndex(trackIndex);
+		const int32_t trackInternalIndex = nodes_.tryGetInternalIndexByGltfIndex(track.nodeIndex);
+		if (trackInternalIndex < 0) continue;
+		AnimatedModelNode* trackNode = nodes_.tryGetNode(static_cast<uint32_t>(trackInternalIndex));
+		if (!trackNode) continue;
 
-		for (int i = 0; i < track.samplers.size(); ++i) 
+		for (int samplerIndex = 0; samplerIndex < track.samplers.size(); ++samplerIndex) 
 		{
-			const AnimationSampler& sample = track.samplers[i];
+			const AnimationSampler& sample = track.samplers[samplerIndex];
 			if (!sample) continue;
 
 			int frameIndex = 0;
 			float fParam = 0;
-			if (!selectFrameByTime(sample.times, currentTime, frameIndex, fParam))
-				continue;
+			if (!selectFrameByTime(sample.times, currentTime, frameIndex, fParam)) continue;
 
-			switch ((EAnimationTargetPath)i)
+			switch (static_cast<EAnimationTargetPath>(samplerIndex))
 			{
 			case kATPath_Translation: {
 				if (frameIndex < sample.translation.size())
@@ -882,15 +1188,18 @@ void AnimatedModel::setAnimationTime(float currentTime)
 			}
 		}
 
+		const glm::mat4 previousLocalMatrix = trackNode->localMatrix;
 		Transform transform(trackNode->position, trackNode->rotation, trackNode->scale);
 		if (trackNode->matrix != glm::mat4(1.0f)) trackNode->localMatrix = trackNode->matrix;
 		else trackNode->localMatrix = transform.getMatrix();
+		if (previousLocalMatrix != trackNode->localMatrix) animationUpdated = true;
 	}
 
-	for (auto& node : nodes_)
-	{
-		updateJoints(node);
+	for (uint32_t rootIndex : nodes_.rootNodeIndices()) {
+		updateJoints(rootIndex);
 	}
+	// 动画会改变节点层级矩阵，必须标脏以保证 BVH 和当前姿态一致。
+	if (animationUpdated) invalidateDrawableNodeBvhCache();
 }
 
 void AnimatedModel::setAnimationIndex(int animationIndex)
@@ -930,3 +1239,4 @@ void AnimatedModel::uploadSkinDescriptorSet2Gpu(std::vector<VkWriteDescriptorSet
 		}
 	}
 }
+

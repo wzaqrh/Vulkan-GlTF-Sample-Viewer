@@ -81,7 +81,7 @@ bool SceneResourceFactory::loadModel(AnimatedModel& model, tinygltf::Model& gltf
 	const tinygltf::Scene& scene = gltfInput.scenes[0];
 	for (size_t i = 0; i < scene.nodes.size(); ++i) {
 		const tinygltf::Node& node = gltfInput.nodes[scene.nodes[i]];
-		model.loadNode(node, scene.nodes[i], gltfInput, nullptr, indexBuffer, vertexBuffer, flipY);
+		model.loadNode(node, scene.nodes[i], gltfInput, AnimatedModelNode::kInvalidIndex, indexBuffer, vertexBuffer, flipY);
 	}
 
 	model.loadAnimations(gltfInput);

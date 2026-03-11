@@ -4095,6 +4095,99 @@ Cutout 已经有独立的 GDR cull 和 `CutoutPass.Pure`，Transparent 也有自
 ## 2026-03-11
 
 ### Task
+在 `AnimatedModel` 中接入 node 粒度 BVH 缓存与查询接口，为阴影和 CPU 渲染剔除提供基础能力。
+
+### Changes
+- 新增 `getDrawableQueueGroupCulled(...)`、`appendVisibleNodeWorldBBoxes(...)`、`hasDrawableNodeBvhData()` 接口，并保留原 `getDrawableQueueGroup(...)` 回退路径。
+- 在 `AnimatedModel` 内新增 drawable node 本地包围盒缓存、`external/bvh/v2` BVH 缓存、可见节点查询逻辑与脏标记机制。
+- 重构 drawable 收集路径：抽取“单节点追加”逻辑，递归路径与 BVH 命中路径统一复用；动画姿态更新后按实际矩阵变化标记 BVH 脏。
+
+### Rationale
+将 node 层级 AABB 预先放入 BVH 后，阴影与渲染都可复用同一套快速可见性查询；动画仅在节点矩阵变化时标脏，可避免无谓重建并保证剔除与当前姿态一致。
+
+### Notes
+- 已执行 `cmake --build build --target GLTFSampleViewer -j 8`，编译通过；工程既有 C4819/LNK4099 警告未处理。
+
+## 2026-03-12
+
+### Task
+尝试收紧 CSM 的 XY 覆盖范围，减少近级联阴影图有效分辨率浪费。
+
+### Changes
+- 在 `updateShadowCamera()` 中新增 `cascadeFrustum.getCorners(...)` 结果，XY 拟合优先使用级联视锥切片角点（失败时回退到 `receiverPoints`）。
+- 将 XY padding 从固定 `2%` 调整为基于 texel 尺寸与小比例的自适应边界：`max(2*texel, 0.2% extent)`。
+
+### Rationale
+按接收物体包围盒拟合 XY 在大包围盒场景会偏松；改为按 camera slice 约束 XY 能更直接限制阴影覆盖范围。padding 改为 texel 级别可降低不必要外扩。
+
+### Notes
+- 已执行 `cmake --build build --target GLTFSampleViewer -j 8`，编译通过；工程既有 C4819/LNK4099 警告未处理。
+
+## 2026-03-12
+
+### Task
+修正 `updateShadowCamera()` 中 `#elif 1` 分支的 node 包围盒世界变换。
+
+### Changes
+- 在 `#elif 1` 分支内将 `curNode->getWorldMatrix()` 改为 `modelHandle->rootTransform_ * curNode->getWorldMatrix()`。
+- 增加 `primitive.bbox` 与 `worldBBox` 有效性判断，避免无效包围盒参与 frustum 检测。
+
+### Rationale
+该分支若缺少 `rootTransform_` 会导致可见包围盒处于错误空间，直接放大阴影接收区域并拉低阴影图有效分辨率。
+
+### Notes
+- 已执行 `cmake --build build --target GLTFSampleViewer -j 8`，编译通过；工程既有 C4819/LNK4099 警告未处理。
+
+## 2026-03-12
+
+### Task
+为 `queryVisibleDrawableNodeIndices` 增加 BVH 为空时的可见性筛选回退实现。
+
+### Changes
+- 在 `AnimatedModel::queryVisibleDrawableNodeIndices(...)` 中新增 `drawableNodeBvh_.nodes.empty()` 分支。
+- 回退分支按 `drawableNodeLocalBoxes_` 逐盒执行 `frustum.checkAABB(...)`，输出可见节点索引。
+
+### Rationale
+当 BVH 因异常或构建路径不可用时，保留线性筛选可避免可见性查询直接失效，保证渲染与阴影剔除流程可继续工作。
+
+### Notes
+- 已执行 `cmake --build build --target GLTFSampleViewer -j 8`，编译通过；工程既有 C4819/LNK4099 警告未处理。
+
+## 2026-03-11
+
+### Task
+将 CPU 渲染批次构建接入 node 级 BVH 剔除，减少无效 drawable 组装。
+
+### Changes
+- `buildSceneDrawBatches(...)` 中新增一次性 `cameraViewProjection` 计算，串行与并行路径统一使用该矩阵。
+- 批次构建从 `getDrawableQueueGroup(...)` 切换为 `getDrawableQueueGroupCulled(...)`，并保留 `AnimatedModel` 内部回退逻辑。
+- 并行构建 lambda 同步改为传递 `cameraViewProjection`，确保并行/串行行为一致。
+
+### Rationale
+在 CPU 批次阶段先做 node 级可见性筛选，可以直接降低后续 opaque/cutout/transmission/transparent 队列的无效条目数量，且不影响 GPU Driven 的现有计算剔除链路。
+
+### Notes
+- 已执行 `cmake --build build --target GLTFSampleViewer -j 8`，编译通过；工程既有 C4819/LNK4099 警告未处理。
+
+## 2026-03-11
+
+### Task
+将 `updateShadowCamera()` 的可见接收体筛选从 model 粒度切换为 node 粒度。
+
+### Changes
+- `updateShadowCamera()` 中可见包围盒收集改为优先调用 `AnimatedModel::appendVisibleNodeWorldBBoxes(...)`，按 node 级 BVH 查询结果追加。
+- 当模型无可用 BVH 数据时，保留原有 `model->getWorldBBox().transform(root)` + `cameraFrustum.checkAABB(...)` 回退路径。
+- 其余 cascade clip 逻辑（`FAST/PRECISE`）保持不变，仅替换输入包围盒来源。
+
+### Rationale
+阴影接收体按 node 粒度筛选可避免“大单体 model 但内部 node 很分散”时退化成整 model 包围盒，减少级联覆盖范围膨胀并提升稳定性。
+
+### Notes
+- 已执行 `cmake --build build --target GLTFSampleViewer -j 8`，编译通过；工程既有 C4819/LNK4099 警告未处理。
+
+## 2026-03-11
+
+### Task
 将相机保存/加载改为“文件浏览 + INI 序列化/反序列化”，交互方式与 `Open Model File...` 一致。
 
 ### Changes
@@ -4122,3 +4215,100 @@ Cutout 已经有独立的 GDR cull 和 `CutoutPass.Pure`，Transparent 也有自
 
 ### Notes
 - 已执行 `cmake --build build --config Debug --target GLTFSampleViewer`，编译通过；工程既有 C4819/LNK4099 警告未处理。
+
+## 2026-03-12
+
+### Task
+修正阴影默认距离与级联分割范围，改为基于可见物体有效深度生成 CSM splits。
+
+### Changes
+- 将 `ShadowPassResources::maxDistance` 默认值从 `100.0f` 调整为 `20.0f`。
+- `updateShadowCamera()` 去除临时单模型调试分支与 `break`，统一收集所有模型可见包围盒，并在 node 级路径无结果时回退到 model 级包围盒。
+- 在构建 `cascadeSplits` 前先统计可见包围盒在相机视空间的有效深度区间，使用该区间（含小幅 margin）计算 splits 并更新 `u_ShadowMaxDistance`。
+- `queryVisibleDrawableNodeIndices()` 恢复 BVH 查询分支，保留 BVH 为空时线性 fallback。
+
+### Rationale
+之前 splits 直接按相机 near/far（再截断 maxDistance）计算，会把前后空白深度也分配进级联，造成有效分辨率浪费；改为按可见物体有效深度区间分割更符合 CSM 目标。临时 `break` 会导致范围统计偏差，必须移除。
+
+### Notes
+- 已执行 `cmake --build build --config Release --target GLTFSampleViewer -j 8`，编译通过；工程既有 C4819 警告未处理。
+
+## 2026-03-12
+
+### Task
+新增 Shadow Max Distance 自动模式，并接入场景 bbox 估算与 UI 切换。
+
+### Changes
+- 在 `VulkanGLTFSampleViewer` 增加 `shadowMaxDistanceAuto_` 与 `shadowMaxDistanceAutoValue_` 成员，默认启用自动模式。
+- `updateShadowCamera()` 中新增基于 `getSceneBoundingBox()` + 视空间深度的自动距离估算，上限用于约束 `farClip`；并将实时估算值回写到 UI 展示字段。
+- Shadow 面板新增 `Auto Shadow Max Distance` 开关；自动模式下显示估算值并禁用手动滑条。
+- 新增 INI 读写：`ShadowMaxDistanceAuto` 与 `ShadowMaxDistance`，支持启动恢复。
+
+### Rationale
+不同场景尺度差异很大，固定 `maxDistance` 需要手调；自动模式让阴影距离上限先按场景尺度收敛，再由后续可见物体有效深度分割细化，减少“参数不合场景”导致的分辨率浪费。
+
+### Notes
+- 已执行 `cmake --build build --config Release --target GLTFSampleViewer -j 8`，编译通过；工程既有 C4819 警告未处理。
+
+## 2026-03-12
+
+### Task
+修正自动阴影距离过大问题，将自动值改为“估算+上限cap”。
+
+### Changes
+- `updateShadowCamera()` 中自动模式改为：先估算 `Auto Estimate`，再用手动参数 `Shadow Max Distance` 作为 cap，最终使用 `clamp(auto, near+1, cap)`。
+- Shadow UI 增加 `Auto Estimate` 与 `Applied (capped)` 显示；自动模式下把原滑条改为 `Shadow Max Distance Cap`。
+- 清理了有效深度统计中的无效语句（`if (boxMinDepth < 0) boxMinDepth = boxMinDepth;`）。
+
+### Rationale
+场景 bbox 估算偏全局，在近景里容易得出过大的自动距离；引入 cap 后可保持自动适配能力，同时用人工上限稳定收敛到可接受范围（如 Bistro 近景的 20）。
+
+### Notes
+- 已执行 `cmake --build build --config Release --target GLTFSampleViewer -j 8`，编译通过；工程既有 C4819 警告未处理。
+
+## 2026-03-12
+
+### Task
+引入第三方库 madmann BVH（v2）源码到 `external/bvh/v2`。
+
+### Changes
+- 新增 `external/bvh/v2` 目录下 BVH 核心头文件（builder/node/bbox/ray/vec 等）。
+- 新增 `external/bvh/v2/c_api` 的 C 接口实现与对应 CMake 文件。
+
+### Rationale
+项目已在 node 级剔除路径中依赖该库能力，直接纳入源码可保证构建环境一致，避免外部依赖缺失导致编译或运行路径不可用。
+
+### Notes
+- 未改动现有渲染逻辑；本次仅做第三方源码入库。
+
+## 2026-03-12
+
+### Task
+将 UI 的相机存档改为“全设置存档”：`Save Settings` / `Load Settings`。
+
+### Changes
+- 把 `Save Camera...` / `Load Camera...` 按钮替换为 `Save Settings...` / `Load Settings...`，并改为调用新的全设置读写逻辑。
+- 新增 `ViewerSettingsState` 序列化/反序列化，覆盖 Camera/Model/Rendering/Shadow/Lights 关键参数，INI 格式版本升级为 `format_version=2`。
+- 文件路径记忆键由 `LastCameraFile` 改为 `LastSettingsFile`，加载成功后继续重置 shadow Z hysteresis。
+
+### Rationale
+调试复现场景需要的不仅是相机状态，通常还依赖阴影参数、灯光、后处理与环境设置；统一存档可显著降低复现成本。
+
+### Notes
+- 已执行 `cmake --build build --config Release --target GLTFSampleViewer -j 8`，编译通过；工程既有 C4819 警告未处理。
+
+## 2026-03-12
+
+### Task
+重构 AnimatedModel 节点管理：`nodes_` 改为 `AnimatedModelNodeVector`，节点关系从指针改为索引，并由容器统一管理 BVH。
+
+### Changes
+- 新增 `AnimatedModelNodeVector`，集中管理节点数组、root 索引、gltf->internal 索引映射，以及 drawable node BVH 缓存/查询。
+- `AnimatedModelNode` 的 `parent/children` 从指针改为 `parentIndex/childrenIndices`，`AnimatedModel` 内部加载、动画、关节更新、剔除、draw queue 收集全部改为索引访问。
+- `Mesh::rebuild` 与 `SceneManager` 的节点递归逻辑改为“节点容器 + 节点索引”遍历，不再依赖 `AnimatedModelNode*` 树结构。
+
+### Rationale
+指针树在动画/BVH/跨模块遍历下容易出现状态分散与接口耦合，改为索引容器后可统一维护拓扑与缓存生命周期，BVH 重建/查询也能内聚在同一数据源上。
+
+### Notes
+- 已执行 `cmake --build build --config Release --target GLTFSampleViewer -j 8`，编译通过；工程既有 C4819 警告未处理。

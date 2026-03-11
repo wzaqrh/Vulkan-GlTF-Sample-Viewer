@@ -95,6 +95,30 @@ namespace vks
 
 		bool checkAABB(glm::vec3 min, glm::vec3 max) const
 		{
+		#if 1
+			const glm::vec3 corners[8] = {
+				{min.x, min.y, min.z},
+				{max.x, min.y, min.z},
+				{min.x, max.y, min.z},
+				{max.x, max.y, min.z},
+				{min.x, min.y, max.z},
+				{max.x, min.y, max.z},
+				{min.x, max.y, max.z},
+				{max.x, max.y, max.z}
+			};
+			for (size_t i = 0; i < planes.size(); ++i) {
+				bool insideCount = false;
+				for (int j = 0; j < 8 && !insideCount; ++j) {
+					float d = planes[i].x * corners[j].x +
+							planes[i].y * corners[j].y +
+							planes[i].z * corners[j].z +
+							planes[i].w;
+					if (d > 0.0f) insideCount = true;
+				}
+				if (!insideCount) return false;
+			}
+			return true;
+		#else
 			for (size_t i = 0; i < planes.size(); ++i)
 			{
 				const glm::vec3 p(
@@ -104,6 +128,7 @@ namespace vks
 				if ((planes[i].x * p.x) + (planes[i].y * p.y) + (planes[i].z * p.z) + planes[i].w < 0.0f) return false;
 			}
 			return true;
+		#endif
 		}
 
 		bool getCorners(std::array<glm::vec3, 8>& outCorners, float epsilon = 1e-6f) const

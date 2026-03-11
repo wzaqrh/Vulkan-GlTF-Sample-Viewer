@@ -1,4 +1,4 @@
-﻿# AGENTS.md
+# AGENTS.md
 
 ## Purpose
 This file defines how AI agents (e.g. Codex) should interact with this repository.
@@ -13,11 +13,11 @@ The codebase focuses on explicit control, clarity, and long-term evolution.
 ---
 
 ## Language & Standard
-- Use C++17
-- auto is allowed
-- Exceptions (throw / try-catch) are allowed
-- RTTI is allowed
-- STL is allowed
+-   Use C++17
+-   auto is allowed
+-   Exceptions (throw / try-catch) are allowed
+-   RTTI is allowed
+-   STL is allowed
 
 ---
 
@@ -49,8 +49,29 @@ The codebase focuses on explicit control, clarity, and long-term evolution.
 - If the body is small, place braces on the same line as the condition
 - Keep conditional blocks compact and readable
 
+- Inside loops, if the logic is simple, prefer using `if / else`
+  blocks rather than `continue` or other control-flow jumps, so that
+  the control flow remains explicit and easy to read
+
 ### Preprocessor Macros
-- Preprocessor directives (#if / #ifdef / #endif) should only unindent one level
+
+- Preprocessor directives (#if / #ifdef / #else / #endif) should not
+  excessively affect indentation structure
+- Code inside `#if / #else` blocks should normally be indented for
+  readability
+
+Example:
+
+``` cpp
+void func() {
+	#if ENABLE_FEATURE
+    	DoFeature();
+	#else
+    	DoFallback();
+	#endif
+}
+```
+
 - Do not over-indent macro blocks
 - For macro-controlled branches (e.g. `#if ... #else ...`), prefer explicit and complete branch bodies for readability and maintenance, even if this introduces some duplicated code
 
@@ -70,11 +91,11 @@ The codebase focuses on explicit control, clarity, and long-term evolution.
 - All classes must be split into .h and .cpp files
 - Class implementations in headers are not allowed
 - Header-only files are allowed ONLY for non-class content:
-  - free functions
-  - macros
-  - constants / enums
-  - simple POD-style structs without methods
-- Prefer creating new files over expanding existing ones
+    -   free functions
+    -   macros
+    -   constants / enums
+    -   simple POD-style structs without methods
+-   Prefer creating new files over expanding existing ones
 - Each file should have a clear and focused responsibility
 
 ---

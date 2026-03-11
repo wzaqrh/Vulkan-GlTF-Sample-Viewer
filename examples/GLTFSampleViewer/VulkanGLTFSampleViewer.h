@@ -81,10 +81,10 @@ struct ShadowPassResources
 {
 	static constexpr uint32_t kMaxFramesInFlight = gltfviewer::kMaxFramesInFlight;
 
-	uint32_t mapSize = 1024;
+	uint32_t mapSize = 2048;
 	uint32_t cascadeCount = SHADOW_CASCADE_MAX;
 	float splitLambda = 0.6f;
-	float maxDistance = 100.0f;
+	float maxDistance = 20.0f;
 	VkFormat momentsFormat = VK_FORMAT_R32G32_SFLOAT;
 	std::array<CameraUniforms, SHADOW_CASCADE_MAX> cascadeCameraParams{};
 	VkRenderPass opaqueRenderPass = VK_NULL_HANDLE;
@@ -249,6 +249,8 @@ public:
 	bool modelGlb_ = false;
 	glm::vec2 floorScaleXZ_ = glm::vec2(2.0f, 2.0f);
 	float floorYOffset_ = 0.0f;
+	bool shadowMaxDistanceAuto_ = true;
+	float shadowMaxDistanceAutoValue_ = 20.0f;
 	bool shadowTexelSnapping_ = true;
 	bool shadowZHysteresis_ = true;
 	float shadowZDeadZoneRatio_ = 0.0025f;

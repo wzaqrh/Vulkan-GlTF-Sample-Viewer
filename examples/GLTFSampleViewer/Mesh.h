@@ -6,6 +6,7 @@
 #include <type_traits>
 
 struct AnimatedModelNode;
+class AnimatedModelNodeVector;
 
 struct Primitive
 {
@@ -84,5 +85,5 @@ public:
 	Geometry();
 	void destroy(VkDevice device);
 	void clear();
-	void rebuild(const std::vector<AnimatedModelNode*>& roots);
+	void rebuild(const AnimatedModelNodeVector& nodes);
 };
