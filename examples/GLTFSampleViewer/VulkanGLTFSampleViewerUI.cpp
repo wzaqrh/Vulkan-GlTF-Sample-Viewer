@@ -1,5 +1,6 @@
 #include "VulkanGLTFSampleViewer.h"
 #include "ImGuiIOHelper.h"
+#include "IniFileHelper.h"
 #include <algorithm>
 #include <cctype>
 #include <filesystem>
@@ -62,6 +63,87 @@ static std::string OpenModelFileDialog(const std::string& initialPathOrDir)
 
 	if (!GetOpenFileNameW(&ofn)) return {};
 	return WideToUtf8(fileBuffer);
+}
+
+static void SetupInitialPathBuffers(const std::string& initialPathOrDir, wchar_t fileBuffer[MAX_PATH], wchar_t dirBuffer[MAX_PATH])
+{
+	if (!initialPathOrDir.empty()) {
+		const bool hasExt = std::filesystem::path(initialPathOrDir).has_extension();
+		const std::string initialDir = hasExt ? std::filesystem::path(initialPathOrDir).parent_path().string() : initialPathOrDir;
+
+		if (hasExt) {
+			std::wstring wfile;
+			int len = MultiByteToWideChar(CP_UTF8, 0, initialPathOrDir.c_str(), -1, nullptr, 0);
+			if (len > 0 && len <= MAX_PATH) {
+				wfile.resize(len - 1);
+				MultiByteToWideChar(CP_UTF8, 0, initialPathOrDir.c_str(), -1, wfile.data(), len);
+				wcsncpy_s(fileBuffer, MAX_PATH, wfile.c_str(), _TRUNCATE);
+			}
+		}
+
+		if (!initialDir.empty()) {
+			std::wstring wdir;
+			int len = MultiByteToWideChar(CP_UTF8, 0, initialDir.c_str(), -1, nullptr, 0);
+			if (len > 0 && len <= MAX_PATH) {
+				wdir.resize(len - 1);
+				MultiByteToWideChar(CP_UTF8, 0, initialDir.c_str(), -1, wdir.data(), len);
+				wcsncpy_s(dirBuffer, MAX_PATH, wdir.c_str(), _TRUNCATE);
+			}
+		}
+	}
+}
+
+static std::string OpenCameraIniFileDialog(const std::string& initialPathOrDir)
+{
+	wchar_t fileBuffer[MAX_PATH] = { 0 };
+	wchar_t dirBuffer[MAX_PATH] = { 0 };
+	SetupInitialPathBuffers(initialPathOrDir, fileBuffer, dirBuffer);
+
+	OPENFILENAMEW ofn = {};
+	ofn.lStructSize = sizeof(ofn);
+	ofn.hwndOwner = GetActiveWindow();
+	ofn.lpstrFile = fileBuffer;
+	ofn.nMaxFile = MAX_PATH;
+	ofn.lpstrFilter = L"INI Files (*.ini)\0*.ini\0All Files (*.*)\0*.*\0";
+	ofn.nFilterIndex = 1;
+	ofn.lpstrInitialDir = dirBuffer[0] ? dirBuffer : nullptr;
+	ofn.Flags = OFN_PATHMUSTEXIST | OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR;
+
+	if (!GetOpenFileNameW(&ofn)) return {};
+	return WideToUtf8(fileBuffer);
+}
+
+static std::string SaveCameraIniFileDialog(const std::string& initialPathOrDir)
+{
+	wchar_t fileBuffer[MAX_PATH] = { 0 };
+	wchar_t dirBuffer[MAX_PATH] = { 0 };
+	SetupInitialPathBuffers(initialPathOrDir, fileBuffer, dirBuffer);
+
+	OPENFILENAMEW ofn = {};
+	ofn.lStructSize = sizeof(ofn);
+	ofn.hwndOwner = GetActiveWindow();
+	ofn.lpstrFile = fileBuffer;
+	ofn.nMaxFile = MAX_PATH;
+	ofn.lpstrFilter = L"INI Files (*.ini)\0*.ini\0All Files (*.*)\0*.*\0";
+	ofn.nFilterIndex = 1;
+	ofn.lpstrDefExt = L"ini";
+	ofn.lpstrInitialDir = dirBuffer[0] ? dirBuffer : nullptr;
+	ofn.Flags = OFN_PATHMUSTEXIST | OFN_OVERWRITEPROMPT | OFN_NOCHANGEDIR;
+
+	if (!GetSaveFileNameW(&ofn)) return {};
+	std::string outputPath = WideToUtf8(fileBuffer);
+	if (!outputPath.empty() && !std::filesystem::path(outputPath).has_extension()) outputPath += ".ini";
+	return outputPath;
+}
+#else
+static std::string OpenCameraIniFileDialog(const std::string&)
+{
+	return {};
+}
+
+static std::string SaveCameraIniFileDialog(const std::string&)
+{
+	return {};
 }
 #endif
 
@@ -170,6 +252,127 @@ static bool ParseShaderMacros(const char* text, ShaderMacros& outMacros, std::st
 	}
 	return true;
 }
+
+static bool writeIniFloat(const std::string& iniPath, const std::string& section, const std::string& key, float value)
+{
+	return IniFileHelper::writeValue(iniPath, section, key, std::to_string(value));
+}
+
+static bool readIniFloat(const std::string& iniPath, const std::string& section, const std::string& key, float& outValue)
+{
+	const std::string value = IniFileHelper::readValue(iniPath, section, key);
+	if (value.empty()) return false;
+	try {
+		outValue = std::stof(value);
+	}
+	catch (...) {
+		return false;
+	}
+	return true;
+}
+
+static bool saveCameraStateToIni(const std::string& iniPath, const Camera1::CameraState& state)
+{
+	const std::string section = "Camera";
+	bool ok = true;
+	ok = ok && IniFileHelper::writeValue(iniPath, section, "format_version", "1");
+	ok = ok && writeIniFloat(iniPath, section, "position_x", state.position.x);
+	ok = ok && writeIniFloat(iniPath, section, "position_y", state.position.y);
+	ok = ok && writeIniFloat(iniPath, section, "position_z", state.position.z);
+	ok = ok && writeIniFloat(iniPath, section, "direction_x", state.direction.x);
+	ok = ok && writeIniFloat(iniPath, section, "direction_y", state.direction.y);
+	ok = ok && writeIniFloat(iniPath, section, "direction_z", state.direction.z);
+	ok = ok && writeIniFloat(iniPath, section, "up_x", state.up.x);
+	ok = ok && writeIniFloat(iniPath, section, "up_y", state.up.y);
+	ok = ok && writeIniFloat(iniPath, section, "up_z", state.up.z);
+	ok = ok && writeIniFloat(iniPath, section, "near", state.nearClip);
+	ok = ok && writeIniFloat(iniPath, section, "far", state.farClip);
+	ok = ok && writeIniFloat(iniPath, section, "fov", state.fov);
+	ok = ok && writeIniFloat(iniPath, section, "aspect", state.aspect);
+	ok = ok && writeIniFloat(iniPath, section, "distance", state.distance);
+	ok = ok && writeIniFloat(iniPath, section, "base_distance", state.baseDistance);
+	ok = ok && writeIniFloat(iniPath, section, "exposure", state.exposure);
+	return ok;
+}
+
+static bool loadCameraStateFromIni(const std::string& iniPath, Camera1::CameraState& outState)
+{
+	const std::string section = "Camera";
+	bool ok = true;
+	ok = ok && readIniFloat(iniPath, section, "position_x", outState.position.x);
+	ok = ok && readIniFloat(iniPath, section, "position_y", outState.position.y);
+	ok = ok && readIniFloat(iniPath, section, "position_z", outState.position.z);
+	ok = ok && readIniFloat(iniPath, section, "direction_x", outState.direction.x);
+	ok = ok && readIniFloat(iniPath, section, "direction_y", outState.direction.y);
+	ok = ok && readIniFloat(iniPath, section, "direction_z", outState.direction.z);
+	ok = ok && readIniFloat(iniPath, section, "up_x", outState.up.x);
+	ok = ok && readIniFloat(iniPath, section, "up_y", outState.up.y);
+	ok = ok && readIniFloat(iniPath, section, "up_z", outState.up.z);
+	ok = ok && readIniFloat(iniPath, section, "near", outState.nearClip);
+	ok = ok && readIniFloat(iniPath, section, "far", outState.farClip);
+	ok = ok && readIniFloat(iniPath, section, "fov", outState.fov);
+	ok = ok && readIniFloat(iniPath, section, "aspect", outState.aspect);
+	ok = ok && readIniFloat(iniPath, section, "distance", outState.distance);
+	ok = ok && readIniFloat(iniPath, section, "base_distance", outState.baseDistance);
+	ok = ok && readIniFloat(iniPath, section, "exposure", outState.exposure);
+	return ok;
+}
+
+static bool handleSaveCameraToIni(Camera1& camera, Camera1::CameraState& outSavedState, std::string& outStatus)
+{
+	Camera1::CameraState currentState{};
+	if (!camera.saveCurrentState(currentState)) {
+		outStatus = "Camera save failed.";
+		return false;
+	}
+
+	std::string initPath;
+	ImGuiIOHelper::readValueApp("GLTFSampleViewer", "LastCameraFile", initPath);
+	if (initPath.empty()) initPath = "camera_state.ini";
+	const std::string savePath = SaveCameraIniFileDialog(initPath);
+	if (savePath.empty()) {
+		outStatus = "Camera save canceled.";
+		return false;
+	}
+
+	if (!saveCameraStateToIni(savePath, currentState)) {
+		outStatus = "Camera INI write failed.";
+		return false;
+	}
+
+	outSavedState = currentState;
+	outStatus = "Camera saved to INI.";
+	ImGuiIOHelper::writeValueApp("GLTFSampleViewer", "LastCameraFile", savePath);
+	return true;
+}
+
+static bool handleLoadCameraFromIni(Camera1& camera, Camera1::CameraState& outLoadedState, std::string& outStatus)
+{
+	std::string initPath;
+	ImGuiIOHelper::readValueApp("GLTFSampleViewer", "LastCameraFile", initPath);
+	if (initPath.empty()) initPath = "camera_state.ini";
+	const std::string loadPath = OpenCameraIniFileDialog(initPath);
+	if (loadPath.empty()) {
+		outStatus = "Camera load canceled.";
+		return false;
+	}
+
+	Camera1::CameraState loadedState{};
+	if (!loadCameraStateFromIni(loadPath, loadedState)) {
+		outStatus = "Camera INI parse failed.";
+		return false;
+	}
+	if (!camera.loadCurrentState(loadedState)) {
+		outStatus = "Camera load failed.";
+		return false;
+	}
+
+	outLoadedState = loadedState;
+	outStatus = "Camera loaded from INI.";
+	ImGuiIOHelper::writeValueApp("GLTFSampleViewer", "LastCameraFile", loadPath);
+	return true;
+}
+
 static std::map<int, std::string> sDebugChannels =
 {
 	{DEBUG_NONE, "None"},
@@ -225,6 +428,11 @@ static std::map<int, std::string> sDebugChannels =
 	{DEBUG_VECTOR_V, "Vector V"},
 	{DEBUG_VECTOR_L, "Vector L"},
 	{DEBUG_SHADOW_CASCADE, "Shadow Cascade"},
+	{DEBUG_SHADOW_RESULT, "Shadow Result"},
+	{DEBUG_SHADOW_MAP_CASCADE_0, "Shadow Map C0"},
+	{DEBUG_SHADOW_MAP_CASCADE_1, "Shadow Map C1"},
+	{DEBUG_SHADOW_MAP_CASCADE_2, "Shadow Map C2"},
+	{DEBUG_SHADOW_MAP_CASCADE_3, "Shadow Map C3"},
 	{DEBUG_SMAA_SCENE, "SMAA Scene"},
 	{DEBUG_SMAA_EDGE, "SMAA Edge"},
 	{DEBUG_SMAA_BLEND, "SMAA Blend"},
@@ -242,7 +450,8 @@ static std::map<int, std::string> sShadowModes =
 {
 	{SHADOW_MODE_NONE, "None"},
 	{SHADOW_MODE_PCF, "PCF"},
-	{SHADOW_MODE_VSM, "VSM"}
+	{SHADOW_MODE_VSM, "VSM"},
+	{SHADOW_MODE_SIMPLE, "Simple"}
 };
 static std::map<int, std::string> sShadowPcfQuality =
 {
@@ -360,6 +569,21 @@ void VulkanGLTFSampleViewer::OnUpdateUIOverlay(vks::UIOverlay* overlay)
 		overlay->checkBox("Enable Punctual", &constantValue_.usePunctual());
 
 		ImGui_Combo("Cameras", vector2map(userCamera_->getCameraNames()), cameraIndex);
+		if (ImGui::Button("Save Camera...")) {
+			if (handleSaveCameraToIni(*userCamera_, savedCameraState_, cameraStateStatus_)) savedCameraStateValid_ = true;
+		}
+		ImGui::SameLine();
+		if (ImGui::Button("Load Camera...")) {
+			if (handleLoadCameraFromIni(*userCamera_, savedCameraState_, cameraStateStatus_)) {
+				savedCameraStateValid_ = true;
+				for (auto& valid : shadowPass_.zHysteresisValidByCascade) {
+					valid = false;
+				}
+			}
+		}
+		if (!cameraStateStatus_.empty()) {
+			ImGui::TextUnformatted(cameraStateStatus_.c_str());
+		}
 		ImGui::SliderFloat("Exposure", &userCamera_->Exposure, 0.001f, 64.0f, "%.2f", 2);
 		ImGui_Combo("Tone Map", sToneMappings, constantValue_.toneMap());
 		overlay->checkBox("Enable SMAA", &smaaEnabled_);

@@ -3,6 +3,7 @@
 #include "ResourceUuid.h"
 #include <algorithm>
 #include <cassert>
+#include <functional>
 
 namespace
 {
@@ -607,6 +608,101 @@ void SceneManager::buildPrimitiveGpuArrayAll(const std::vector<HAnimatedModel>& 
 	}
 }
 
+namespace
+{
+uint32_t countGpuEntriesByNode(
+	const AnimatedModel& model,
+	const MaterialArray& materialArray,
+	const AnimatedModelNode* node,
+	GdrQueueType queueType)
+{
+	if (!node) return 0u;
+
+	uint32_t count = 0u;
+	for (const Primitive& primitive : node->mesh.primitives) {
+		if (primitive.indexCount == 0) continue;
+		const Material* material = resolvePrimitiveMaterial(model, primitive);
+		if (!material) continue;
+		if (classifyGdrQueue(*material) != queueType) continue;
+		++count;
+	}
+
+	for (const auto* child : node->children) {
+		count += countGpuEntriesByNode(model, materialArray, child, queueType);
+	}
+	return count;
+}
+
+uint32_t countGpuEntriesForQueue(const std::vector<HAnimatedModel>& models, const MaterialArray& materialArray, GdrQueueType queueType)
+{
+	uint32_t totalCount = 0u;
+	for (const auto& modelHandle : models) {
+		const AnimatedModel* model = modelHandle.get();
+		if (!model) continue;
+		if (model->hasSkin()) continue;
+
+		const Geometry* geometry = model->geometry_.get();
+		if (!geometry) continue;
+		if (!geometry->vertexBuffer.buffer || !geometry->indexBuffer.buffer) continue;
+
+		for (const auto* node : model->nodes_) {
+			totalCount += countGpuEntriesByNode(*model, materialArray, node, queueType);
+		}
+	}
+	return totalCount;
+}
+
+void appendShadowGpuInstancesForQueue(
+	const std::vector<HAnimatedModel>& models,
+	const MaterialArray& materialArray,
+	VkDevice device,
+	GdrQueueType queueType,
+	uint32_t primitiveIndexBase,
+	std::vector<InstanceGpu>& outInstances)
+{
+	uint32_t primitiveIndexCursor = primitiveIndexBase;
+	for (const auto& modelHandle : models) {
+		const AnimatedModel* model = modelHandle.get();
+		if (!model) continue;
+		if (model->hasSkin()) continue;
+
+		const Geometry* geometry = model->geometry_.get();
+		if (!geometry) continue;
+		if (!geometry->vertexBuffer.buffer || !geometry->indexBuffer.buffer) continue;
+		if (getBufferDeviceAddress(device, geometry->vertexBuffer.buffer) == 0) continue;
+		if (getBufferDeviceAddress(device, geometry->indexBuffer.buffer) == 0) continue;
+
+		for (const auto* node : model->nodes_) {
+			std::function<void(const AnimatedModelNode*)> appendNode = [&](const AnimatedModelNode* curNode) {
+				if (!curNode) return;
+				const glm::mat4 curModelMatrix = model->rootTransform_ * curNode->getWorldMatrix();
+				const glm::mat4 curNormalMatrix = glm::transpose(glm::inverse(curModelMatrix));
+				for (const Primitive& primitive : curNode->mesh.primitives) {
+					if (primitive.indexCount == 0) continue;
+					const Material* material = resolvePrimitiveMaterial(*model, primitive);
+					if (!material) continue;
+					if (classifyGdrQueue(*material) != queueType) continue;
+
+					InstanceGpu instance{};
+					instance.model = curModelMatrix;
+					instance.normal = curNormalMatrix;
+					instance.primitiveIndex = primitiveIndexCursor++;
+					instance.materialIndex = resolveMaterialArrayIndex(materialArray, material);
+					instance.instanceFlags = 0u;
+					instance.objectId = instance.primitiveIndex;
+					outInstances.push_back(instance);
+				}
+				for (const auto* child : curNode->children) {
+					appendNode(child);
+				}
+			};
+			appendNode(node);
+		}
+	}
+}
+
+}
+
 void SceneManager::buildInstanceGpuArrayOpaque(const std::vector<HAnimatedModel>& models, std::vector<InstanceGpu>& outInstances) const
 {
 	outInstances.clear();
@@ -637,6 +733,18 @@ void SceneManager::buildInstanceGpuArrayOpaque(const std::vector<HAnimatedModel>
 				&outInstances);
 		}
 	}
+}
+
+void SceneManager::buildShadowInstanceGpuArrayOpaque(const std::vector<HAnimatedModel>& models, std::vector<InstanceGpu>& outInstances) const
+{
+	buildInstanceGpuArrayOpaque(models, outInstances);
+}
+
+void SceneManager::buildShadowInstanceGpuArrayCutout(const std::vector<HAnimatedModel>& models, std::vector<InstanceGpu>& outInstances) const
+{
+	outInstances.clear();
+	const uint32_t primitiveIndexBase = countGpuEntriesForQueue(models, materialArray_, GdrQueueType::Opaque);
+	appendShadowGpuInstancesForQueue(models, materialArray_, device_, GdrQueueType::Cutout, primitiveIndexBase, outInstances);
 }
 
 void SceneManager::buildInstanceGpuArrayAll(const std::vector<HAnimatedModel>& models, std::vector<InstanceGpu>& outInstances, uint32_t* outOpaqueCount, uint32_t* outCutoutCount, uint32_t* outTransmissionCount, uint32_t* outTransparentCount) const

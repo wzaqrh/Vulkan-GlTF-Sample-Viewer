@@ -87,7 +87,8 @@ bool GpuDrivenResources::create(
 	VkQueue copyQueue,
 	VkDescriptorPool descriptorPool,
 	VkRenderPass renderPass,
-	VkRenderPass shadowRenderPass,
+	VkRenderPass shadowOpaqueRenderPass,
+	VkRenderPass shadowCutoutRenderPass,
 	VkPipelineCache pipelineCache,
 	VkSampleCountFlagBits sampleCount,
 	bool fillModeNonSolid,
@@ -117,9 +118,9 @@ bool GpuDrivenResources::create(
 	if (!createDescriptorSetLayouts(maxTextureCount_)) return false;
 	if (!allocateDescriptorSets(descriptorPool)) return false;
 	for (uint32_t frameIndex = 0; frameIndex < kMaxFramesInFlight; ++frameIndex) {
-		if (!createOrResizePerFrameBuffers(vulkanDevice_, frameIndex, 1u)) return false;
+		if (!createOrResizePerFrameBuffers(vulkanDevice_, frameIndex, 1u, 1u, 1u, 1u)) return false;
 	}
-	if (!createPipelines(shaderMgr, baseMacros, constants, renderPass, shadowRenderPass, pipelineCache, sampleCount, fillModeNonSolid, sharedSetLayouts)) return false;
+	if (!createPipelines(shaderMgr, baseMacros, constants, renderPass, shadowOpaqueRenderPass, shadowCutoutRenderPass, pipelineCache, sampleCount, fillModeNonSolid, sharedSetLayouts)) return false;
 	return true;
 }
 
@@ -229,13 +230,16 @@ bool GpuDrivenResources::allocateDescriptorSets(VkDescriptorPool descriptorPool)
 		static_cast<uint32_t>(computeLayouts.size()));
 	std::array<VkDescriptorSet, kMaxFramesInFlight> computeMainSets{};
 	VK_CHECK_RESULT(vkAllocateDescriptorSets(device_, &computeAllocInfo, computeMainSets.data()));
-	std::array<VkDescriptorSet, kMaxFramesInFlight> computeShadowSets{};
-	VK_CHECK_RESULT(vkAllocateDescriptorSets(device_, &computeAllocInfo, computeShadowSets.data()));
+	std::array<VkDescriptorSet, kMaxFramesInFlight> computeShadowOpaqueSets{};
+	VK_CHECK_RESULT(vkAllocateDescriptorSets(device_, &computeAllocInfo, computeShadowOpaqueSets.data()));
+	std::array<VkDescriptorSet, kMaxFramesInFlight> computeShadowCutoutSets{};
+	VK_CHECK_RESULT(vkAllocateDescriptorSets(device_, &computeAllocInfo, computeShadowCutoutSets.data()));
 
 	for (uint32_t frameIndex = 0; frameIndex < kMaxFramesInFlight; ++frameIndex) {
 		frames_[frameIndex].graphicsDescriptorSet = graphicsSets[frameIndex];
 		frames_[frameIndex].computeDescriptorSetMain = computeMainSets[frameIndex];
-		frames_[frameIndex].computeDescriptorSetShadow = computeShadowSets[frameIndex];
+		frames_[frameIndex].computeDescriptorSetShadowOpaque = computeShadowOpaqueSets[frameIndex];
+		frames_[frameIndex].computeDescriptorSetShadowCutout = computeShadowCutoutSets[frameIndex];
 	}
 	return true;
 }
@@ -245,7 +249,8 @@ bool GpuDrivenResources::createPipelines(
 	const ShaderMacros& baseMacros,
 	const ConstantValue& constants,
 	VkRenderPass renderPass,
-	VkRenderPass shadowRenderPass,
+	VkRenderPass shadowOpaqueRenderPass,
+	VkRenderPass shadowCutoutRenderPass,
 	VkPipelineCache pipelineCache,
 	VkSampleCountFlagBits sampleCount,
 	bool fillModeNonSolid,
@@ -288,7 +293,7 @@ bool GpuDrivenResources::createPipelines(
 
 	if (!ensureGraphicsPipelines(renderPass)) return false;
 
-	if (shadowRenderPass) {
+	if (shadowOpaqueRenderPass && shadowCutoutRenderPass) {
 		ShaderMacros macros = buildGpuDrivenMacros(baseMacros_);
 		VkPipelineShaderStageCreateInfo shadowVertStage = shaderMgr_->loadShaderStage("shadow_gdr.vert", macros);
 
@@ -303,7 +308,7 @@ bool GpuDrivenResources::createPipelines(
 		const std::vector<VkDynamicState> dynamicStateEnables = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR };
 		VkPipelineDynamicStateCreateInfo dynamicStateCI = vks::initializers::pipelineDynamicStateCreateInfo(dynamicStateEnables.data(), static_cast<uint32_t>(dynamicStateEnables.size()), 0);
 
-		VkGraphicsPipelineCreateInfo shadowPipelineCI = vks::initializers::pipelineCreateInfo(graphicsPipelineLayout_, shadowRenderPass, 0);
+		VkGraphicsPipelineCreateInfo shadowPipelineCI = vks::initializers::pipelineCreateInfo(graphicsPipelineLayout_, shadowOpaqueRenderPass, 0);
 		shadowPipelineCI.pVertexInputState = &vertexInputStateCI;
 		shadowPipelineCI.pInputAssemblyState = &inputAssemblyStateCI;
 		shadowPipelineCI.pRasterizationState = &rasterizationStateCI;
@@ -313,18 +318,19 @@ bool GpuDrivenResources::createPipelines(
 		shadowPipelineCI.pDepthStencilState = &depthStencilStateCI;
 		shadowPipelineCI.pDynamicState = &dynamicStateCI;
 
-		auto createShadowPipeline = [&](const char* fragmentShaderName, VkPipeline& outPipeline) -> bool {
+		auto createShadowPipeline = [&](VkRenderPass shadowRenderPass, const char* fragmentShaderName, VkPipeline& outPipeline) -> bool {
 			VkPipelineShaderStageCreateInfo fragStage = shaderMgr_->loadShaderStage(fragmentShaderName, macros);
 			std::array<VkPipelineShaderStageCreateInfo, 2> shadowStages = { shadowVertStage, fragStage };
+			shadowPipelineCI.renderPass = shadowRenderPass;
 			shadowPipelineCI.stageCount = static_cast<uint32_t>(shadowStages.size());
 			shadowPipelineCI.pStages = shadowStages.data();
 			rasterizationStateCI.polygonMode = VK_POLYGON_MODE_FILL;
 			return vkCreateGraphicsPipelines(device_, pipelineCache_, 1, &shadowPipelineCI, nullptr, &outPipeline) == VK_SUCCESS;
 		};
 
-		if (!createShadowPipeline("shadow_caster.frag", shadowGraphicsPipeline_)) return false;
+		if (!createShadowPipeline(shadowOpaqueRenderPass, "shadow_caster.frag", shadowGraphicsPipeline_)) return false;
 		++pipelineCacheStats_.shadowCreate;
-		if (!createShadowPipeline("shadow_gdr_cutout.frag", shadowCutoutGraphicsPipeline_)) return false;
+		if (!createShadowPipeline(shadowCutoutRenderPass, "shadow_gdr_cutout.frag", shadowCutoutGraphicsPipeline_)) return false;
 		++pipelineCacheStats_.shadowCreate;
 	}
 
@@ -508,13 +514,14 @@ bool GpuDrivenResources::createOrResizeStaticBuffers(vks::VulkanDevice* vulkanDe
 	return true;
 }
 
-bool GpuDrivenResources::createOrResizePerFrameBuffers(vks::VulkanDevice* vulkanDevice, uint32_t frameIndex, size_t instanceCount)
+bool GpuDrivenResources::createOrResizePerFrameBuffers(vks::VulkanDevice* vulkanDevice, uint32_t frameIndex, size_t totalInstanceCount, size_t mainDrawCount, size_t shadowOpaqueDrawCount, size_t shadowCutoutDrawCount)
 {
 	if (frameIndex >= kMaxFramesInFlight) return false;
 	FrameData& frame = frames_[frameIndex];
-	const size_t safeInstanceCount = std::max<size_t>(1, instanceCount);
-	const VkDeviceSize instanceBytes = static_cast<VkDeviceSize>(safeInstanceCount * sizeof(InstanceGpu));
-	const VkDeviceSize indirectBytes = static_cast<VkDeviceSize>(safeInstanceCount * sizeof(VkDrawIndirectCommand));
+	const VkDeviceSize instanceBytes = static_cast<VkDeviceSize>(std::max<size_t>(1, totalInstanceCount) * sizeof(InstanceGpu));
+	const VkDeviceSize mainIndirectBytes = static_cast<VkDeviceSize>(std::max<size_t>(1, mainDrawCount) * sizeof(VkDrawIndirectCommand));
+	const VkDeviceSize shadowOpaqueIndirectBytes = static_cast<VkDeviceSize>(std::max<size_t>(1, shadowOpaqueDrawCount) * sizeof(VkDrawIndirectCommand));
+	const VkDeviceSize shadowCutoutIndirectBytes = static_cast<VkDeviceSize>(std::max<size_t>(1, shadowCutoutDrawCount) * sizeof(VkDrawIndirectCommand));
 	const VkDeviceSize drawCountBytes = static_cast<VkDeviceSize>(sizeof(uint32_t));
 
 	if (!frame.instanceArrayBuffer.buffer || frame.instanceArrayBuffer.size < instanceBytes) {
@@ -527,13 +534,13 @@ bool GpuDrivenResources::createOrResizePerFrameBuffers(vks::VulkanDevice* vulkan
 		VK_CHECK_RESULT(frame.instanceArrayBuffer.map());
 	}
 
-	if (!frame.mainIndirectCmdBuffer.buffer || frame.mainIndirectCmdBuffer.size < indirectBytes) {
+	if (!frame.mainIndirectCmdBuffer.buffer || frame.mainIndirectCmdBuffer.size < mainIndirectBytes) {
 		destroyBuffer(frame.mainIndirectCmdBuffer);
 		VK_CHECK_RESULT(vulkanDevice->createBuffer(
 			VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,
 			VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
 			&frame.mainIndirectCmdBuffer,
-			indirectBytes));
+			mainIndirectBytes));
 		VK_CHECK_RESULT(frame.mainIndirectCmdBuffer.map());
 	}
 
@@ -547,24 +554,44 @@ bool GpuDrivenResources::createOrResizePerFrameBuffers(vks::VulkanDevice* vulkan
 		VK_CHECK_RESULT(frame.mainDrawCountBuffer.map());
 	}
 
-	if (!frame.shadowIndirectCmdBuffer.buffer || frame.shadowIndirectCmdBuffer.size < indirectBytes) {
-		destroyBuffer(frame.shadowIndirectCmdBuffer);
+	if (!frame.shadowOpaqueIndirectCmdBuffer.buffer || frame.shadowOpaqueIndirectCmdBuffer.size < shadowOpaqueIndirectBytes) {
+		destroyBuffer(frame.shadowOpaqueIndirectCmdBuffer);
 		VK_CHECK_RESULT(vulkanDevice->createBuffer(
 			VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,
 			VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-			&frame.shadowIndirectCmdBuffer,
-			indirectBytes));
-		VK_CHECK_RESULT(frame.shadowIndirectCmdBuffer.map());
+			&frame.shadowOpaqueIndirectCmdBuffer,
+			shadowOpaqueIndirectBytes));
+		VK_CHECK_RESULT(frame.shadowOpaqueIndirectCmdBuffer.map());
 	}
 
-	if (!frame.shadowDrawCountBuffer.buffer || frame.shadowDrawCountBuffer.size < drawCountBytes) {
-		destroyBuffer(frame.shadowDrawCountBuffer);
+	if (!frame.shadowOpaqueDrawCountBuffer.buffer || frame.shadowOpaqueDrawCountBuffer.size < drawCountBytes) {
+		destroyBuffer(frame.shadowOpaqueDrawCountBuffer);
 		VK_CHECK_RESULT(vulkanDevice->createBuffer(
 			VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
 			VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-			&frame.shadowDrawCountBuffer,
+			&frame.shadowOpaqueDrawCountBuffer,
 			drawCountBytes));
-		VK_CHECK_RESULT(frame.shadowDrawCountBuffer.map());
+		VK_CHECK_RESULT(frame.shadowOpaqueDrawCountBuffer.map());
+	}
+
+	if (!frame.shadowCutoutIndirectCmdBuffer.buffer || frame.shadowCutoutIndirectCmdBuffer.size < shadowCutoutIndirectBytes) {
+		destroyBuffer(frame.shadowCutoutIndirectCmdBuffer);
+		VK_CHECK_RESULT(vulkanDevice->createBuffer(
+			VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,
+			VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+			&frame.shadowCutoutIndirectCmdBuffer,
+			shadowCutoutIndirectBytes));
+		VK_CHECK_RESULT(frame.shadowCutoutIndirectCmdBuffer.map());
+	}
+
+	if (!frame.shadowCutoutDrawCountBuffer.buffer || frame.shadowCutoutDrawCountBuffer.size < drawCountBytes) {
+		destroyBuffer(frame.shadowCutoutDrawCountBuffer);
+		VK_CHECK_RESULT(vulkanDevice->createBuffer(
+			VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+			VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+			&frame.shadowCutoutDrawCountBuffer,
+			drawCountBytes));
+		VK_CHECK_RESULT(frame.shadowCutoutDrawCountBuffer.map());
 	}
 	return true;
 }
@@ -576,16 +603,23 @@ void GpuDrivenResources::destroyFrameBuffers(uint32_t frameIndex)
 	destroyBuffer(frame.instanceArrayBuffer);
 	destroyBuffer(frame.mainIndirectCmdBuffer);
 	destroyBuffer(frame.mainDrawCountBuffer);
-	destroyBuffer(frame.shadowIndirectCmdBuffer);
-	destroyBuffer(frame.shadowDrawCountBuffer);
+	destroyBuffer(frame.shadowOpaqueIndirectCmdBuffer);
+	destroyBuffer(frame.shadowOpaqueDrawCountBuffer);
+	destroyBuffer(frame.shadowCutoutIndirectCmdBuffer);
+	destroyBuffer(frame.shadowCutoutDrawCountBuffer);
 	frame.graphicsDescriptorSet = VK_NULL_HANDLE;
 	frame.computeDescriptorSetMain = VK_NULL_HANDLE;
-	frame.computeDescriptorSetShadow = VK_NULL_HANDLE;
+	frame.computeDescriptorSetShadowOpaque = VK_NULL_HANDLE;
+	frame.computeDescriptorSetShadowCutout = VK_NULL_HANDLE;
 	frame.instanceCount = 0;
 	frame.opaqueInstanceCount = 0;
 	frame.cutoutInstanceCount = 0;
 	frame.transmissionInstanceCount = 0;
 	frame.transparentInstanceCount = 0;
+	frame.shadowOpaqueInstanceOffset = 0;
+	frame.shadowOpaqueInstanceCount = 0;
+	frame.shadowCutoutInstanceOffset = 0;
+	frame.shadowCutoutInstanceCount = 0;
 }
 
 void GpuDrivenResources::uploadMaterialArray(SceneManager& sceneManager)
@@ -654,10 +688,10 @@ void GpuDrivenResources::updateDescriptorSets(SceneManager& sceneManager)
 	}
 
 	std::vector<VkWriteDescriptorSet> writes;
-	writes.reserve(kMaxFramesInFlight * 13);
+	writes.reserve(kMaxFramesInFlight * 17);
 	for (uint32_t frameIndex = 0; frameIndex < kMaxFramesInFlight; ++frameIndex) {
 		FrameData& frame = frames_[frameIndex];
-		if (!frame.graphicsDescriptorSet || !frame.computeDescriptorSetMain || !frame.computeDescriptorSetShadow) continue;
+		if (!frame.graphicsDescriptorSet || !frame.computeDescriptorSetMain || !frame.computeDescriptorSetShadowOpaque || !frame.computeDescriptorSetShadowCutout) continue;
 
 		writes.push_back(vks::initializers::writeDescriptorSet(
 			frame.graphicsDescriptorSet,
@@ -716,25 +750,46 @@ void GpuDrivenResources::updateDescriptorSets(SceneManager& sceneManager)
 			&frame.mainDrawCountBuffer.descriptor));
 
 		writes.push_back(vks::initializers::writeDescriptorSet(
-			frame.computeDescriptorSetShadow,
+			frame.computeDescriptorSetShadowOpaque,
 			VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
 			GDR_PRIMITIVE_ARRAY_BINDING,
 			&primitiveArrayBuffer_.descriptor));
 		writes.push_back(vks::initializers::writeDescriptorSet(
-			frame.computeDescriptorSetShadow,
+			frame.computeDescriptorSetShadowOpaque,
 			VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
 			GDR_INSTANCE_ARRAY_BINDING,
 			&frame.instanceArrayBuffer.descriptor));
 		writes.push_back(vks::initializers::writeDescriptorSet(
-			frame.computeDescriptorSetShadow,
+			frame.computeDescriptorSetShadowOpaque,
 			VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
 			GDR_INDIRECT_CMD_BINDING,
-			&frame.shadowIndirectCmdBuffer.descriptor));
+			&frame.shadowOpaqueIndirectCmdBuffer.descriptor));
 		writes.push_back(vks::initializers::writeDescriptorSet(
-			frame.computeDescriptorSetShadow,
+			frame.computeDescriptorSetShadowOpaque,
 			VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
 			GDR_DRAW_COUNT_BINDING,
-			&frame.shadowDrawCountBuffer.descriptor));
+			&frame.shadowOpaqueDrawCountBuffer.descriptor));
+
+		writes.push_back(vks::initializers::writeDescriptorSet(
+			frame.computeDescriptorSetShadowCutout,
+			VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+			GDR_PRIMITIVE_ARRAY_BINDING,
+			&primitiveArrayBuffer_.descriptor));
+		writes.push_back(vks::initializers::writeDescriptorSet(
+			frame.computeDescriptorSetShadowCutout,
+			VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+			GDR_INSTANCE_ARRAY_BINDING,
+			&frame.instanceArrayBuffer.descriptor));
+		writes.push_back(vks::initializers::writeDescriptorSet(
+			frame.computeDescriptorSetShadowCutout,
+			VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+			GDR_INDIRECT_CMD_BINDING,
+			&frame.shadowCutoutIndirectCmdBuffer.descriptor));
+		writes.push_back(vks::initializers::writeDescriptorSet(
+			frame.computeDescriptorSetShadowCutout,
+			VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+			GDR_DRAW_COUNT_BINDING,
+			&frame.shadowCutoutDrawCountBuffer.descriptor));
 	}
 
 	if (!writes.empty()) vkUpdateDescriptorSets(device_, static_cast<uint32_t>(writes.size()), writes.data(), 0, nullptr);
@@ -790,18 +845,18 @@ bool GpuDrivenResources::updatePerFrameResources(uint32_t frameIndex, SceneManag
 {
 	if (frameIndex >= kMaxFramesInFlight) return false;
 
-	std::vector<InstanceGpu> instances;
+	std::vector<InstanceGpu> mainInstances;
 	uint32_t opaqueCount = 0;
 	uint32_t cutoutCount = 0;
 	uint32_t transmissionCount = 0;
 	uint32_t transparentCount = 0;
-	sceneManager.buildInstanceGpuArrayAll(models, instances, &opaqueCount, &cutoutCount, &transmissionCount, &transparentCount);
+	sceneManager.buildInstanceGpuArrayAll(models, mainInstances, &opaqueCount, &cutoutCount, &transmissionCount, &transparentCount);
 
 	if (transmissionCount > 1 && !primitiveArrayCpu_.empty()) {
 		const size_t transmissionOffset = size_t(opaqueCount) + size_t(cutoutCount);
-		const size_t transmissionEnd = std::min(transmissionOffset + size_t(transmissionCount), instances.size());
+		const size_t transmissionEnd = std::min(transmissionOffset + size_t(transmissionCount), mainInstances.size());
 		if (transmissionOffset < transmissionEnd) {
-			std::stable_sort(instances.begin() + transmissionOffset, instances.begin() + transmissionEnd, [&](const InstanceGpu& lhs, const InstanceGpu& rhs) {
+			std::stable_sort(mainInstances.begin() + transmissionOffset, mainInstances.begin() + transmissionEnd, [&](const InstanceGpu& lhs, const InstanceGpu& rhs) {
 				const PrimitiveGpu& lhsPrimitive = primitiveArrayCpu_[lhs.primitiveIndex];
 				const PrimitiveGpu& rhsPrimitive = primitiveArrayCpu_[rhs.primitiveIndex];
 				return computeInstanceViewDepth(lhs, lhsPrimitive, viewMatrix) > computeInstanceViewDepth(rhs, rhsPrimitive, viewMatrix);
@@ -811,9 +866,9 @@ bool GpuDrivenResources::updatePerFrameResources(uint32_t frameIndex, SceneManag
 
 	if (transparentCount > 1 && !primitiveArrayCpu_.empty()) {
 		const size_t transparentOffset = size_t(opaqueCount) + size_t(cutoutCount) + size_t(transmissionCount);
-		const size_t transparentEnd = std::min(transparentOffset + size_t(transparentCount), instances.size());
+		const size_t transparentEnd = std::min(transparentOffset + size_t(transparentCount), mainInstances.size());
 		if (transparentOffset < transparentEnd) {
-			std::stable_sort(instances.begin() + transparentOffset, instances.begin() + transparentEnd, [&](const InstanceGpu& lhs, const InstanceGpu& rhs) {
+			std::stable_sort(mainInstances.begin() + transparentOffset, mainInstances.begin() + transparentEnd, [&](const InstanceGpu& lhs, const InstanceGpu& rhs) {
 				const PrimitiveGpu& lhsPrimitive = primitiveArrayCpu_[lhs.primitiveIndex];
 				const PrimitiveGpu& rhsPrimitive = primitiveArrayCpu_[rhs.primitiveIndex];
 				return computeInstanceViewDepth(lhs, lhsPrimitive, viewMatrix) > computeInstanceViewDepth(rhs, rhsPrimitive, viewMatrix);
@@ -821,26 +876,46 @@ bool GpuDrivenResources::updatePerFrameResources(uint32_t frameIndex, SceneManag
 		}
 	}
 
+	std::vector<InstanceGpu> shadowOpaqueInstances;
+	sceneManager.buildShadowInstanceGpuArrayOpaque(models, shadowOpaqueInstances);
+	std::vector<InstanceGpu> shadowCutoutInstances;
+	sceneManager.buildShadowInstanceGpuArrayCutout(models, shadowCutoutInstances);
+
+	std::vector<InstanceGpu> allInstances;
+	allInstances.reserve(mainInstances.size() + shadowOpaqueInstances.size() + shadowCutoutInstances.size());
+	allInstances.insert(allInstances.end(), mainInstances.begin(), mainInstances.end());
+	const uint32_t shadowOpaqueOffset = static_cast<uint32_t>(allInstances.size());
+	allInstances.insert(allInstances.end(), shadowOpaqueInstances.begin(), shadowOpaqueInstances.end());
+	const uint32_t shadowCutoutOffset = static_cast<uint32_t>(allInstances.size());
+	allInstances.insert(allInstances.end(), shadowCutoutInstances.begin(), shadowCutoutInstances.end());
+
 	FrameData& frame = frames_[frameIndex];
 	const bool needResize = !frame.instanceArrayBuffer.buffer
-		|| frame.instanceArrayBuffer.size < VkDeviceSize(std::max<size_t>(1, instances.size()) * sizeof(InstanceGpu))
+		|| frame.instanceArrayBuffer.size < VkDeviceSize(std::max<size_t>(1, allInstances.size()) * sizeof(InstanceGpu))
 		|| !frame.mainIndirectCmdBuffer.buffer
-		|| frame.mainIndirectCmdBuffer.size < VkDeviceSize(std::max<size_t>(1, instances.size()) * sizeof(VkDrawIndirectCommand))
+		|| frame.mainIndirectCmdBuffer.size < VkDeviceSize(std::max<size_t>(1, mainInstances.size()) * sizeof(VkDrawIndirectCommand))
 		|| !frame.mainDrawCountBuffer.buffer
-		|| !frame.shadowIndirectCmdBuffer.buffer
-		|| frame.shadowIndirectCmdBuffer.size < VkDeviceSize(std::max<size_t>(1, instances.size()) * sizeof(VkDrawIndirectCommand))
-		|| !frame.shadowDrawCountBuffer.buffer;
+		|| !frame.shadowOpaqueIndirectCmdBuffer.buffer
+		|| frame.shadowOpaqueIndirectCmdBuffer.size < VkDeviceSize(std::max<size_t>(1, shadowOpaqueInstances.size()) * sizeof(VkDrawIndirectCommand))
+		|| !frame.shadowOpaqueDrawCountBuffer.buffer
+		|| !frame.shadowCutoutIndirectCmdBuffer.buffer
+		|| frame.shadowCutoutIndirectCmdBuffer.size < VkDeviceSize(std::max<size_t>(1, shadowCutoutInstances.size()) * sizeof(VkDrawIndirectCommand))
+		|| !frame.shadowCutoutDrawCountBuffer.buffer;
 
-	if (!createOrResizePerFrameBuffers(vulkanDevice_, frameIndex, instances.size())) return false;
+	if (!createOrResizePerFrameBuffers(vulkanDevice_, frameIndex, allInstances.size(), mainInstances.size(), shadowOpaqueInstances.size(), shadowCutoutInstances.size())) return false;
 	if (needResize) updateDescriptorSets(sceneManager);
 
-	frame.instanceCount = static_cast<uint32_t>(instances.size());
+	frame.instanceCount = static_cast<uint32_t>(mainInstances.size());
 	frame.opaqueInstanceCount = opaqueCount;
 	frame.cutoutInstanceCount = cutoutCount;
 	frame.transmissionInstanceCount = transmissionCount;
 	frame.transparentInstanceCount = transparentCount;
-	if (!instances.empty()) {
-		frame.instanceArrayBuffer.copyTo(instances.data(), static_cast<VkDeviceSize>(instances.size() * sizeof(InstanceGpu)));
+	frame.shadowOpaqueInstanceOffset = shadowOpaqueOffset;
+	frame.shadowOpaqueInstanceCount = static_cast<uint32_t>(shadowOpaqueInstances.size());
+	frame.shadowCutoutInstanceOffset = shadowCutoutOffset;
+	frame.shadowCutoutInstanceCount = static_cast<uint32_t>(shadowCutoutInstances.size());
+	if (!allInstances.empty()) {
+		frame.instanceArrayBuffer.copyTo(allInstances.data(), static_cast<VkDeviceSize>(allInstances.size() * sizeof(InstanceGpu)));
 	}
 	return true;
 }
@@ -894,12 +969,58 @@ uint32_t GpuDrivenResources::getMainMaxDrawCount(uint32_t frameIndex) const
 	return static_cast<uint32_t>(frame.mainIndirectCmdBuffer.size / sizeof(VkDrawIndirectCommand));
 }
 
-uint32_t GpuDrivenResources::getShadowMaxDrawCount(uint32_t frameIndex) const
+uint32_t GpuDrivenResources::getShadowInstanceOffset(uint32_t frameIndex, GpuDrivenDrawQueue queue) const
 {
 	if (frameIndex >= kMaxFramesInFlight) return 0;
 	const FrameData& frame = frames_[frameIndex];
-	if (!frame.shadowIndirectCmdBuffer.buffer) return 0;
-	return static_cast<uint32_t>(frame.shadowIndirectCmdBuffer.size / sizeof(VkDrawIndirectCommand));
+	switch (queue) {
+	case GpuDrivenDrawQueue::Opaque:
+		return frame.shadowOpaqueInstanceOffset;
+	case GpuDrivenDrawQueue::Cutout:
+		return frame.shadowCutoutInstanceOffset;
+	default:
+		return 0;
+	}
+}
+
+uint32_t GpuDrivenResources::getShadowInstanceCount(uint32_t frameIndex, GpuDrivenDrawQueue queue) const
+{
+	if (frameIndex >= kMaxFramesInFlight) return 0;
+	const FrameData& frame = frames_[frameIndex];
+	switch (queue) {
+	case GpuDrivenDrawQueue::Opaque:
+		return frame.shadowOpaqueInstanceCount;
+	case GpuDrivenDrawQueue::Cutout:
+		return frame.shadowCutoutInstanceCount;
+	default:
+		return 0;
+	}
+}
+
+uint32_t GpuDrivenResources::getShadowMaxDrawCount(uint32_t frameIndex, GpuDrivenDrawQueue queue) const
+{
+	if (frameIndex >= kMaxFramesInFlight) return 0;
+	const FrameData& frame = frames_[frameIndex];
+	VkBuffer buffer = VK_NULL_HANDLE;
+	switch (queue) {
+	case GpuDrivenDrawQueue::Opaque:
+		buffer = frame.shadowOpaqueIndirectCmdBuffer.buffer;
+		break;
+	case GpuDrivenDrawQueue::Cutout:
+		buffer = frame.shadowCutoutIndirectCmdBuffer.buffer;
+		break;
+	default:
+		break;
+	}
+	if (!buffer) return 0;
+	switch (queue) {
+	case GpuDrivenDrawQueue::Opaque:
+		return static_cast<uint32_t>(frame.shadowOpaqueIndirectCmdBuffer.size / sizeof(VkDrawIndirectCommand));
+	case GpuDrivenDrawQueue::Cutout:
+		return static_cast<uint32_t>(frame.shadowCutoutIndirectCmdBuffer.size / sizeof(VkDrawIndirectCommand));
+	default:
+		return 0;
+	}
 }
 
 VkBuffer GpuDrivenResources::getMainIndirectCmdBuffer(uint32_t frameIndex) const
@@ -914,16 +1035,30 @@ VkBuffer GpuDrivenResources::getMainDrawCountBuffer(uint32_t frameIndex) const
 	return frames_[frameIndex].mainDrawCountBuffer.buffer;
 }
 
-VkBuffer GpuDrivenResources::getShadowIndirectCmdBuffer(uint32_t frameIndex) const
+VkBuffer GpuDrivenResources::getShadowIndirectCmdBuffer(uint32_t frameIndex, GpuDrivenDrawQueue queue) const
 {
 	if (frameIndex >= kMaxFramesInFlight) return VK_NULL_HANDLE;
-	return frames_[frameIndex].shadowIndirectCmdBuffer.buffer;
+	switch (queue) {
+	case GpuDrivenDrawQueue::Opaque:
+		return frames_[frameIndex].shadowOpaqueIndirectCmdBuffer.buffer;
+	case GpuDrivenDrawQueue::Cutout:
+		return frames_[frameIndex].shadowCutoutIndirectCmdBuffer.buffer;
+	default:
+		return VK_NULL_HANDLE;
+	}
 }
 
-VkBuffer GpuDrivenResources::getShadowDrawCountBuffer(uint32_t frameIndex) const
+VkBuffer GpuDrivenResources::getShadowDrawCountBuffer(uint32_t frameIndex, GpuDrivenDrawQueue queue) const
 {
 	if (frameIndex >= kMaxFramesInFlight) return VK_NULL_HANDLE;
-	return frames_[frameIndex].shadowDrawCountBuffer.buffer;
+	switch (queue) {
+	case GpuDrivenDrawQueue::Opaque:
+		return frames_[frameIndex].shadowOpaqueDrawCountBuffer.buffer;
+	case GpuDrivenDrawQueue::Cutout:
+		return frames_[frameIndex].shadowCutoutDrawCountBuffer.buffer;
+	default:
+		return VK_NULL_HANDLE;
+	}
 }
 
 VkDeviceSize GpuDrivenResources::getIndirectCmdStride() const
@@ -943,10 +1078,17 @@ VkDescriptorSet GpuDrivenResources::getMainComputeDescriptorSet(uint32_t frameIn
 	return frames_[frameIndex].computeDescriptorSetMain;
 }
 
-VkDescriptorSet GpuDrivenResources::getShadowComputeDescriptorSet(uint32_t frameIndex) const
+VkDescriptorSet GpuDrivenResources::getShadowComputeDescriptorSet(uint32_t frameIndex, GpuDrivenDrawQueue queue) const
 {
 	if (frameIndex >= kMaxFramesInFlight) return VK_NULL_HANDLE;
-	return frames_[frameIndex].computeDescriptorSetShadow;
+	switch (queue) {
+	case GpuDrivenDrawQueue::Opaque:
+		return frames_[frameIndex].computeDescriptorSetShadowOpaque;
+	case GpuDrivenDrawQueue::Cutout:
+		return frames_[frameIndex].computeDescriptorSetShadowCutout;
+	default:
+		return VK_NULL_HANDLE;
+	}
 }
 
 VkPipelineLayout GpuDrivenResources::getGraphicsPipelineLayout() const
@@ -989,15 +1131,11 @@ VkPipeline GpuDrivenResources::getGraphicsPipeline(bool wireframe, bool linearTo
 	return getGraphicsPipeline(defaultGraphicsRenderPass_, GpuDrivenDrawQueue::Opaque, wireframe, linearToneMap);
 }
 
-VkPipeline GpuDrivenResources::getShadowGraphicsPipeline() const
+VkPipeline GpuDrivenResources::getShadowGraphicsPipeline(GpuDrivenDrawQueue queue) const
 {
-	return getShadowGraphicsPipeline(false);
-}
-
-VkPipeline GpuDrivenResources::getShadowGraphicsPipeline(bool cutout) const
-{
-	if (cutout && shadowCutoutGraphicsPipeline_ != VK_NULL_HANDLE) return shadowCutoutGraphicsPipeline_;
-	return shadowGraphicsPipeline_;
+	if (queue == GpuDrivenDrawQueue::Cutout && shadowCutoutGraphicsPipeline_ != VK_NULL_HANDLE) return shadowCutoutGraphicsPipeline_;
+	if (queue == GpuDrivenDrawQueue::Opaque) return shadowGraphicsPipeline_;
+	return VK_NULL_HANDLE;
 }
 
 VkPipelineLayout GpuDrivenResources::getComputePipelineLayout() const
@@ -1046,7 +1184,9 @@ void GpuDrivenResources::applyDebugLabels(const GLTFDebugLabelHelper* debugLabel
 		debugLabel->setBuffer(frame.instanceArrayBuffer.buffer, "GDR.Buffer.InstanceArray." + std::to_string(frameIndex));
 		debugLabel->setBuffer(frame.mainIndirectCmdBuffer.buffer, "GDR.Buffer.MainIndirectCmd." + std::to_string(frameIndex));
 		debugLabel->setBuffer(frame.mainDrawCountBuffer.buffer, "GDR.Buffer.MainDrawCount." + std::to_string(frameIndex));
-		debugLabel->setBuffer(frame.shadowIndirectCmdBuffer.buffer, "GDR.Buffer.ShadowIndirectCmd." + std::to_string(frameIndex));
-		debugLabel->setBuffer(frame.shadowDrawCountBuffer.buffer, "GDR.Buffer.ShadowDrawCount." + std::to_string(frameIndex));
+		debugLabel->setBuffer(frame.shadowOpaqueIndirectCmdBuffer.buffer, "GDR.Buffer.ShadowOpaqueIndirectCmd." + std::to_string(frameIndex));
+		debugLabel->setBuffer(frame.shadowOpaqueDrawCountBuffer.buffer, "GDR.Buffer.ShadowOpaqueDrawCount." + std::to_string(frameIndex));
+		debugLabel->setBuffer(frame.shadowCutoutIndirectCmdBuffer.buffer, "GDR.Buffer.ShadowCutoutIndirectCmd." + std::to_string(frameIndex));
+		debugLabel->setBuffer(frame.shadowCutoutDrawCountBuffer.buffer, "GDR.Buffer.ShadowCutoutDrawCount." + std::to_string(frameIndex));
 	}
 }

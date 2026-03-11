@@ -555,10 +555,16 @@ void VulkanGLTFSampleViewer::waitRenderGraphRunnablesIdle()
 	}
 }
 
-void VulkanGLTFSampleViewer::recordRenderGraphShadowPass(VkCommandBuffer cmd)
+void VulkanGLTFSampleViewer::recordRenderGraphShadowOpaquePass(VkCommandBuffer cmd)
 {
-	TIMEPROFILE_SCOPE_INTERVAL("RG.ShadowPass");
-	recordShadowCasterPass(cmd, frameSceneDrawBatches_);
+	TIMEPROFILE_SCOPE_INTERVAL("RG.ShadowOpaquePass");
+	recordShadowOpaqueCasterPass(cmd, frameSceneDrawBatches_);
+}
+
+void VulkanGLTFSampleViewer::recordRenderGraphShadowCutoutPass(VkCommandBuffer cmd)
+{
+	TIMEPROFILE_SCOPE_INTERVAL("RG.ShadowCutoutPass");
+	recordShadowCutoutCasterPass(cmd, frameSceneDrawBatches_);
 }
 
 void VulkanGLTFSampleViewer::recordRenderGraphShadowPostPass(VkCommandBuffer cmd)
@@ -798,21 +804,22 @@ void VulkanGLTFSampleViewer::recordRenderGraphTransparentGpuCullPass(VkCommandBu
 	recordRenderGraphMainGpuCullPassForQueue(cmd, GpuDrivenDrawQueue::Transparent, "RGTransparentGpuCullPass");
 }
 
-void VulkanGLTFSampleViewer::recordRenderGraphShadowGpuCullPass(VkCommandBuffer cmd)
+void VulkanGLTFSampleViewer::recordRenderGraphShadowOpaqueGpuCullPass(VkCommandBuffer cmd)
 {
-	TIMEPROFILE_SCOPE_INTERVAL("RG.ShadowGpuCullPass");
+	TIMEPROFILE_SCOPE_INTERVAL("RG.ShadowOpaqueGpuCullPass");
 	if (!gpuDrivenEnabled_ || !gpuDrivenResources_ || !gpuDrivenResources_->isReady()) return;
 
 	const uint32_t frameIndex = rgFrameIndex_;
-	const uint32_t instanceCount = gpuDrivenResources_->getInstanceCount(frameIndex);
-	const uint32_t maxDrawCount = gpuDrivenResources_->getShadowMaxDrawCount(frameIndex);
+	const uint32_t instanceStart = gpuDrivenResources_->getShadowInstanceOffset(frameIndex, GpuDrivenDrawQueue::Opaque);
+	const uint32_t instanceCount = gpuDrivenResources_->getShadowInstanceCount(frameIndex, GpuDrivenDrawQueue::Opaque);
+	const uint32_t maxDrawCount = gpuDrivenResources_->getShadowMaxDrawCount(frameIndex, GpuDrivenDrawQueue::Opaque);
 	if (maxDrawCount == 0) return;
 
-	VkDescriptorSet computeDescriptorSet = gpuDrivenResources_->getShadowComputeDescriptorSet(frameIndex);
+	VkDescriptorSet computeDescriptorSet = gpuDrivenResources_->getShadowComputeDescriptorSet(frameIndex, GpuDrivenDrawQueue::Opaque);
 	if (!computeDescriptorSet) return;
-	clearDrawCountBufferForCompute(cmd, gpuDrivenResources_->getShadowDrawCountBuffer(frameIndex));
+	clearDrawCountBufferForCompute(cmd, gpuDrivenResources_->getShadowDrawCountBuffer(frameIndex, GpuDrivenDrawQueue::Opaque));
 
-	if (debugLabel_) debugLabel_->beginCmdLabel(cmd, "RGShadowGpuCullPass");
+	if (debugLabel_) debugLabel_->beginCmdLabel(cmd, "RGShadowOpaqueGpuCullPass");
 	vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, gpuDrivenResources_->getComputePipeline());
 	vkCmdBindDescriptorSets(
 		cmd,
@@ -825,7 +832,7 @@ void VulkanGLTFSampleViewer::recordRenderGraphShadowGpuCullPass(VkCommandBuffer 
 		nullptr);
 
 	GpuCullPushConstants pushConstants{};
-	pushConstants.instanceStart = 0u;
+	pushConstants.instanceStart = instanceStart;
 	pushConstants.instanceCount = instanceCount;
 	pushConstants.maxDrawCount = maxDrawCount;
 	updateShadowCamera();
@@ -843,8 +850,59 @@ void VulkanGLTFSampleViewer::recordRenderGraphShadowGpuCullPass(VkCommandBuffer 
 	vkCmdDispatch(cmd, groupCountX, 1u, 1u);
 	insertComputeToIndirectBufferBarrier(
 		cmd,
-		gpuDrivenResources_->getShadowIndirectCmdBuffer(frameIndex),
-		gpuDrivenResources_->getShadowDrawCountBuffer(frameIndex));
+		gpuDrivenResources_->getShadowIndirectCmdBuffer(frameIndex, GpuDrivenDrawQueue::Opaque),
+		gpuDrivenResources_->getShadowDrawCountBuffer(frameIndex, GpuDrivenDrawQueue::Opaque));
+	if (debugLabel_) debugLabel_->endCmdLabel(cmd);
+}
+
+void VulkanGLTFSampleViewer::recordRenderGraphShadowCutoutGpuCullPass(VkCommandBuffer cmd)
+{
+	TIMEPROFILE_SCOPE_INTERVAL("RG.ShadowCutoutGpuCullPass");
+	if (!gpuDrivenEnabled_ || !gpuDrivenResources_ || !gpuDrivenResources_->isReady()) return;
+
+	const uint32_t frameIndex = rgFrameIndex_;
+	const uint32_t instanceStart = gpuDrivenResources_->getShadowInstanceOffset(frameIndex, GpuDrivenDrawQueue::Cutout);
+	const uint32_t instanceCount = gpuDrivenResources_->getShadowInstanceCount(frameIndex, GpuDrivenDrawQueue::Cutout);
+	const uint32_t maxDrawCount = gpuDrivenResources_->getShadowMaxDrawCount(frameIndex, GpuDrivenDrawQueue::Cutout);
+	if (maxDrawCount == 0) return;
+
+	VkDescriptorSet computeDescriptorSet = gpuDrivenResources_->getShadowComputeDescriptorSet(frameIndex, GpuDrivenDrawQueue::Cutout);
+	if (!computeDescriptorSet) return;
+	clearDrawCountBufferForCompute(cmd, gpuDrivenResources_->getShadowDrawCountBuffer(frameIndex, GpuDrivenDrawQueue::Cutout));
+
+	if (debugLabel_) debugLabel_->beginCmdLabel(cmd, "RGShadowCutoutGpuCullPass");
+	vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, gpuDrivenResources_->getComputePipeline());
+	vkCmdBindDescriptorSets(
+		cmd,
+		VK_PIPELINE_BIND_POINT_COMPUTE,
+		gpuDrivenResources_->getComputePipelineLayout(),
+		0,
+		1,
+		&computeDescriptorSet,
+		0,
+		nullptr);
+
+	GpuCullPushConstants pushConstants{};
+	pushConstants.instanceStart = instanceStart;
+	pushConstants.instanceCount = instanceCount;
+	pushConstants.maxDrawCount = maxDrawCount;
+	updateShadowCamera();
+	buildShadowCullPlanes(pushConstants.frustumPlanes);
+	vkCmdPushConstants(
+		cmd,
+		gpuDrivenResources_->getComputePipelineLayout(),
+		VK_SHADER_STAGE_COMPUTE_BIT,
+		0,
+		sizeof(GpuCullPushConstants),
+		&pushConstants);
+
+	const uint32_t groupSizeX = 64u;
+	const uint32_t groupCountX = (std::max(instanceCount, 1u) + groupSizeX - 1u) / groupSizeX;
+	vkCmdDispatch(cmd, groupCountX, 1u, 1u);
+	insertComputeToIndirectBufferBarrier(
+		cmd,
+		gpuDrivenResources_->getShadowIndirectCmdBuffer(frameIndex, GpuDrivenDrawQueue::Cutout),
+		gpuDrivenResources_->getShadowDrawCountBuffer(frameIndex, GpuDrivenDrawQueue::Cutout));
 	if (debugLabel_) debugLabel_->endCmdLabel(cmd);
 }
 
@@ -1996,6 +2054,50 @@ void VulkanGLTFSampleViewer::initRenderGraph()
 		{ crg::ImageAspectFlags::eColor, 0u, 1u, 0u, 1u }
 	});
 
+	auto rgShadowCutoutGpuCullTokenImage = rgGraph_->createImage(crg::ImageData{
+		"RGShadowCutoutGpuCullToken.Pure",
+		crg::ImageCreateFlags::eNone,
+		crg::ImageType::e2D,
+		crg::PixelFormat::eR8_UNORM,
+		{ 1u, 1u, 1u },
+		crg::ImageUsageFlags::eTransferSrc | crg::ImageUsageFlags::eTransferDst | crg::ImageUsageFlags::eColorAttachment,
+		1u,
+		1u,
+		crg::SampleCount::e1,
+		crg::ImageTiling::eOptimal,
+		crg::MemoryPropertyFlags::eDeviceLocal
+	});
+	auto rgShadowCutoutGpuCullTokenView = rgGraph_->createView(crg::ImageViewData{
+		"RGShadowCutoutGpuCullTokenView.Pure",
+		rgShadowCutoutGpuCullTokenImage,
+		crg::ImageViewCreateFlags::eNone,
+		crg::ImageViewType::e2D,
+		crg::PixelFormat::eR8_UNORM,
+		{ crg::ImageAspectFlags::eColor, 0u, 1u, 0u, 1u }
+	});
+
+	auto rgShadowCutoutTokenImage = rgGraph_->createImage(crg::ImageData{
+		"RGShadowCutoutToken.Pure",
+		crg::ImageCreateFlags::eNone,
+		crg::ImageType::e2D,
+		crg::PixelFormat::eR8_UNORM,
+		{ 1u, 1u, 1u },
+		crg::ImageUsageFlags::eTransferSrc | crg::ImageUsageFlags::eTransferDst | crg::ImageUsageFlags::eColorAttachment,
+		1u,
+		1u,
+		crg::SampleCount::e1,
+		crg::ImageTiling::eOptimal,
+		crg::MemoryPropertyFlags::eDeviceLocal
+	});
+	auto rgShadowCutoutTokenView = rgGraph_->createView(crg::ImageViewData{
+		"RGShadowCutoutTokenView.Pure",
+		rgShadowCutoutTokenImage,
+		crg::ImageViewCreateFlags::eNone,
+		crg::ImageViewType::e2D,
+		crg::PixelFormat::eR8_UNORM,
+		{ crg::ImageAspectFlags::eColor, 0u, 1u, 0u, 1u }
+	});
+
 	auto rgShadowPostTokenImage = rgGraph_->createImage(crg::ImageData{
 		"RGShadowPostToken.Pure",
 		crg::ImageCreateFlags::eNone,
@@ -2172,7 +2274,7 @@ void VulkanGLTFSampleViewer::initRenderGraph()
 		{ crg::ImageAspectFlags::eColor, 0u, 1u, 0u, 1u }
 	});
 
-	auto& shadowGpuCullPass = rgGraph_->createPass("ShadowGpuCullPass.Pure", [this](crg::FramePass const& pass, crg::GraphContext& context, crg::RunnableGraph& graph)
+	auto& shadowOpaqueGpuCullPass = rgGraph_->createPass("ShadowOpaqueGpuCullPass.Pure", [this](crg::FramePass const& pass, crg::GraphContext& context, crg::RunnableGraph& graph)
 	{
 		auto pipeCallbacks = []()->crg::PipelineState {
 			return crg::getPipelineState(crg::PipelineStageFlags::eComputeShader);
@@ -2183,14 +2285,14 @@ void VulkanGLTFSampleViewer::initRenderGraph()
 			[this](crg::RecordContext& rec, VkCommandBuffer cmd, uint32_t)
 			{
 				(void)rec;
-				recordRenderGraphShadowGpuCullPass(cmd);
+				recordRenderGraphShadowOpaqueGpuCullPass(cmd);
 			}
 		};
 		return std::make_unique<crg::RunnablePass>(pass, context, graph, callbacks);
 	});
-	auto* shadowGpuCullDone = shadowGpuCullPass.addOutputTransferImage(rgShadowGpuCullTokenView);
+	auto* shadowOpaqueGpuCullDone = shadowOpaqueGpuCullPass.addOutputTransferImage(rgShadowGpuCullTokenView);
 
-	auto& shadowPass = rgGraph_->createPass("ShadowPass.Pure", [this](crg::FramePass const& pass, crg::GraphContext& context, crg::RunnableGraph& graph)
+	auto& shadowOpaquePass = rgGraph_->createPass("ShadowOpaquePass.Pure", [this](crg::FramePass const& pass, crg::GraphContext& context, crg::RunnableGraph& graph)
 	{
 		auto pipeCallbacks = []()->crg::PipelineState {
 			return crg::getPipelineState(crg::PipelineStageFlags::eColorAttachmentOutput);
@@ -2201,13 +2303,51 @@ void VulkanGLTFSampleViewer::initRenderGraph()
 			[this](crg::RecordContext& rec, VkCommandBuffer cmd, uint32_t)
 			{
 				(void)rec;
-				recordRenderGraphShadowPass(cmd);
+				recordRenderGraphShadowOpaquePass(cmd);
 			}
 		};
 		return std::make_unique<crg::RunnablePass>(pass, context, graph, callbacks);
 	});
-	shadowPass.addInputTransfer(*shadowGpuCullDone);
-	auto* shadowDone = shadowPass.addOutputTransferImage(rgShadowTokenView);
+	shadowOpaquePass.addInputTransfer(*shadowOpaqueGpuCullDone);
+	auto* shadowOpaqueDone = shadowOpaquePass.addOutputTransferImage(rgShadowTokenView);
+
+	auto& shadowCutoutGpuCullPass = rgGraph_->createPass("ShadowCutoutGpuCullPass.Pure", [this](crg::FramePass const& pass, crg::GraphContext& context, crg::RunnableGraph& graph)
+	{
+		auto pipeCallbacks = []()->crg::PipelineState {
+			return crg::getPipelineState(crg::PipelineStageFlags::eComputeShader);
+		};
+		crg::RunnablePass::Callbacks callbacks{
+			[](uint32_t) {},
+			crg::RunnablePass::GetPipelineStateCallback(pipeCallbacks),
+			[this](crg::RecordContext& rec, VkCommandBuffer cmd, uint32_t)
+			{
+				(void)rec;
+				recordRenderGraphShadowCutoutGpuCullPass(cmd);
+			}
+		};
+		return std::make_unique<crg::RunnablePass>(pass, context, graph, callbacks);
+	});
+	shadowCutoutGpuCullPass.addInputTransfer(*shadowOpaqueDone);
+	auto* shadowCutoutGpuCullDone = shadowCutoutGpuCullPass.addOutputTransferImage(rgShadowCutoutGpuCullTokenView);
+
+	auto& shadowCutoutPass = rgGraph_->createPass("ShadowCutoutPass.Pure", [this](crg::FramePass const& pass, crg::GraphContext& context, crg::RunnableGraph& graph)
+	{
+		auto pipeCallbacks = []()->crg::PipelineState {
+			return crg::getPipelineState(crg::PipelineStageFlags::eColorAttachmentOutput);
+		};
+		crg::RunnablePass::Callbacks callbacks{
+			[](uint32_t) {},
+			crg::RunnablePass::GetPipelineStateCallback(pipeCallbacks),
+			[this](crg::RecordContext& rec, VkCommandBuffer cmd, uint32_t)
+			{
+				(void)rec;
+				recordRenderGraphShadowCutoutPass(cmd);
+			}
+		};
+		return std::make_unique<crg::RunnablePass>(pass, context, graph, callbacks);
+	});
+	shadowCutoutPass.addInputTransfer(*shadowCutoutGpuCullDone);
+	auto* shadowCutoutDone = shadowCutoutPass.addOutputTransferImage(rgShadowCutoutTokenView);
 
 	auto& shadowPostPass = rgGraph_->createPass("ShadowPostPass.Pure", [this](crg::FramePass const& pass, crg::GraphContext& context, crg::RunnableGraph& graph)
 	{
@@ -2225,7 +2365,7 @@ void VulkanGLTFSampleViewer::initRenderGraph()
 		};
 		return std::make_unique<crg::RunnablePass>(pass, context, graph, callbacks);
 	});
-	shadowPostPass.addInputTransfer(*shadowDone);
+	shadowPostPass.addInputTransfer(*shadowCutoutDone);
 	auto* shadowPostDone = shadowPostPass.addOutputTransferImage(rgShadowPostTokenView);
 
 	auto& mainGpuCullPass = rgGraph_->createPass("MainGpuCullPass.Pure", [this](crg::FramePass const& pass, crg::GraphContext& context, crg::RunnableGraph& graph)
@@ -2826,6 +2966,50 @@ void VulkanGLTFSampleViewer::initRenderGraph()
 		crg::PixelFormat::eR8_UNORM,
 		{ crg::ImageAspectFlags::eColor, 0u, 1u, 0u, 1u }
 	});
+
+	auto rgShadowCutoutGpuCullTokenImage = rgGraph_->createImage(crg::ImageData{
+		"RGShadowCutoutGpuCullToken",
+		crg::ImageCreateFlags::eNone,
+		crg::ImageType::e2D,
+		crg::PixelFormat::eR8_UNORM,
+		{ 1u, 1u, 1u },
+		crg::ImageUsageFlags::eTransferSrc | crg::ImageUsageFlags::eTransferDst | crg::ImageUsageFlags::eColorAttachment,
+		1u,
+		1u,
+		crg::SampleCount::e1,
+		crg::ImageTiling::eOptimal,
+		crg::MemoryPropertyFlags::eDeviceLocal
+	});
+	auto rgShadowCutoutGpuCullTokenView = rgGraph_->createView(crg::ImageViewData{
+		"RGShadowCutoutGpuCullTokenView",
+		rgShadowCutoutGpuCullTokenImage,
+		crg::ImageViewCreateFlags::eNone,
+		crg::ImageViewType::e2D,
+		crg::PixelFormat::eR8_UNORM,
+		{ crg::ImageAspectFlags::eColor, 0u, 1u, 0u, 1u }
+	});
+
+	auto rgShadowCutoutTokenImage = rgGraph_->createImage(crg::ImageData{
+		"RGShadowCutoutToken",
+		crg::ImageCreateFlags::eNone,
+		crg::ImageType::e2D,
+		crg::PixelFormat::eR8_UNORM,
+		{ 1u, 1u, 1u },
+		crg::ImageUsageFlags::eTransferSrc | crg::ImageUsageFlags::eTransferDst | crg::ImageUsageFlags::eColorAttachment,
+		1u,
+		1u,
+		crg::SampleCount::e1,
+		crg::ImageTiling::eOptimal,
+		crg::MemoryPropertyFlags::eDeviceLocal
+	});
+	auto rgShadowCutoutTokenView = rgGraph_->createView(crg::ImageViewData{
+		"RGShadowCutoutTokenView",
+		rgShadowCutoutTokenImage,
+		crg::ImageViewCreateFlags::eNone,
+		crg::ImageViewType::e2D,
+		crg::PixelFormat::eR8_UNORM,
+		{ crg::ImageAspectFlags::eColor, 0u, 1u, 0u, 1u }
+	});
 	auto rgMainGpuCullTokenImage = rgGraph_->createImage(crg::ImageData{
 		"RGMainGpuCullToken",
 		crg::ImageCreateFlags::eNone,
@@ -2955,7 +3139,7 @@ void VulkanGLTFSampleViewer::initRenderGraph()
 	});
 
 	// --- RG Pass
-	auto& shadowGpuCullPass = rgGraph_->createPass("ShadowGpuCullPass", [this](crg::FramePass const& pass, crg::GraphContext& context, crg::RunnableGraph& graph)
+	auto& shadowOpaqueGpuCullPass = rgGraph_->createPass("ShadowOpaqueGpuCullPass", [this](crg::FramePass const& pass, crg::GraphContext& context, crg::RunnableGraph& graph)
 	{
 		auto pipeCallbacks = []()->crg::PipelineState {
 			return crg::getPipelineState(crg::PipelineStageFlags::eComputeShader);
@@ -2967,14 +3151,14 @@ void VulkanGLTFSampleViewer::initRenderGraph()
 			[this](crg::RecordContext& rec, VkCommandBuffer cmd, uint32_t)
 			{
 				(void)rec;
-				recordRenderGraphShadowGpuCullPass(cmd);
+				recordRenderGraphShadowOpaqueGpuCullPass(cmd);
 			}
 		};
 		return std::make_unique<crg::RunnablePass>(pass, context, graph, callbacks);
 	});
-	auto* shadowGpuCullDone = shadowGpuCullPass.addOutputTransferImage(rgShadowGpuCullTokenView);
+	auto* shadowOpaqueGpuCullDone = shadowOpaqueGpuCullPass.addOutputTransferImage(rgShadowGpuCullTokenView);
 
-	auto& shadowPass = rgGraph_->createPass("ShadowPass", [this](crg::FramePass const& pass, crg::GraphContext& context, crg::RunnableGraph& graph)
+	auto& shadowOpaquePass = rgGraph_->createPass("ShadowOpaquePass", [this](crg::FramePass const& pass, crg::GraphContext& context, crg::RunnableGraph& graph)
 	{
 		auto pipeCallbacks = []()->crg::PipelineState {
 			return crg::getPipelineState(crg::PipelineStageFlags::eColorAttachmentOutput);
@@ -2986,13 +3170,53 @@ void VulkanGLTFSampleViewer::initRenderGraph()
 			[this](crg::RecordContext& rec, VkCommandBuffer cmd, uint32_t)
 			{
 				(void)rec;
-				recordRenderGraphShadowPass(cmd);
+				recordRenderGraphShadowOpaquePass(cmd);
 			}
 		};
 		return std::make_unique<crg::RunnablePass>(pass, context, graph, callbacks);
 	});
-	shadowPass.addInputTransfer(*shadowGpuCullDone);
-	auto* shadowDone = shadowPass.addOutputTransferImage(rgShadowTokenView);
+	shadowOpaquePass.addInputTransfer(*shadowOpaqueGpuCullDone);
+	auto* shadowOpaqueDone = shadowOpaquePass.addOutputTransferImage(rgShadowTokenView);
+
+	auto& shadowCutoutGpuCullPass = rgGraph_->createPass("ShadowCutoutGpuCullPass", [this](crg::FramePass const& pass, crg::GraphContext& context, crg::RunnableGraph& graph)
+	{
+		auto pipeCallbacks = []()->crg::PipelineState {
+			return crg::getPipelineState(crg::PipelineStageFlags::eComputeShader);
+		};
+
+		crg::RunnablePass::Callbacks callbacks{
+			[](uint32_t) {},
+			crg::RunnablePass::GetPipelineStateCallback(pipeCallbacks),
+			[this](crg::RecordContext& rec, VkCommandBuffer cmd, uint32_t)
+			{
+				(void)rec;
+				recordRenderGraphShadowCutoutGpuCullPass(cmd);
+			}
+		};
+		return std::make_unique<crg::RunnablePass>(pass, context, graph, callbacks);
+	});
+	shadowCutoutGpuCullPass.addInputTransfer(*shadowOpaqueDone);
+	auto* shadowCutoutGpuCullDone = shadowCutoutGpuCullPass.addOutputTransferImage(rgShadowCutoutGpuCullTokenView);
+
+	auto& shadowCutoutPass = rgGraph_->createPass("ShadowCutoutPass", [this](crg::FramePass const& pass, crg::GraphContext& context, crg::RunnableGraph& graph)
+	{
+		auto pipeCallbacks = []()->crg::PipelineState {
+			return crg::getPipelineState(crg::PipelineStageFlags::eColorAttachmentOutput);
+		};
+
+		crg::RunnablePass::Callbacks callbacks{
+			[](uint32_t) {},
+			crg::RunnablePass::GetPipelineStateCallback(pipeCallbacks),
+			[this](crg::RecordContext& rec, VkCommandBuffer cmd, uint32_t)
+			{
+				(void)rec;
+				recordRenderGraphShadowCutoutPass(cmd);
+			}
+		};
+		return std::make_unique<crg::RunnablePass>(pass, context, graph, callbacks);
+	});
+	shadowCutoutPass.addInputTransfer(*shadowCutoutGpuCullDone);
+	auto* shadowCutoutDone = shadowCutoutPass.addOutputTransferImage(rgShadowCutoutTokenView);
 
 	auto& mainGpuCullPass = rgGraph_->createPass("MainGpuCullPass", [this](crg::FramePass const& pass, crg::GraphContext& context, crg::RunnableGraph& graph)
 	{
@@ -3011,7 +3235,7 @@ void VulkanGLTFSampleViewer::initRenderGraph()
 		};
 		return std::make_unique<crg::RunnablePass>(pass, context, graph, callbacks);
 	});
-	mainGpuCullPass.addInputTransfer(*shadowDone);
+	mainGpuCullPass.addInputTransfer(*shadowCutoutDone);
 	auto* mainGpuCullDone = mainGpuCullPass.addOutputTransferImage(rgMainGpuCullTokenView);
 
 	auto& opaquePass = rgGraph_->createPass("OpaquePass", [this](crg::FramePass const& pass, crg::GraphContext& context, crg::RunnableGraph& graph)

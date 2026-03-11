@@ -32,16 +32,23 @@ public:
 		vks::Buffer instanceArrayBuffer;
 		vks::Buffer mainIndirectCmdBuffer;
 		vks::Buffer mainDrawCountBuffer;
-		vks::Buffer shadowIndirectCmdBuffer;
-		vks::Buffer shadowDrawCountBuffer;
+		vks::Buffer shadowOpaqueIndirectCmdBuffer;
+		vks::Buffer shadowOpaqueDrawCountBuffer;
+		vks::Buffer shadowCutoutIndirectCmdBuffer;
+		vks::Buffer shadowCutoutDrawCountBuffer;
 		VkDescriptorSet graphicsDescriptorSet = VK_NULL_HANDLE;
 		VkDescriptorSet computeDescriptorSetMain = VK_NULL_HANDLE;
-		VkDescriptorSet computeDescriptorSetShadow = VK_NULL_HANDLE;
+		VkDescriptorSet computeDescriptorSetShadowOpaque = VK_NULL_HANDLE;
+		VkDescriptorSet computeDescriptorSetShadowCutout = VK_NULL_HANDLE;
 		uint32_t instanceCount = 0;
 		uint32_t opaqueInstanceCount = 0;
 		uint32_t cutoutInstanceCount = 0;
 		uint32_t transmissionInstanceCount = 0;
 		uint32_t transparentInstanceCount = 0;
+		uint32_t shadowOpaqueInstanceOffset = 0;
+		uint32_t shadowOpaqueInstanceCount = 0;
+		uint32_t shadowCutoutInstanceOffset = 0;
+		uint32_t shadowCutoutInstanceCount = 0;
 	};
 
 
@@ -72,7 +79,8 @@ public:
 		VkQueue copyQueue,
 		VkDescriptorPool descriptorPool,
 		VkRenderPass renderPass,
-		VkRenderPass shadowRenderPass,
+		VkRenderPass shadowOpaqueRenderPass,
+		VkRenderPass shadowCutoutRenderPass,
 		VkPipelineCache pipelineCache,
 		VkSampleCountFlagBits sampleCount,
 		bool fillModeNonSolid,
@@ -93,23 +101,24 @@ public:
 	uint32_t getQueueInstanceOffset(uint32_t frameIndex, GpuDrivenDrawQueue queue) const;
 	uint32_t getQueueInstanceCount(uint32_t frameIndex, GpuDrivenDrawQueue queue) const;
 	uint32_t getMainMaxDrawCount(uint32_t frameIndex) const;
-	uint32_t getShadowMaxDrawCount(uint32_t frameIndex) const;
+	uint32_t getShadowInstanceOffset(uint32_t frameIndex, GpuDrivenDrawQueue queue) const;
+	uint32_t getShadowInstanceCount(uint32_t frameIndex, GpuDrivenDrawQueue queue) const;
+	uint32_t getShadowMaxDrawCount(uint32_t frameIndex, GpuDrivenDrawQueue queue) const;
 	VkBuffer getMainIndirectCmdBuffer(uint32_t frameIndex) const;
 	VkBuffer getMainDrawCountBuffer(uint32_t frameIndex) const;
-	VkBuffer getShadowIndirectCmdBuffer(uint32_t frameIndex) const;
-	VkBuffer getShadowDrawCountBuffer(uint32_t frameIndex) const;
+	VkBuffer getShadowIndirectCmdBuffer(uint32_t frameIndex, GpuDrivenDrawQueue queue) const;
+	VkBuffer getShadowDrawCountBuffer(uint32_t frameIndex, GpuDrivenDrawQueue queue) const;
 	VkDeviceSize getIndirectCmdStride() const;
 
 	VkDescriptorSet getGraphicsDescriptorSet(uint32_t frameIndex) const;
 	VkDescriptorSet getMainComputeDescriptorSet(uint32_t frameIndex) const;
-	VkDescriptorSet getShadowComputeDescriptorSet(uint32_t frameIndex) const;
+	VkDescriptorSet getShadowComputeDescriptorSet(uint32_t frameIndex, GpuDrivenDrawQueue queue) const;
 	VkPipelineLayout getGraphicsPipelineLayout() const;
 	bool ensureGraphicsPipelines(VkRenderPass renderPass);
 	VkPipeline getGraphicsPipeline(VkRenderPass renderPass, GpuDrivenDrawQueue queue, bool wireframe, bool linearToneMap) const;
 	VkPipeline getGraphicsPipeline(VkRenderPass renderPass, bool wireframe, bool linearToneMap) const;
 	VkPipeline getGraphicsPipeline(bool wireframe, bool linearToneMap) const;
-	VkPipeline getShadowGraphicsPipeline() const;
-	VkPipeline getShadowGraphicsPipeline(bool cutout) const;
+	VkPipeline getShadowGraphicsPipeline(GpuDrivenDrawQueue queue) const;
 	VkPipelineLayout getComputePipelineLayout() const;
 	VkPipeline getComputePipeline() const;
 
@@ -128,14 +137,15 @@ private:
 		const ShaderMacros& baseMacros,
 		const ConstantValue& constants,
 		VkRenderPass renderPass,
-		VkRenderPass shadowRenderPass,
+		VkRenderPass shadowOpaqueRenderPass,
+		VkRenderPass shadowCutoutRenderPass,
 		VkPipelineCache pipelineCache,
 		VkSampleCountFlagBits sampleCount,
 		bool fillModeNonSolid,
 		const std::array<VkDescriptorSetLayout, 3>& sharedSetLayouts);
 	bool createGraphicsPipelinesForRenderPass(VkRenderPass renderPass, GraphicsPipelineSet& outPipelines);
 	bool createOrResizeStaticBuffers(vks::VulkanDevice* vulkanDevice, size_t materialCount, size_t primitiveCount);
-	bool createOrResizePerFrameBuffers(vks::VulkanDevice* vulkanDevice, uint32_t frameIndex, size_t instanceCount);
+	bool createOrResizePerFrameBuffers(vks::VulkanDevice* vulkanDevice, uint32_t frameIndex, size_t totalInstanceCount, size_t mainDrawCount, size_t shadowOpaqueDrawCount, size_t shadowCutoutDrawCount);
 	void destroyFrameBuffers(uint32_t frameIndex);
 	void uploadMaterialArray(SceneManager& sceneManager);
 	void uploadPrimitiveArray();

@@ -87,7 +87,8 @@ struct ShadowPassResources
 	float maxDistance = 100.0f;
 	VkFormat momentsFormat = VK_FORMAT_R32G32_SFLOAT;
 	std::array<CameraUniforms, SHADOW_CASCADE_MAX> cascadeCameraParams{};
-	VkRenderPass renderPass = VK_NULL_HANDLE;
+	VkRenderPass opaqueRenderPass = VK_NULL_HANDLE;
+	VkRenderPass cutoutRenderPass = VK_NULL_HANDLE;
 	VkSampler depthSampler = VK_NULL_HANDLE;
 	VkImage depthImage = VK_NULL_HANDLE;
 	VkDeviceMemory depthMemory = VK_NULL_HANDLE;
@@ -173,6 +174,8 @@ struct SMAAPassResources
 	VkDescriptorSet debugSceneDescriptorSet = VK_NULL_HANDLE;
 	VkDescriptorSet debugEdgeDescriptorSet = VK_NULL_HANDLE;
 	VkDescriptorSet debugBlendDescriptorSet = VK_NULL_HANDLE;
+	std::array<VkDescriptorSet, SHADOW_CASCADE_MAX> debugShadowDepthDescriptorSets{};
+	std::array<VkDescriptorSet, SHADOW_CASCADE_MAX> debugShadowMomentsDescriptorSets{};
 
 	VkPipeline edgePipeline = VK_NULL_HANDLE;
 	VkPipeline blendPipeline = VK_NULL_HANDLE;
@@ -253,6 +256,9 @@ public:
 	float shadowZFarTightenRatio_ = 0.05f;
 	float shadowZNearTightenMinStep_ = 0.02f;
 	float shadowZFarTightenMinStep_ = 0.04f;
+	Camera1::CameraState savedCameraState_{};
+	bool savedCameraStateValid_ = false;
+	std::string cameraStateStatus_;
 
 	struct ShaderName {
 		std::string vertex;
@@ -321,6 +327,8 @@ public:
 
 #pragma region render
 	void updateScene();
+	void recordShadowOpaqueCasterPass(VkCommandBuffer cmd, std::vector<SceneDrawBatch>& sceneBatches);
+	void recordShadowCutoutCasterPass(VkCommandBuffer cmd, std::vector<SceneDrawBatch>& sceneBatches);
 	void recordShadowCasterPass(VkCommandBuffer cmd, std::vector<SceneDrawBatch>& sceneBatches);
 	void recordVsmBlurPass(VkCommandBuffer cmd);
 	void recordSmaaEdgePass(VkCommandBuffer cmd, uint32_t passWidth, uint32_t passHeight);
@@ -343,7 +351,8 @@ public:
 	void createRenderGraphSyncObjects();
 	void destroyRenderGraphSyncObjects();
 	void renderWithRenderGraph();
-	void recordRenderGraphShadowPass(VkCommandBuffer cmd);
+	void recordRenderGraphShadowOpaquePass(VkCommandBuffer cmd);
+	void recordRenderGraphShadowCutoutPass(VkCommandBuffer cmd);
 	void recordRenderGraphShadowPostPass(VkCommandBuffer cmd);
 	void recordRenderGraphOpaquePass(VkCommandBuffer cmd);
 	void recordRenderGraphMainGpuCullPassForQueue(VkCommandBuffer cmd, GpuDrivenDrawQueue queue, const char* debugCaption);
@@ -351,7 +360,8 @@ public:
 	void recordRenderGraphCutoutGpuCullPass(VkCommandBuffer cmd);
 	void recordRenderGraphTransmissionGpuCullPass(VkCommandBuffer cmd);
 	void recordRenderGraphTransparentGpuCullPass(VkCommandBuffer cmd);
-	void recordRenderGraphShadowGpuCullPass(VkCommandBuffer cmd);
+	void recordRenderGraphShadowOpaqueGpuCullPass(VkCommandBuffer cmd);
+	void recordRenderGraphShadowCutoutGpuCullPass(VkCommandBuffer cmd);
 	void buildMainCullPlanes(std::array<glm::vec4, 6>& outPlanes) const;
 	void buildShadowCullPlanes(std::array<glm::vec4, 6>& outPlanes) const;
 	void recordRenderGraphMainScenePass(VkCommandBuffer cmd, int currentBufferIn);

@@ -3953,3 +3953,172 @@ Cutout 已经有独立的 GDR cull 和 `CutoutPass.Pure`，Transparent 也有自
 
 ### Notes
 - 本轮只做了最小启动验证，尚未针对官方 `KHR_materials_specular` 样例资源做人工视觉比对。
+## 2026-03-10
+
+### Task
+拆分 shadow caster 为 opaque/cutout 两段独立 pass，并先收口 legacy 阴影投射规则。
+
+### Changes
+- 将 `ShadowPassResources` 扩展为 `opaqueRenderPass` 与 `cutoutRenderPass` 两套主阴影 render pass，并分别创建对应 pipeline。
+- 新增 `recordShadowOpaqueCasterPass` 与 `recordShadowCutoutCasterPass`，把 `opaque` 与 `cutout` 阴影绘制拆开，`transmission/transparent` 与 `skinned cutout` 不再进入 shadow caster。
+- RenderGraph 中将原单一 `ShadowGpuCullPass/ShadowPass` 拆成 opaque/cutout 两段依赖链，并把 GDR 初始化改为先绑定到 opaque shadow render pass。
+
+### Rationale
+当前 cutout shadow 的问题不只是 shader，而是阴影主通道把所有材质类型混在一条 pass 里处理，导致规则和后续 GDR 拆分都无从落地。先把 legacy shadow 的 pass 语义和投影规则收紧，后续再拆 GDR 队列时就不需要继续背兼容包袱。
+
+### Notes
+- 这一提交只完成 shadow pass 规则拆分，shadow GDR 仍沿用旧的单队列资源，下一步继续拆成 opaque/cutout 双队列。
+## 2026-03-10
+
+### Task
+将 shadow GDR 从单一队列拆成 opaque/cutout 双队列资源与双 dispatch 路径。
+
+### Changes
+- `GpuDrivenResources::FrameData` 拆出 `shadowOpaque` 与 `shadowCutout` 两套 indirect/count buffer 和 compute descriptor set，并让 shadow pipeline 创建分别绑定 opaque/cutout render pass。
+- `SceneManager` 新增 shadow 专用实例构建接口，opaque 继续复用非 skinned opaque，cutout 单独生成非 skinned `MASK` 实例并对齐全局 primitive 索引。
+- shadow RG cull/pass 改为按 `GpuDrivenDrawQueue::Opaque/Cutout` 取各自 instance range、descriptor set 和 indirect buffer，legacy 仅保留 skinned opaque 兜底。
+
+### Rationale
+前一提交只把 shadow 主通道拆成了两段，但 GDR 仍然把所有 shadow draw 混在一份 indirect/count 结果里，opaque 与 cutout 仍然相互污染。把 shadow GDR 资源、instance range 和 pass 消费点都拆开后，cutout shader 才真正只服务 cutout caster，shadow 行为也才和主渲染队列边界一致。
+
+### Notes
+- 这一提交仍保留 `getShadowGraphicsPipeline(bool cutout)` 的旧接口，下一步统一 shader 材质布局时一并改成显式队列语义。
+## 2026-03-10
+
+### Task
+统一 cutout shadow shader 的材质布局来源，并清理 shadow GDR 的半语义接口。
+
+### Changes
+- 新增 `shadow_cutout_material.glsl`，把 cutout shadow 需要的 `PbrMaterialUniforms` 字段集中成单一 include，`shadow_cutout.frag` 与 `shadow_gdr_cutout.frag` 都改为复用它。
+- 将 `GpuDrivenResources::getShadowGraphicsPipeline(bool)` 改成 `getShadowGraphicsPipeline(GpuDrivenDrawQueue)`，调用侧显式区分 `Opaque/Cutout`。
+- 重新执行 Debug 构建和 `compileshaders_dbg.py`，确认 cutout shadow 相关 shader 与管线路径都能成功通过。
+
+### Rationale
+前两步已经把 shadow pass 和 shadow GDR 资源拆开，但 cutout shader 仍然各自手写一份材质布局，`KHR_materials_specular` 这类扩展一旦继续加字段就会再次漂移。把布局抽到共享 include 后，legacy/GDR cutout shadow 至少共用同一份字段定义，后续再扩材质系统时不会只修主渲染忘修 shadow。
+
+### Notes
+- 当前 `shadow_gdr_cutout.frag` 仍是仓库里的运行时 shader 文件，`compileshaders_dbg.py` 不会为它生成独立 `.spv`；该路径继续依赖运行时 shader 变体加载。
+## 2026-03-11
+
+### Task
+为阴影级联相机添加可切换的 frustum 裁切策略（快速/精确），避免大单体物体撑大 light box。
+
+### Changes
+- 在 `GLTFConfig.h` 新增 `GLTF_SHADOW_CASCADE_CLIP_MODE` 宏及 `FAST/PRECISE` 模式常量。
+- 扩展 `base/frustum.hpp`：新增 `containsPoint/getCorners/clipAABB`，并补齐 `checkSphere/checkAABB` 的 `const` 限定。
+- `updateShadowCamera()` 每级构建 `cascadeFrustum`，按宏选择：`FAST` 走 frustum 外包 AABB 与物体 AABB 求交，`PRECISE` 走 `cascadeFrustum.clipAABB(...)` 点集裁切。
+
+### Rationale
+把“是否追求更紧裁切”收敛到编译期开关，在保持默认快速路径成本可控的同时，提供精确路径用于大单体场景下的阴影收敛验证与质量对比。
+
+### Notes
+- 已分别在 `FAST` 与 `PRECISE` 两种模式下执行 `cmake --build build --target GLTFSampleViewer --config Debug`，均编译通过；存在工程既有 C4819/C4715/LNK4099 警告，本次未处理。
+## 2026-03-11
+
+### Task
+新增阴影调试通道并引入 `Simple` 阴影模式，用于快速排查 PCF/VSM 问题来源。
+
+### Changes
+- 在 C++/GLSL 常量中新增 `DEBUG_SHADOW_RESULT`，并在 UI Debug Channel 列表中暴露 `Shadow Result`。
+- 在 C++/GLSL 常量中新增 `SHADOW_MODE_SIMPLE`，并在 UI Shadow Mode 中新增 `Simple` 选项。
+- `shadow.glsl` 新增 `calculateShadowSimple(...)` 与 `getDirectionalShadowDebugValue(...)`，`gltf2_main.glsl` 接入 `DEBUG_SHADOW_RESULT` 输出阴影计算灰度结果。
+
+### Rationale
+`Simple` 模式使用最小化阴影采样路径（单次比较）可作为基线，能快速判断问题来自级联/偏移还是来自 PCF/VSM 过滤；新增调试通道可直接观察最终阴影因子，减少排查链路。
+
+### Notes
+- 已执行 `python shaders/glsl/GLTFSampleViewer/compileshaders_dbg.py` 与 `cmake --build build --target GLTFSampleViewer --config Debug`，均通过；工程既有 C4819/C4715/LNK4099 警告未处理。
+## 2026-03-11
+
+### Task
+新增 4 个级联阴影贴图调试通道，分别可视化 C0/C1/C2/C3 阴影贴图采样值。
+
+### Changes
+- 扩展调试枚举：新增 `DEBUG_SHADOW_MAP_CASCADE_0/1/2/3`，并在 UI Debug Channel 列表中新增对应选项。
+- `shadow.glsl` 新增 `getShadowMapDebugValue(worldPos, cascadeIndex)`，通过当前片元 worldPos 投影到指定级联并直接采样 `u_ShadowSampler.r`。
+- `gltf2_main.glsl` 与 `debug.hlsl` 接入 4 个新调试通道输出；VSM 下同样显示 moments 贴图的 R 通道。
+
+### Rationale
+把每一级联阴影贴图单独可视化后，可以快速区分“级联分配/投影”问题与“滤波/融合”问题；统一显示 R 通道可同时覆盖深度图与 VSM moments 贴图，避免模式间调试口径不一致。
+
+### Notes
+- 已执行 `python shaders/glsl/GLTFSampleViewer/compileshaders_dbg.py` 与 `cmake --build build --target GLTFSampleViewer --config Debug`，均通过；工程既有 C4819/C4715/LNK4099 警告未处理。
+
+## 2026-03-11
+
+### Task
+将 `DEBUG_SHADOW_MAP_CASCADE_*` 从 `gltf2_main` 内联调试迁移到全屏三角形 debug pass。
+
+### Changes
+- 在 `SMAAPassResources` 新增阴影级联 debug 描述符集与 `ShadowMapDebugDisplay` 管线（含 pure render pass 变体）。
+- `recordSmaaResolvePass/recordSmaaResolvePassPure` 新增阴影级联通道分支：按 `DEBUG_SHADOW_MAP_CASCADE_0..3` 选择级联，按 `SHADOW_MODE` 在 depth/moments 视图间切换并全屏输出 R 通道。
+- 删除 `gltf2_main.glsl` 中 `DEBUG_SHADOW_MAP_CASCADE_*` 的片元内联分支，并在 debug 背景网格排除列表中加入这 4 个通道；新增 `ShadowMapDebugDisplay.frag` 并加入 `compileshaders.py`。
+
+### Rationale
+把级联阴影图显示放到独立全屏 pass 后，调试路径与 `DEBUG_SMAA_*` 一致，不再依赖每个模型片元的 worldPos 投影，能直接观察贴图本体，定位阴影贴图生成阶段问题更直接。
+
+### Notes
+- 已执行 `python shaders/glsl/GLTFSampleViewer/compileshaders.py` 与 `cmake --build build --target GLTFSampleViewer --config Debug`，均通过；工程既有 C4819/LNK4099 警告未处理。
+
+## 2026-03-11
+
+### Task
+复用阴影贴图调试与 SMAA 调试的全屏显示管线，并修复 CMake 工程中缺失 `debug.hlsl` 的问题。
+
+### Changes
+- 移除 `ShadowMapDebugDisplay` 专用 shader/pipeline，阴影级联调试改为复用 `SMAADebugDisplay` 管线与 render pass。
+- 扩展 `SMAADebugDisplay.frag` 的 push constants 读取 `debugChannel`，在 `DEBUG_SHADOW_MAP_CASCADE_0..3` 时输出采样值 R 通道灰度，其余通道保持原始显示。
+- 调整 `examples/CMakeLists.txt`：把 `shaders/glsl/<example>/*.hlsl` 加入工程并标记 `HEADER_FILE_ONLY`，确保 `debug.hlsl` 出现在 VS 工程里但不会触发 HLSL 编译。
+
+### Rationale
+同一套全屏调试逻辑只维护一份 shader/pipeline 更稳妥，后续扩展 debug channel 时不容易出现两套实现漂移；`debug.hlsl` 作为 GLSL 侧 include 文件应“可见但不编译”，用 `HEADER_FILE_ONLY` 最符合这个定位。
+
+### Notes
+- 已执行 `cmake -S . -B build`、`cmake --build build --config Debug --target GLTFSampleViewer` 与 `python shaders/glsl/GLTFSampleViewer/compileshaders.py`，均通过；工程既有 C4819/LNK4099 警告未处理。
+
+## 2026-03-11
+
+### Task
+在 ImGui 中新增“保存相机/加载相机”，用于保存并恢复当前相机关键参数。
+
+### Changes
+- 在 `Camera1` 新增 `CameraState` 结构，以及 `saveCurrentState(...)` / `loadCurrentState(...)` 接口，覆盖 `position/direction/up/near/far/fov/aspect/exposure`（并保留 `distance/baseDistance`）。
+- `loadCurrentState(...)` 新增方向与上向量到旋转四元数的重建逻辑，并在加载后刷新 UBO。
+- 在 `VulkanGLTFSampleViewer` UI 中新增 `Save Camera` / `Load Camera` 按钮与状态提示，加载成功后会清空 shadow Z 滞后有效标记，避免旧级联缓存影响结果。
+
+### Rationale
+把保存/加载逻辑放在相机模块而不是 UI 层，能确保相机矩阵、透视参数和 GPU 常量缓冲同步更新，降低后续调试时状态不一致风险。
+
+### Notes
+- 已执行 `cmake --build build --config Debug --target GLTFSampleViewer`，编译通过；工程既有 C4819/LNK4099 警告未处理。
+
+## 2026-03-11
+
+### Task
+将相机保存/加载改为“文件浏览 + INI 序列化/反序列化”，交互方式与 `Open Model File...` 一致。
+
+### Changes
+- 在 UI 侧新增 `OpenCameraIniFileDialog` / `SaveCameraIniFileDialog`（Win32），沿用 `OPENFILENAMEW` 弹窗流程选择 `.ini` 文件。
+- 新增 `saveCameraStateToIni` / `loadCameraStateFromIni`，把相机参数按 `[Camera]` 节写入/读出（position/direction/up/near/far/fov/aspect/distance/baseDistance/exposure）。
+- `Save Camera...` / `Load Camera...` 按钮改为文件驱动流程，并记录 `LastCameraFile` 到 `gltfsampleviewer.ini`，加载成功后重置 shadow Z 滞后缓存。
+
+### Rationale
+相机状态调试通常需要跨进程和跨机器复现，落盘为独立 INI 文件比内存槽位更实用；复用现有 Win32 文件对话框风格可减少交互心智负担。
+
+### Notes
+- 已执行 `cmake --build build --config Debug --target GLTFSampleViewer`，编译通过；工程既有 C4819/LNK4099 警告未处理。
+
+## 2026-03-11
+
+### Task
+整理相机保存/加载 UI 逻辑，把按钮内联流程提取为静态函数。
+
+### Changes
+- 新增 `handleSaveCameraToIni(...)` 与 `handleLoadCameraFromIni(...)` 两个静态 helper，封装路径选择、INI 读写和状态提示文本。
+- `OnUpdateUIOverlay` 中 `Save Camera...` / `Load Camera...` 按钮改为调用 helper，保留加载成功后重置 shadow Z 滞后缓存。
+
+### Rationale
+把按钮点击后的流程从 UI 主体抽离后，`OnUpdateUIOverlay` 更易读，且保存/加载路径和错误处理不再重复堆在渲染参数面板代码中。
+
+### Notes
+- 已执行 `cmake --build build --config Debug --target GLTFSampleViewer`，编译通过；工程既有 C4819/LNK4099 警告未处理。

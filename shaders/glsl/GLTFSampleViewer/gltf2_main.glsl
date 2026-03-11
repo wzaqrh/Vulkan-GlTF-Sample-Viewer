@@ -329,6 +329,10 @@ if (USE_PUNCTUAL != 0)
 	
     // Debug views:
     if (DEBUG != DEBUG_NONE &&
+        DEBUG != DEBUG_SHADOW_MAP_CASCADE_0 &&
+        DEBUG != DEBUG_SHADOW_MAP_CASCADE_1 &&
+        DEBUG != DEBUG_SHADOW_MAP_CASCADE_2 &&
+        DEBUG != DEBUG_SHADOW_MAP_CASCADE_3 &&
         DEBUG != DEBUG_SMAA_SCENE &&
         DEBUG != DEBUG_SMAA_EDGE &&
         DEBUG != DEBUG_SMAA_BLEND &&
@@ -385,6 +389,7 @@ if (USE_PUNCTUAL != 0)
         g_finalColor.rgb = l * 0.5 + vec3(0.5);
     }
 	if (DEBUG == DEBUG_SHADOW_CASCADE) g_finalColor.rgb = getDebugShadowCascadeColor(v_Position);
+	if (DEBUG == DEBUG_SHADOW_RESULT) g_finalColor.rgb = getDebugShadowResultColor(v_Position, n);
     
 	if (DEBUG == DEBUG_DIFFUSE) g_finalColor.rgb = f_diffuse;
 	if (DEBUG == DEBUG_UV_0) g_finalColor.rgb = vec3(v_texcoord_0, 0);

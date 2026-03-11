@@ -37,6 +37,21 @@ public:
 class Camera1
 {
 	static constexpr uint32_t kMaxFramesInFlight = gltfviewer::kMaxFramesInFlight;
+public:
+	struct CameraState
+	{
+		glm::vec3 position = glm::vec3(0.0f);
+		glm::vec3 direction = glm::vec3(0.0f, 0.0f, -1.0f);
+		glm::vec3 up = glm::vec3(0.0f, 1.0f, 0.0f);
+		float nearClip = 0.1f;
+		float farClip = 256.0f;
+		float fov = 45.0f;
+		float aspect = 1.0f;
+		float distance = 1.0f;
+		float baseDistance = 1.0f;
+		float exposure = 1.0f;
+	};
+private:
 
 	CameraUniforms params{};
 
@@ -75,6 +90,8 @@ public:
 	void setFrameIndex(uint32_t frameIndex);
 	VkDescriptorSet getDescriptorSet() const;
 	const vks::Buffer& getUniformBuffer() const;
+	bool saveCurrentState(CameraState& outState) const;
+	bool loadCurrentState(const CameraState& state);
 
 	void uploadParams2Gpu();
 	void uploadDescriptorSet2Gpu(std::vector<VkWriteDescriptorSet>& writeParams);

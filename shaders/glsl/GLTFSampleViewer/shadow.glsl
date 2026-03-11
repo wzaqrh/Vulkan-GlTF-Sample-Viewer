@@ -106,6 +106,11 @@ float calculateShadowVSM(vec3 projCoord, float bias, int cascadeIndex)
     return max(lit, pMax);
 }
 
+float calculateShadowSimple(vec3 projCoord, float bias, int cascadeIndex)
+{
+    return sampleShadowCmp(projCoord.xy, projCoord.z - bias, cascadeIndex);
+}
+
 float evaluateCascadeShadow(vec3 worldPos, vec3 normal, vec3 lightDir, int cascadeIndex, out bool valid)
 {
     vec3 projCoord = projectToShadowSpace(worldPos, cascadeIndex);
@@ -120,6 +125,7 @@ float evaluateCascadeShadow(vec3 worldPos, vec3 normal, vec3 lightDir, int casca
 
     valid = true;
     float bias = computeShadowBias(normal, lightDir, projCoord, cascadeIndex);
+    if (SHADOW_MODE == SHADOW_MODE_SIMPLE) return calculateShadowSimple(projCoord, bias, cascadeIndex);
     if (SHADOW_MODE == SHADOW_MODE_PCF) return calculateShadowPCF(projCoord, bias, cascadeIndex);
     if (SHADOW_MODE == SHADOW_MODE_VSM) return calculateShadowVSM(projCoord, bias, cascadeIndex);
     return 1.0;
@@ -143,16 +149,18 @@ float calculateDirectionalShadow(vec3 worldPos, vec3 normal, vec3 lightDir)
     float shadowValue = 1.0;
     bool hasShadow = false;
 
-    for (int cascadeIndex = cascadeIndexBase; cascadeIndex < SHADOW_CASCADE_MAX; ++cascadeIndex)
+    for (int cascadeIndex = cascadeIndexBase; cascadeIndex < cascadeCount; ++cascadeIndex)
     {
-        if (cascadeIndex >= cascadeCount) break;
         bool valid = false;
         float value = evaluateCascadeShadow(worldPos, normal, lightDir, cascadeIndex, valid);
-        if (!valid) continue;
-        shadowValue = value;
-        hasShadow = true;
-        cascadeIndexBase = cascadeIndex;
-        break;
+        if (valid) {
+            shadowValue = value;
+            hasShadow = true;
+            cascadeIndexBase = cascadeIndex;
+        }
+        else {
+            break;
+        }
     }
     if (!hasShadow) return 1.0;
 
@@ -182,4 +190,37 @@ float getShadowCascadeDebugValue(vec3 worldPos)
     int cascadeIndex = selectShadowCascade(worldPos);
     int cascadeCount = clamp(u_ShadowCascadeCount, 1, SHADOW_CASCADE_MAX);
     return float(cascadeIndex + 1) / float(cascadeCount);
+}
+
+float getDirectionalShadowDebugValue(vec3 worldPos, vec3 normal)
+{
+    if (u_ShadowEnabled == 0 || SHADOW_MODE == SHADOW_MODE_NONE) return 1.0;
+
+    int lightCount = clamp(u_LightCount, 0, LIGHT_COUNT);
+    for (int i = 0; i < LIGHT_COUNT; ++i)
+    {
+        if (i >= lightCount) break;
+        if (u_Lights[i].type != LightType_Directional) continue;
+
+        vec3 lightDirection = -u_Lights[i].direction;
+        if (dot(lightDirection, lightDirection) <= 1e-8) continue;
+
+        vec3 l = normalize(lightDirection);
+        return calculateDirectionalShadow(worldPos, normal, l);
+    }
+
+    return 1.0;
+}
+
+float getShadowMapDebugValue(vec3 worldPos, int cascadeIndex)
+{
+    int cascadeCount = clamp(u_ShadowCascadeCount, 1, SHADOW_CASCADE_MAX);
+    if (u_ShadowEnabled == 0) return 0.0;
+    if (cascadeIndex < 0 || cascadeIndex >= cascadeCount) return 0.0;
+
+    vec3 projCoord = projectToShadowSpace(worldPos, cascadeIndex);
+    if (projCoord.x < 0.0 || projCoord.x > 1.0 || projCoord.y < 0.0 || projCoord.y > 1.0) return 0.0;
+    if (projCoord.z < 0.0 || projCoord.z > 1.0) return 0.0;
+
+    return texture(u_ShadowSampler, vec3(projCoord.xy, float(cascadeIndex))).r;
 }

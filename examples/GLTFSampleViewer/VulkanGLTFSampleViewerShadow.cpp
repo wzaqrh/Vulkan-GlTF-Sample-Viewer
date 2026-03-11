@@ -127,6 +127,53 @@ bool intersectsViewDepthRange(const BoundingBox& bbox, const glm::mat4& viewMatr
 	if (!computeViewDepthRange(bbox, viewMatrix, minDepth, maxDepth)) return false;
 	return !(maxDepth < rangeNear || minDepth > rangeFar);
 }
+
+bool buildCascadeProjectionFromCamera(
+	const glm::mat4& cameraProjection,
+	float cascadeNear,
+	float cascadeFar,
+	glm::mat4& outProjection)
+{
+	const float p00 = std::abs(cameraProjection[0][0]);
+	const float p11 = std::abs(cameraProjection[1][1]);
+	if (p00 <= 1e-6f || p11 <= 1e-6f) return false;
+
+	const float aspect = p11 / p00;
+	const float fovY = 2.0f * std::atan(1.0f / p11);
+	outProjection = glm::perspective(fovY, aspect, cascadeNear, cascadeFar);
+	if (cameraProjection[1][1] < 0.0f) outProjection[1][1] *= -1.0f;
+	return true;
+}
+
+bool intersectBoundingBoxes(const BoundingBox& a, const BoundingBox& b, BoundingBox& outBBox)
+{
+	if (!a || !b) return false;
+	outBBox.min = glm::max(a.min, b.min);
+	outBBox.max = glm::min(a.max, b.max);
+	return outBBox.isValid();
+}
+
+bool clipAABBByCascadeFrustumFast(const vks::Frustum& cascadeFrustum, const BoundingBox& objectBox, std::array<glm::vec3, 8>& outCorners)
+{
+	if (!objectBox) return false;
+	if (!cascadeFrustum.checkAABB(objectBox.min, objectBox.max)) return false;
+
+	std::array<glm::vec3, 8> frustumCorners{};
+	if (!cascadeFrustum.getCorners(frustumCorners)) {
+		outCorners = objectBox.corners();
+		return true;
+	}
+
+	BoundingBox frustumBBox;
+	for (const auto& p : frustumCorners) {
+		frustumBBox.merge(p);
+	}
+
+	BoundingBox clippedBBox;
+	if (!intersectBoundingBoxes(objectBox, frustumBBox, clippedBBox)) return false;
+	outCorners = clippedBBox.corners();
+	return true;
+}
 }
 
 bool ShadowPassResources::createDepthImage(VkDevice device, vks::VulkanDevice* vulkanDevice, VkFormat depthFormat)
@@ -332,64 +379,79 @@ bool ShadowPassResources::createRenderPass(VkDevice device, VkFormat depthFormat
 {
 	assert(device);
 
-	std::array<VkAttachmentDescription, 2> attachments{};
-	attachments[0].format = momentsFormat;
-	attachments[0].samples = VK_SAMPLE_COUNT_1_BIT;
-	attachments[0].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-	attachments[0].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-	attachments[0].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-	attachments[0].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-	attachments[0].initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-	attachments[0].finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+	auto createShadowRenderPass = [&](VkAttachmentLoadOp colorLoadOp, VkAttachmentLoadOp depthLoadOp, VkImageLayout initialColorLayout, VkImageLayout initialDepthLayout, VkRenderPass& outRenderPass) {
+		std::array<VkAttachmentDescription, 2> attachments{};
+		attachments[0].format = momentsFormat;
+		attachments[0].samples = VK_SAMPLE_COUNT_1_BIT;
+		attachments[0].loadOp = colorLoadOp;
+		attachments[0].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+		attachments[0].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+		attachments[0].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+		attachments[0].initialLayout = initialColorLayout;
+		attachments[0].finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 
-	attachments[1].format = depthFormat;
-	attachments[1].samples = VK_SAMPLE_COUNT_1_BIT;
-	attachments[1].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-	attachments[1].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-	attachments[1].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-	attachments[1].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-	attachments[1].initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-	attachments[1].finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+		attachments[1].format = depthFormat;
+		attachments[1].samples = VK_SAMPLE_COUNT_1_BIT;
+		attachments[1].loadOp = depthLoadOp;
+		attachments[1].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+		attachments[1].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+		attachments[1].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+		attachments[1].initialLayout = initialDepthLayout;
+		attachments[1].finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
 
-	VkAttachmentReference colorRef{};
-	colorRef.attachment = 0;
-	colorRef.layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+		VkAttachmentReference colorRef{};
+		colorRef.attachment = 0;
+		colorRef.layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
 
-	VkAttachmentReference depthRef{};
-	depthRef.attachment = 1;
-	depthRef.layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+		VkAttachmentReference depthRef{};
+		depthRef.attachment = 1;
+		depthRef.layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
 
-	VkSubpassDescription subpass{};
-	subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
-	subpass.colorAttachmentCount = 1;
-	subpass.pColorAttachments = &colorRef;
-	subpass.pDepthStencilAttachment = &depthRef;
+		VkSubpassDescription subpass{};
+		subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+		subpass.colorAttachmentCount = 1;
+		subpass.pColorAttachments = &colorRef;
+		subpass.pDepthStencilAttachment = &depthRef;
 
-	std::array<VkSubpassDependency, 2> dependencies{};
-	dependencies[0].srcSubpass = VK_SUBPASS_EXTERNAL;
-	dependencies[0].dstSubpass = 0;
-	dependencies[0].srcStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
-	dependencies[0].dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
-	dependencies[0].srcAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
-	dependencies[0].dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
-	dependencies[0].dependencyFlags = VK_DEPENDENCY_BY_REGION_BIT;
+		std::array<VkSubpassDependency, 2> dependencies{};
+		dependencies[0].srcSubpass = VK_SUBPASS_EXTERNAL;
+		dependencies[0].dstSubpass = 0;
+		dependencies[0].srcStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+		dependencies[0].dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+		dependencies[0].srcAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+		dependencies[0].dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+		dependencies[0].dependencyFlags = VK_DEPENDENCY_BY_REGION_BIT;
 
-	dependencies[1].srcSubpass = 0;
-	dependencies[1].dstSubpass = VK_SUBPASS_EXTERNAL;
-	dependencies[1].srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
-	dependencies[1].dstStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
-	dependencies[1].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
-	dependencies[1].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-	dependencies[1].dependencyFlags = VK_DEPENDENCY_BY_REGION_BIT;
+		dependencies[1].srcSubpass = 0;
+		dependencies[1].dstSubpass = VK_SUBPASS_EXTERNAL;
+		dependencies[1].srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+		dependencies[1].dstStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+		dependencies[1].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+		dependencies[1].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+		dependencies[1].dependencyFlags = VK_DEPENDENCY_BY_REGION_BIT;
 
-	VkRenderPassCreateInfo renderPassInfo = vks::initializers::renderPassCreateInfo();
-	renderPassInfo.attachmentCount = static_cast<uint32_t>(attachments.size());
-	renderPassInfo.pAttachments = attachments.data();
-	renderPassInfo.subpassCount = 1;
-	renderPassInfo.pSubpasses = &subpass;
-	renderPassInfo.dependencyCount = static_cast<uint32_t>(dependencies.size());
-	renderPassInfo.pDependencies = dependencies.data();
-	VK_CHECK_RESULT(vkCreateRenderPass(device, &renderPassInfo, nullptr, &renderPass));
+		VkRenderPassCreateInfo renderPassInfo = vks::initializers::renderPassCreateInfo();
+		renderPassInfo.attachmentCount = static_cast<uint32_t>(attachments.size());
+		renderPassInfo.pAttachments = attachments.data();
+		renderPassInfo.subpassCount = 1;
+		renderPassInfo.pSubpasses = &subpass;
+		renderPassInfo.dependencyCount = static_cast<uint32_t>(dependencies.size());
+		renderPassInfo.pDependencies = dependencies.data();
+		VK_CHECK_RESULT(vkCreateRenderPass(device, &renderPassInfo, nullptr, &outRenderPass));
+	};
+
+	createShadowRenderPass(
+		VK_ATTACHMENT_LOAD_OP_CLEAR,
+		VK_ATTACHMENT_LOAD_OP_CLEAR,
+		VK_IMAGE_LAYOUT_UNDEFINED,
+		VK_IMAGE_LAYOUT_UNDEFINED,
+		opaqueRenderPass);
+	createShadowRenderPass(
+		VK_ATTACHMENT_LOAD_OP_LOAD,
+		VK_ATTACHMENT_LOAD_OP_LOAD,
+		VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+		VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,
+		cutoutRenderPass);
 	return true;
 }
 
@@ -447,7 +509,7 @@ bool ShadowPassResources::createBlurRenderPass(VkDevice device)
 bool ShadowPassResources::createFramebuffers(VkDevice device)
 {
 	assert(device);
-	assert(renderPass);
+	assert(opaqueRenderPass);
 
 	for (uint32_t i = 0; i < SHADOW_CASCADE_MAX; ++i) {
 		std::array<VkImageView, 2> attachments = {
@@ -455,7 +517,7 @@ bool ShadowPassResources::createFramebuffers(VkDevice device)
 			depthLayerViews[i]
 		};
 		VkFramebufferCreateInfo frameBufferCI = vks::initializers::framebufferCreateInfo();
-		frameBufferCI.renderPass = renderPass;
+		frameBufferCI.renderPass = opaqueRenderPass;
 		frameBufferCI.attachmentCount = static_cast<uint32_t>(attachments.size());
 		frameBufferCI.pAttachments = attachments.data();
 		frameBufferCI.width = mapSize;
@@ -599,7 +661,8 @@ bool ShadowPassResources::createPipeline(
 {
 	assert(device);
 	assert(pipelineLayout);
-	assert(renderPass);
+	assert(opaqueRenderPass);
+	assert(cutoutRenderPass);
 	assert(shaderMgr);
 	assert(model);
 
@@ -637,7 +700,7 @@ bool ShadowPassResources::createPipeline(
 	}
 	VkSpecializationInfo specInfo = vks::initializers::specializationInfo(constantEntries, constantValue.byteSize(), constantValue.data());
 
-	VkGraphicsPipelineCreateInfo pipelineCI = vks::initializers::pipelineCreateInfo(pipelineLayout, renderPass, 0);
+	VkGraphicsPipelineCreateInfo pipelineCI = vks::initializers::pipelineCreateInfo(pipelineLayout, opaqueRenderPass, 0);
 	pipelineCI.pVertexInputState = &vertexInputStateCI;
 	pipelineCI.pInputAssemblyState = &inputAssemblyStateCI;
 	pipelineCI.pRasterizationState = &rasterizationStateCI;
@@ -647,20 +710,21 @@ bool ShadowPassResources::createPipeline(
 	pipelineCI.pDepthStencilState = &depthStencilStateCI;
 	pipelineCI.pDynamicState = &dynamicStateCI;
 
-	auto createShadowPipeline = [&](const char* vertName, const char* fragName, VkPipeline& outPipeline) -> bool {
+	auto createShadowPipeline = [&](VkRenderPass renderPass, const char* vertName, const char* fragName, VkPipeline& outPipeline) -> bool {
 		std::array<VkPipelineShaderStageCreateInfo, 2> shaderStages = {
 			shaderMgr->loadShaderStage(vertName, shaderMacros),
 			shaderMgr->loadShaderStage(fragName, shaderMacros)
 		};
 		shaderStages[0].pSpecializationInfo = &specInfo;
 		shaderStages[1].pSpecializationInfo = &specInfo;
+		pipelineCI.renderPass = renderPass;
 		pipelineCI.stageCount = static_cast<uint32_t>(shaderStages.size());
 		pipelineCI.pStages = shaderStages.data();
 		return vkCreateGraphicsPipelines(device, pipelineCache, 1, &pipelineCI, nullptr, &outPipeline) == VK_SUCCESS;
 	};
 
-	if (!createShadowPipeline("shadow_caster.vert", "shadow_caster.frag", pipeline)) return false;
-	if (!createShadowPipeline("shadow_cutout.vert", "shadow_cutout.frag", cutoutPipeline)) return false;
+	if (!createShadowPipeline(opaqueRenderPass, "shadow_caster.vert", "shadow_caster.frag", pipeline)) return false;
+	if (!createShadowPipeline(cutoutRenderPass, "shadow_cutout.vert", "shadow_cutout.frag", cutoutPipeline)) return false;
 	return true;
 }
 
@@ -728,7 +792,8 @@ void ShadowPassResources::applyDebugLabels(GLTFDebugLabelHelper* debugLabel) con
 {
 	if (!debugLabel) return;
 
-	debugLabel->setRenderPass(renderPass, "ShadowPass.RenderPass");
+	debugLabel->setRenderPass(opaqueRenderPass, "ShadowPass.Opaque.RenderPass");
+	debugLabel->setRenderPass(cutoutRenderPass, "ShadowPass.Cutout.RenderPass");
 	debugLabel->setImage(depthImage, "ShadowPass.Depth.Image");
 	debugLabel->setImageView(depthArrayView, "ShadowPass.Depth.ArrayView");
 	debugLabel->setImage(momentsImage, "ShadowPass.Moments.Image");
@@ -796,7 +861,8 @@ void ShadowPassResources::destroy(VkDevice device, VkDescriptorPool descriptorPo
 	vkSafeDestroyPipeline(device, pipeline);
 	vkSafeDestroyPipeline(device, cutoutPipeline);
 	vkSafeDestroyPipelineLayout(device, pipelineLayout);
-	vkSafeDestroyRenderPass(device, renderPass);
+	vkSafeDestroyRenderPass(device, opaqueRenderPass);
+	vkSafeDestroyRenderPass(device, cutoutRenderPass);
 	vkSafeDestroySampler(device, depthSampler);
 	for (auto& view : depthLayerViews) {
 		vkSafeDestroyImageView(device, view);
@@ -902,50 +968,71 @@ void VulkanGLTFSampleViewer::updateShadowCamera()
 	}
 	if (glm::length(lightDir) < 1e-5f) lightDir = glm::normalize(glm::vec3(-0.6f, -1.0f, -0.2f));
 
-	vks::Frustum cameraFrustum;
-	cameraFrustum.update(userCamera_->getViewProjectionMatrix());
 	std::vector<BoundingBox> visibleObjectBoxes;
-	visibleObjectBoxes.reserve(sceneModels_.size());
+	vks::Frustum cameraFrustum(userCamera_->getViewProjectionMatrix());
 	for (const auto& modelHandle : sceneModels_) {
-		if (!modelHandle) continue;
-		const BoundingBox worldBBox = modelHandle->getWorldBBox().transform(modelHandle->rootTransform_);
-		if (!worldBBox) continue;
-		if (!cameraFrustum.checkAABB(worldBBox.min, worldBBox.max)) continue;
-		visibleObjectBoxes.push_back(worldBBox);
+		if (modelHandle) {
+			const BoundingBox worldBBox = modelHandle->getWorldBBox().transform(modelHandle->rootTransform_);
+			if (worldBBox && cameraFrustum.checkAABB(worldBBox.min, worldBBox.max)) {
+				visibleObjectBoxes.push_back(worldBBox);
+			}
+		}
 	}
+#if 0
 	if (visibleObjectBoxes.empty()) {
 		const BoundingBox sceneBBox = getSceneBoundingBox();
 		if (sceneBBox) visibleObjectBoxes.push_back(sceneBBox);
 	}
+#endif
 	if (visibleObjectBoxes.empty()) return;
 
 	const glm::mat4 viewMatrix = userCamera_->getViewMatrix();
+	const glm::mat4 cameraProjection = userCamera_->getProjectionMatrix();
 	const glm::vec3 upRef = (std::abs(glm::dot(lightDir, glm::vec3(0.0f, 1.0f, 0.0f))) > 0.99f)
 		? glm::vec3(1.0f, 0.0f, 0.0f)
 		: glm::vec3(0.0f, 1.0f, 0.0f);
-
 	for (uint32_t cascadeIndex = 0; cascadeIndex < cascadeCount; ++cascadeIndex) {
 		const float cascadeNear = (cascadeIndex == 0) ? nearClip : cascadeSplits[cascadeIndex - 1];
 		const float cascadeFar = cascadeSplits[cascadeIndex];
+		glm::mat4 cascadeProjection{};
+		if (!buildCascadeProjectionFromCamera(cameraProjection, cascadeNear, cascadeFar, cascadeProjection)) continue;
+		vks::Frustum cascadeFrustum(cascadeProjection * viewMatrix);
 
 		std::vector<glm::vec3> receiverPoints;
 		receiverPoints.reserve(visibleObjectBoxes.size() * 8);
+	#if GLTF_SHADOW_CASCADE_CLIP_MODE == GLTF_SHADOW_CASCADE_CLIP_MODE_PRECISE
+		std::vector<glm::vec3> clippedPoints;
+		clippedPoints.reserve(64);
+	#else
+		std::array<glm::vec3, 8> clippedCorners{};
+	#endif
 		for (const auto& box : visibleObjectBoxes) {
 			if (!intersectsViewDepthRange(box, viewMatrix, cascadeNear, cascadeFar)) continue;
-			const auto corners = box.corners();
-			receiverPoints.insert(receiverPoints.end(), corners.begin(), corners.end());
+		#if GLTF_SHADOW_CASCADE_CLIP_MODE == GLTF_SHADOW_CASCADE_CLIP_MODE_PRECISE
+			clippedPoints.clear();
+			if (!cascadeFrustum.clipAABB(box.min, box.max, clippedPoints)) continue;
+			receiverPoints.insert(receiverPoints.end(), clippedPoints.begin(), clippedPoints.end());
+		#else
+			if (!clipAABBByCascadeFrustumFast(cascadeFrustum, box, clippedCorners)) continue;
+			receiverPoints.insert(receiverPoints.end(), clippedCorners.begin(), clippedCorners.end());
+		#endif
 		}
+	#if 0
 		if (receiverPoints.empty()) {
 			for (const auto& box : visibleObjectBoxes) {
 				const auto corners = box.corners();
 				receiverPoints.insert(receiverPoints.end(), corners.begin(), corners.end());
 			}
 		}
+	#endif
 		if (receiverPoints.empty()) continue;
 
 		BoundingBox receiverBBox;
-		for (const auto& p : receiverPoints) receiverBBox.merge(p);
+		for (const auto& p : receiverPoints) {
+			receiverBBox.merge(p);
+		}
 		const glm::vec3 receiverCenter = receiverBBox.center();
+		
 		float receiverRadius = 0.0f;
 		for (const auto& p : receiverPoints) {
 			receiverRadius = std::max(receiverRadius, glm::length(p - receiverCenter));
@@ -982,7 +1069,8 @@ void VulkanGLTFSampleViewer::updateShadowCamera()
 				shadowPass_.zNearDepthByCascade[cascadeIndex],
 				shadowPass_.zFarDepthByCascade[cascadeIndex],
 				stabilizedNearDepth, stabilizedFarDepth);
-		} else {
+		} 
+		else {
 			shadowPass_.zHysteresisValidByCascade[cascadeIndex] = false;
 			shadowPass_.zNearDepthByCascade[cascadeIndex] = candidateNearDepth;
 			shadowPass_.zFarDepthByCascade[cascadeIndex] = candidateFarDepth;
@@ -1107,10 +1195,10 @@ void VulkanGLTFSampleViewer::recordVsmBlurPass(VkCommandBuffer cmd)
 	}
 }
 
-void VulkanGLTFSampleViewer::recordShadowCasterPass(VkCommandBuffer cmd, std::vector<SceneDrawBatch>& sceneBatches)
+void VulkanGLTFSampleViewer::recordShadowOpaqueCasterPass(VkCommandBuffer cmd, std::vector<SceneDrawBatch>& sceneBatches)
 {
 	TIMEPROFILE_SCOPE_INTERVAL("Shadow.CasterPass");
-	if (!shadowPass_.pipeline || !shadowPass_.cutoutPipeline || !shadowPass_.pipelineLayout || !shadowPass_.renderPass) return;
+	if (!shadowPass_.pipeline || !shadowPass_.pipelineLayout || !shadowPass_.opaqueRenderPass) return;
 
 	updateShadowCamera();
 
@@ -1119,40 +1207,8 @@ void VulkanGLTFSampleViewer::recordShadowCasterPass(VkCommandBuffer cmd, std::ve
 		gpuDrivenEnabled_ &&
 		gpuDrivenResources_ &&
 		gpuDrivenResources_->isReady() &&
-		gpuDrivenResources_->hasDrawableInstances(frameIndex) &&
-		gpuDrivenResources_->getShadowGraphicsPipeline(true) != VK_NULL_HANDLE;
-
-#if !GLTF_RG_USE_PURE_MAINSCENE_PASS
-	if (useGpuDrivenOpaque) {
-		VkBuffer indirectBuffer = gpuDrivenResources_->getShadowIndirectCmdBuffer(frameIndex);
-		VkBuffer drawCountBuffer = gpuDrivenResources_->getShadowDrawCountBuffer(frameIndex);
-		if (indirectBuffer && drawCountBuffer) {
-			std::array<VkBufferMemoryBarrier, 2> barriers{};
-			barriers[0] = vks::initializers::bufferMemoryBarrier();
-			barriers[0].srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
-			barriers[0].dstAccessMask = VK_ACCESS_INDIRECT_COMMAND_READ_BIT;
-			barriers[0].buffer = indirectBuffer;
-			barriers[0].offset = 0;
-			barriers[0].size = VK_WHOLE_SIZE;
-
-			barriers[1] = vks::initializers::bufferMemoryBarrier();
-			barriers[1].srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
-			barriers[1].dstAccessMask = VK_ACCESS_INDIRECT_COMMAND_READ_BIT;
-			barriers[1].buffer = drawCountBuffer;
-			barriers[1].offset = 0;
-			barriers[1].size = VK_WHOLE_SIZE;
-
-			vkCmdPipelineBarrier(
-				cmd,
-				VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-				VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,
-				0,
-				0, nullptr,
-				static_cast<uint32_t>(barriers.size()), barriers.data(),
-				0, nullptr);
-		}
-	}
-#endif
+		gpuDrivenResources_->getShadowGraphicsPipeline(GpuDrivenDrawQueue::Opaque) != VK_NULL_HANDLE &&
+		gpuDrivenResources_->getShadowMaxDrawCount(frameIndex, GpuDrivenDrawQueue::Opaque) > 0;
 
 	const uint32_t cascadeCount = std::clamp(shadowPass_.cascadeCount, 1u, uint32_t(SHADOW_CASCADE_MAX));
 	const VkViewport viewport = vks::initializers::viewport(
@@ -1170,7 +1226,7 @@ void VulkanGLTFSampleViewer::recordShadowCasterPass(VkCommandBuffer cmd, std::ve
 		clearValues[1].depthStencil = { 1.0f, 0 };
 
 		VkRenderPassBeginInfo renderPassBeginInfo = vks::initializers::renderPassBeginInfo();
-		renderPassBeginInfo.renderPass = shadowPass_.renderPass;
+		renderPassBeginInfo.renderPass = shadowPass_.opaqueRenderPass;
 		renderPassBeginInfo.renderArea.offset = { 0, 0 };
 		renderPassBeginInfo.renderArea.extent = { shadowPass_.mapSize, shadowPass_.mapSize };
 		renderPassBeginInfo.clearValueCount = static_cast<uint32_t>(clearValues.size());
@@ -1185,10 +1241,10 @@ void VulkanGLTFSampleViewer::recordShadowCasterPass(VkCommandBuffer cmd, std::ve
 
 			if (useGpuDrivenOpaque && enviroment_ && lightMgr_) {
 				VkDescriptorSet gdrDescriptorSet = gpuDrivenResources_->getGraphicsDescriptorSet(frameIndex);
-				VkPipeline gdrShadowPipeline = gpuDrivenResources_->getShadowGraphicsPipeline(true);
-				VkBuffer indirectBuffer = gpuDrivenResources_->getShadowIndirectCmdBuffer(frameIndex);
-				VkBuffer drawCountBuffer = gpuDrivenResources_->getShadowDrawCountBuffer(frameIndex);
-				const uint32_t maxDrawCount = gpuDrivenResources_->getShadowMaxDrawCount(frameIndex);
+				VkPipeline gdrShadowPipeline = gpuDrivenResources_->getShadowGraphicsPipeline(GpuDrivenDrawQueue::Opaque);
+				VkBuffer indirectBuffer = gpuDrivenResources_->getShadowIndirectCmdBuffer(frameIndex, GpuDrivenDrawQueue::Opaque);
+				VkBuffer drawCountBuffer = gpuDrivenResources_->getShadowDrawCountBuffer(frameIndex, GpuDrivenDrawQueue::Opaque);
+				const uint32_t maxDrawCount = gpuDrivenResources_->getShadowMaxDrawCount(frameIndex, GpuDrivenDrawQueue::Opaque);
 				if (gdrDescriptorSet && gdrShadowPipeline && indirectBuffer && drawCountBuffer && maxDrawCount > 0) {
 					std::array<VkDescriptorSet, 4> descriptorSets = {
 						enviroment_->getDescriptorSet(),
@@ -1207,7 +1263,7 @@ void VulkanGLTFSampleViewer::recordShadowCasterPass(VkCommandBuffer cmd, std::ve
 						descriptorSets.data(),
 						0,
 						nullptr);
-					if (debugLabel_) debugLabel_->beginCmdLabel(cmd, "ShadowPass.Draw.GpuDrivenIndirectCount");
+					if (debugLabel_) debugLabel_->beginCmdLabel(cmd, "ShadowOpaquePass.Draw.GpuDrivenIndirectCount");
 					vkCmdDrawIndirectCount(
 						cmd,
 						indirectBuffer,
@@ -1240,30 +1296,128 @@ void VulkanGLTFSampleViewer::recordShadowCasterPass(VkCommandBuffer cmd, std::ve
 				vkCmdBindVertexBuffers(cmd, 0, 1, &geometry->vertexBuffer.buffer, offsets);
 				vkCmdBindIndexBuffer(cmd, geometry->indexBuffer.buffer, 0, VK_INDEX_TYPE_UINT32);
 
-				const bool drawOpaqueInLegacy = (!useGpuDrivenOpaque) || batch.model->hasSkin();
-				if (drawOpaqueInLegacy) {
-					if (!batch.drawables.opaqueQueue_.empty()) {
-						bindShadowPipeline(shadowPass_.pipeline);
-						for (auto& drawable : batch.drawables.opaqueQueue_) drawable.draw(cmd, shadowPass_.pipelineLayout);
-					}
-					if (!batch.drawables.cutoutQueue_.empty()) {
-						bindShadowPipeline(shadowPass_.cutoutPipeline);
-						for (auto& drawable : batch.drawables.cutoutQueue_) drawable.draw(cmd, shadowPass_.pipelineLayout);
-					}
-				}
-
-				const bool drawTransparentInLegacy = (!useGpuDrivenOpaque) || batch.model->hasSkin();
-				if (drawTransparentInLegacy) {
-					if (!batch.drawables.transmissionQueue_.empty() || !batch.drawables.transparentQueue_.empty()) {
-						bindShadowPipeline(shadowPass_.pipeline);
-					}
-					for (auto& drawable : batch.drawables.transmissionQueue_) drawable.draw(cmd, shadowPass_.pipelineLayout);
-					for (auto& drawable : batch.drawables.transparentQueue_) drawable.draw(cmd, shadowPass_.pipelineLayout);
-				}
+				if (!batch.model->hasSkin()) continue;
+				if (batch.drawables.opaqueQueue_.empty()) continue;
+				bindShadowPipeline(shadowPass_.pipeline);
+				for (auto& drawable : batch.drawables.opaqueQueue_) drawable.draw(cmd, shadowPass_.pipelineLayout);
 			}
 		}
 		vkCmdEndRenderPass(cmd);
 		if (debugLabel_) debugLabel_->endCmdLabel(cmd);
 	}
+}
 
+void VulkanGLTFSampleViewer::recordShadowCutoutCasterPass(VkCommandBuffer cmd, std::vector<SceneDrawBatch>& sceneBatches)
+{
+	TIMEPROFILE_SCOPE_INTERVAL("Shadow.CutoutCasterPass");
+	if (!shadowPass_.cutoutPipeline || !shadowPass_.pipelineLayout || !shadowPass_.cutoutRenderPass) return;
+
+	updateShadowCamera();
+
+	const uint32_t frameIndex = rgFrameIndex_;
+	const bool useGpuDrivenCutout =
+		gpuDrivenEnabled_ &&
+		gpuDrivenResources_ &&
+		gpuDrivenResources_->isReady() &&
+		gpuDrivenResources_->getShadowGraphicsPipeline(GpuDrivenDrawQueue::Cutout) != VK_NULL_HANDLE &&
+		gpuDrivenResources_->getShadowMaxDrawCount(frameIndex, GpuDrivenDrawQueue::Cutout) > 0;
+
+	const uint32_t cascadeCount = std::clamp(shadowPass_.cascadeCount, 1u, uint32_t(SHADOW_CASCADE_MAX));
+	const VkViewport viewport = vks::initializers::viewport(
+		static_cast<float>(shadowPass_.mapSize),
+		static_cast<float>(shadowPass_.mapSize),
+		0.0f, 1.0f);
+	const VkRect2D scissor = vks::initializers::rect2D(shadowPass_.mapSize, shadowPass_.mapSize, 0, 0);
+
+	for (uint32_t cascadeIndex = 0; cascadeIndex < cascadeCount; ++cascadeIndex) {
+		if (!shadowPass_.framebuffers[cascadeIndex]) continue;
+		if (!shadowPass_.cameraDescriptorSets[rgFrameIndex_][cascadeIndex]) continue;
+
+		std::array<VkClearValue, 2> clearValues{};
+		clearValues[0].color = { { 1.0f, 1.0f, 0.0f, 0.0f } };
+		clearValues[1].depthStencil = { 1.0f, 0 };
+
+		VkRenderPassBeginInfo renderPassBeginInfo = vks::initializers::renderPassBeginInfo();
+		renderPassBeginInfo.renderPass = shadowPass_.cutoutRenderPass;
+		renderPassBeginInfo.renderArea.offset = { 0, 0 };
+		renderPassBeginInfo.renderArea.extent = { shadowPass_.mapSize, shadowPass_.mapSize };
+		renderPassBeginInfo.clearValueCount = static_cast<uint32_t>(clearValues.size());
+		renderPassBeginInfo.pClearValues = clearValues.data();
+		renderPassBeginInfo.framebuffer = shadowPass_.framebuffers[cascadeIndex];
+
+		if (debugLabel_) debugLabel_->beginCmdLabel(cmd, "ShadowCutoutPass.Cascade." + std::to_string(cascadeIndex));
+		vkCmdBeginRenderPass(cmd, &renderPassBeginInfo, VK_SUBPASS_CONTENTS_INLINE);
+		{
+			vkCmdSetViewport(cmd, 0, 1, &viewport);
+			vkCmdSetScissor(cmd, 0, 1, &scissor);
+
+			if (useGpuDrivenCutout && enviroment_ && lightMgr_) {
+				VkDescriptorSet gdrDescriptorSet = gpuDrivenResources_->getGraphicsDescriptorSet(frameIndex);
+				VkPipeline gdrShadowPipeline = gpuDrivenResources_->getShadowGraphicsPipeline(GpuDrivenDrawQueue::Cutout);
+				VkBuffer indirectBuffer = gpuDrivenResources_->getShadowIndirectCmdBuffer(frameIndex, GpuDrivenDrawQueue::Cutout);
+				VkBuffer drawCountBuffer = gpuDrivenResources_->getShadowDrawCountBuffer(frameIndex, GpuDrivenDrawQueue::Cutout);
+				const uint32_t maxDrawCount = gpuDrivenResources_->getShadowMaxDrawCount(frameIndex, GpuDrivenDrawQueue::Cutout);
+				if (gdrDescriptorSet && gdrShadowPipeline && indirectBuffer && drawCountBuffer && maxDrawCount > 0) {
+					std::array<VkDescriptorSet, 4> descriptorSets = {
+						enviroment_->getDescriptorSet(),
+						shadowPass_.cameraDescriptorSets[rgFrameIndex_][cascadeIndex],
+						lightMgr_->getDescriptorSet(),
+						gdrDescriptorSet
+					};
+
+					vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, gdrShadowPipeline);
+					vkCmdBindDescriptorSets(
+						cmd,
+						VK_PIPELINE_BIND_POINT_GRAPHICS,
+						gpuDrivenResources_->getGraphicsPipelineLayout(),
+						ENVIROMENT_SET,
+						static_cast<uint32_t>(descriptorSets.size()),
+						descriptorSets.data(),
+						0,
+						nullptr);
+					if (debugLabel_) debugLabel_->beginCmdLabel(cmd, "ShadowCutoutPass.Draw.GpuDrivenIndirectCount");
+					vkCmdDrawIndirectCount(
+						cmd,
+						indirectBuffer,
+						0,
+						drawCountBuffer,
+						0,
+						maxDrawCount,
+						static_cast<uint32_t>(gpuDrivenResources_->getIndirectCmdStride()));
+					if (debugLabel_) debugLabel_->endCmdLabel(cmd);
+				}
+			}
+
+			if (!useGpuDrivenCutout) {
+				vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, shadowPass_.cutoutPipeline);
+				vkCmdBindDescriptorSets(
+					cmd,
+					VK_PIPELINE_BIND_POINT_GRAPHICS,
+					shadowPass_.pipelineLayout,
+					CAMERA_SET, 1, &shadowPass_.cameraDescriptorSets[rgFrameIndex_][cascadeIndex],
+					0, nullptr);
+			}
+
+			for (auto& batch : sceneBatches) {
+				if (!batch.model || batch.model->hasSkin()) continue;
+				if (batch.drawables.cutoutQueue_.empty()) continue;
+				if (useGpuDrivenCutout) continue;
+
+				const Geometry* geometry = batch.model->geometry_.get();
+				if (!geometry) continue;
+				VkDeviceSize offsets[1] = { 0 };
+				vkCmdBindVertexBuffers(cmd, 0, 1, &geometry->vertexBuffer.buffer, offsets);
+				vkCmdBindIndexBuffer(cmd, geometry->indexBuffer.buffer, 0, VK_INDEX_TYPE_UINT32);
+				for (auto& drawable : batch.drawables.cutoutQueue_) drawable.draw(cmd, shadowPass_.pipelineLayout);
+			}
+		}
+		vkCmdEndRenderPass(cmd);
+		if (debugLabel_) debugLabel_->endCmdLabel(cmd);
+	}
+}
+
+void VulkanGLTFSampleViewer::recordShadowCasterPass(VkCommandBuffer cmd, std::vector<SceneDrawBatch>& sceneBatches)
+{
+	recordShadowOpaqueCasterPass(cmd, sceneBatches);
+	recordShadowCutoutCasterPass(cmd, sceneBatches);
 }

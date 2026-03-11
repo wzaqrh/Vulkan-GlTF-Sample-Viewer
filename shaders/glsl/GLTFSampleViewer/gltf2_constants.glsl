@@ -8,6 +8,7 @@ layout(constant_id = 0) const int TONEMAP = 1;
 #define SHADOW_MODE_NONE 0
 #define SHADOW_MODE_PCF 1
 #define SHADOW_MODE_VSM 2
+#define SHADOW_MODE_SIMPLE 3
 #define SHADOW_PCF_QUALITY_LOW 0
 #define SHADOW_PCF_QUALITY_MEDIUM 1
 #define SHADOW_PCF_QUALITY_HIGH 2

@@ -1,6 +1,35 @@
 #include "Camera.h"
 #include "GltfReadUtils.h"
+#include <algorithm>
 #include <glm/gtx/matrix_decompose.hpp>
+
+namespace
+{
+bool buildRotationFromDirectionUp(const glm::vec3& directionInput, const glm::vec3& upInput, glm::quat& outRotation)
+{
+	glm::vec3 direction = directionInput;
+	if (glm::length(direction) <= 1e-6f) return false;
+	direction = glm::normalize(direction);
+
+	glm::vec3 up = upInput;
+	if (glm::length(up) <= 1e-6f) up = glm::vec3(0.0f, 1.0f, 0.0f);
+	else up = glm::normalize(up);
+
+	if (std::abs(glm::dot(direction, up)) > 0.999f) {
+		up = (std::abs(direction.y) < 0.999f) ? glm::vec3(0.0f, 1.0f, 0.0f) : glm::vec3(1.0f, 0.0f, 0.0f);
+	}
+
+	const glm::vec3 forward = -direction;
+	glm::vec3 right = glm::cross(up, forward);
+	if (glm::length(right) <= 1e-6f) return false;
+	right = glm::normalize(right);
+	const glm::vec3 upOrtho = glm::normalize(glm::cross(forward, right));
+
+	const glm::mat3 basis(right, upOrtho, forward);
+	outRotation = glm::normalize(glm::quat_cast(basis));
+	return true;
+}
+}
 
 /**
  * CameraEx
@@ -252,6 +281,50 @@ VkDescriptorSet Camera1::getDescriptorSet() const
 const vks::Buffer& Camera1::getUniformBuffer() const
 {
 	return uniformBuffers_[frameIndex_];
+}
+
+bool Camera1::saveCurrentState(CameraState& outState) const
+{
+	if (cameraList_.empty()) return false;
+	const auto& cam = cameraList_[cameraIndex_];
+	outState.position = cam.getPosition();
+	outState.direction = cam.getLookDirection();
+	outState.up = cam.getUp();
+	outState.nearClip = cam.getNearClip();
+	outState.farClip = cam.getFarClip();
+	outState.fov = cam.getFov();
+	outState.aspect = cam.getAspect();
+	outState.distance = cam.distance_;
+	outState.baseDistance = cam.baseDistance_;
+	outState.exposure = Exposure;
+	return true;
+}
+
+bool Camera1::loadCurrentState(const CameraState& state)
+{
+	if (cameraList_.empty()) return false;
+	auto& cam = cameraList_[cameraIndex_];
+
+	glm::quat rotation{};
+	if (!buildRotationFromDirectionUp(state.direction, state.up, rotation)) return false;
+
+	const float nearClip = std::max(0.0001f, state.nearClip);
+	const float farClip = std::max(nearClip + 0.0001f, state.farClip);
+	const float fov = std::clamp(state.fov, 1.0f, 179.0f);
+	const float aspect = std::max(0.0001f, state.aspect);
+
+	cam.setRotation(rotation);
+	cam.setPosition(state.position);
+	cam.setPerspective(fov, aspect, nearClip, farClip);
+	cam.distance_ = std::max(0.0001f, state.distance);
+	cam.baseDistance_ = std::max(0.0001f, state.baseDistance);
+	const glm::vec3 euler = glm::eulerAngles(rotation);
+	cam.rotAround_.x = euler.x;
+	cam.rotAround_.y = euler.y;
+	Exposure = std::max(0.0001f, state.exposure);
+
+	uploadParams2Gpu();
+	return true;
 }
 
 void Camera1::uploadParams2Gpu()

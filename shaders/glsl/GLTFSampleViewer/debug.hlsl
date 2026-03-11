@@ -51,6 +51,11 @@
 #define DEBUG_VECTOR_V 130
 #define DEBUG_VECTOR_L 131
 #define DEBUG_SHADOW_CASCADE 132
+#define DEBUG_SHADOW_RESULT 133
+#define DEBUG_SHADOW_MAP_CASCADE_0 134
+#define DEBUG_SHADOW_MAP_CASCADE_1 135
+#define DEBUG_SHADOW_MAP_CASCADE_2 136
+#define DEBUG_SHADOW_MAP_CASCADE_3 137
 #define DEBUG_SMAA_SCENE 140
 #define DEBUG_SMAA_EDGE 141
 #define DEBUG_SMAA_BLEND 142
@@ -59,5 +64,17 @@
 vec3 getDebugShadowCascadeColor(vec3 worldPos)
 {
 	float v = getShadowCascadeDebugValue(worldPos);
+	return vec3(v);
+}
+
+vec3 getDebugShadowResultColor(vec3 worldPos, vec3 normal)
+{
+	float v = getDirectionalShadowDebugValue(worldPos, normal);
+	return vec3(v);
+}
+
+vec3 getDebugShadowMapCascadeColor(vec3 worldPos, int cascadeIndex)
+{
+	float v = getShadowMapDebugValue(worldPos, cascadeIndex);
 	return vec3(v);
 }

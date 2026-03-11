@@ -10,7 +10,17 @@ struct SmaaPushConstants
 {
 	glm::vec4 framebufferSize;
 	glm::vec4 toneMapParams;
+	glm::ivec4 debugParams;
 };
+
+int getShadowMapDebugCascadeIndex(int debugChannel)
+{
+	if (debugChannel == DEBUG_SHADOW_MAP_CASCADE_0) return 0;
+	if (debugChannel == DEBUG_SHADOW_MAP_CASCADE_1) return 1;
+	if (debugChannel == DEBUG_SHADOW_MAP_CASCADE_2) return 2;
+	if (debugChannel == DEBUG_SHADOW_MAP_CASCADE_3) return 3;
+	return -1;
+}
 
 std::array<VkClearValue, 1> buildSmaaClearColor()
 {
@@ -62,6 +72,12 @@ void SMAAPassResources::destroy(VkDevice device, VkDescriptorPool descriptorPool
 	vkSafeFreeDescriptorSets(device, descriptorPool, 1, debugSceneDescriptorSet);
 	vkSafeFreeDescriptorSets(device, descriptorPool, 1, debugEdgeDescriptorSet);
 	vkSafeFreeDescriptorSets(device, descriptorPool, 1, debugBlendDescriptorSet);
+	for (auto& descriptorSet : debugShadowDepthDescriptorSets) {
+		vkSafeFreeDescriptorSets(device, descriptorPool, 1, descriptorSet);
+	}
+	for (auto& descriptorSet : debugShadowMomentsDescriptorSets) {
+		vkSafeFreeDescriptorSets(device, descriptorPool, 1, descriptorSet);
+	}
 
 	vkSafeDestroyPipeline(device, edgePipeline);
 	vkSafeDestroyPipeline(device, blendPipeline);
@@ -256,15 +272,23 @@ bool VulkanGLTFSampleViewer::createSmaaPassResources()
 		VK_CHECK_RESULT(vkCreateDescriptorSetLayout(device, &layoutCI, nullptr, &smaaPass_.descriptorSetLayout));
 	}
 	{
-		std::array<VkDescriptorSetLayout, 6> layouts = {
+		std::array<VkDescriptorSetLayout, 6 + SHADOW_CASCADE_MAX * 2> layouts = {
 			smaaPass_.descriptorSetLayout,
 			smaaPass_.descriptorSetLayout,
 			smaaPass_.descriptorSetLayout,
 			smaaPass_.descriptorSetLayout,
 			smaaPass_.descriptorSetLayout,
-			smaaPass_.descriptorSetLayout
+			smaaPass_.descriptorSetLayout,
+			smaaPass_.descriptorSetLayout,
+			smaaPass_.descriptorSetLayout,
+			smaaPass_.descriptorSetLayout,
+			smaaPass_.descriptorSetLayout,
+			smaaPass_.descriptorSetLayout,
+			smaaPass_.descriptorSetLayout,
+			smaaPass_.descriptorSetLayout,
+			smaaPass_.descriptorSetLayout,
 		};
-		std::array<VkDescriptorSet, 6> sets{};
+		std::array<VkDescriptorSet, 6 + SHADOW_CASCADE_MAX * 2> sets{};
 		VkDescriptorSetAllocateInfo allocInfo = vks::initializers::descriptorSetAllocateInfo(descriptorPool, layouts.data(), static_cast<uint32_t>(layouts.size()));
 		VK_CHECK_RESULT(vkAllocateDescriptorSets(device, &allocInfo, sets.data()));
 		smaaPass_.edgeDescriptorSet = sets[0];
@@ -273,6 +297,10 @@ bool VulkanGLTFSampleViewer::createSmaaPassResources()
 		smaaPass_.debugSceneDescriptorSet = sets[3];
 		smaaPass_.debugEdgeDescriptorSet = sets[4];
 		smaaPass_.debugBlendDescriptorSet = sets[5];
+		for (uint32_t i = 0; i < SHADOW_CASCADE_MAX; ++i) {
+			smaaPass_.debugShadowDepthDescriptorSets[i] = sets[6 + i];
+			smaaPass_.debugShadowMomentsDescriptorSets[i] = sets[6 + SHADOW_CASCADE_MAX + i];
+		}
 	}
 
 	VkDescriptorImageInfo sceneColorInfo{};
@@ -304,6 +332,29 @@ bool VulkanGLTFSampleViewer::createSmaaPassResources()
 	writeSmaaDescriptorSet(device, smaaPass_.debugSceneDescriptorSet, sceneColorInfo, sceneColorInfo, sceneColorInfo);
 	writeSmaaDescriptorSet(device, smaaPass_.debugEdgeDescriptorSet, edgeInfo, edgeInfo, edgeInfo);
 	writeSmaaDescriptorSet(device, smaaPass_.debugBlendDescriptorSet, blendInfo, blendInfo, blendInfo);
+	for (uint32_t i = 0; i < SHADOW_CASCADE_MAX; ++i) {
+		VkDescriptorImageInfo depthInfo{};
+		depthInfo.sampler = shadowPass_.depthSampler;
+		depthInfo.imageView = shadowPass_.depthLayerViews[i];
+		depthInfo.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+		writeSmaaDescriptorSet(
+			device,
+			smaaPass_.debugShadowDepthDescriptorSets[i],
+			depthInfo,
+			depthInfo,
+			depthInfo);
+
+		VkDescriptorImageInfo momentsInfo{};
+		momentsInfo.sampler = shadowPass_.depthSampler;
+		momentsInfo.imageView = shadowPass_.momentsLayerViews[i];
+		momentsInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+		writeSmaaDescriptorSet(
+			device,
+			smaaPass_.debugShadowMomentsDescriptorSets[i],
+			momentsInfo,
+			momentsInfo,
+			momentsInfo);
+	}
 
 	{
 		VkPipelineLayoutCreateInfo layoutCI = vks::initializers::pipelineLayoutCreateInfo(&smaaPass_.descriptorSetLayout, 1);
@@ -471,7 +522,6 @@ bool VulkanGLTFSampleViewer::ensurePureSmaaPipelines(uint32_t resolvePassIndex)
 		smaaPass_.isPureReady = false;
 		return false;
 	}
-
 	smaaPass_.isPureReady = true;
 	return true;
 #endif
@@ -678,7 +728,7 @@ void VulkanGLTFSampleViewer::recordSmaaResolvePass(
 	VkFramebuffer outputFramebuffer,
 	uint32_t passWidth,
 	uint32_t passHeight,
-bool drawOverlay)
+	bool drawOverlay)
 {
 	TIMEPROFILE_SCOPE_INTERVAL("SMAA.FullPass");
 	if (!smaaEnabled_ || !smaaPass_.isReady) return;
@@ -695,6 +745,7 @@ bool drawOverlay)
 		static_cast<float>(passHeight));
 	pushConstants.toneMapParams.x = userCamera_ ? userCamera_->Exposure : 1.0f;
 	pushConstants.toneMapParams.y = static_cast<float>(constantValue_.toneMap());
+	pushConstants.debugParams.x = constantValue_.debugChannel();
 
 	VkRenderPassBeginInfo beginInfo = vks::initializers::renderPassBeginInfo();
 	beginInfo.renderPass = mainPass_.renderPass;
@@ -711,26 +762,31 @@ bool drawOverlay)
 
 	VkPipeline finalPipeline = smaaPass_.neighborhoodPipeline;
 	VkDescriptorSet finalDescriptorSet = smaaPass_.neighborhoodDescriptorSet;
-	if (constantValue_.debugChannel() == DEBUG_SMAA_SCENE) {
+	const int shadowCascadeDebug = getShadowMapDebugCascadeIndex(constantValue_.debugChannel());
+	if (shadowCascadeDebug >= 0 && shadowCascadeDebug < SHADOW_CASCADE_MAX) {
+		finalPipeline = smaaPass_.debugDisplayPipeline;
+		if (constantValue_.shadowMode() == SHADOW_MODE_VSM) finalDescriptorSet = smaaPass_.debugShadowMomentsDescriptorSets[shadowCascadeDebug];
+		else finalDescriptorSet = smaaPass_.debugShadowDepthDescriptorSets[shadowCascadeDebug];
+	}
+	else if (constantValue_.debugChannel() == DEBUG_SMAA_SCENE) {
 		finalPipeline = smaaPass_.debugDisplayPipeline;
 		finalDescriptorSet = smaaPass_.debugSceneDescriptorSet;
-	} else if (constantValue_.debugChannel() == DEBUG_SMAA_EDGE) {
+	} 
+	else if (constantValue_.debugChannel() == DEBUG_SMAA_EDGE) {
 		finalPipeline = smaaPass_.debugDisplayPipeline;
 		finalDescriptorSet = smaaPass_.debugEdgeDescriptorSet;
-	} else if (constantValue_.debugChannel() == DEBUG_SMAA_BLEND) {
+	} 
+	else if (constantValue_.debugChannel() == DEBUG_SMAA_BLEND) {
 		finalPipeline = smaaPass_.debugDisplayPipeline;
 		finalDescriptorSet = smaaPass_.debugBlendDescriptorSet;
 	}
-	if (finalPipeline == VK_NULL_HANDLE) {
-		if (debugLabel_) debugLabel_->endCmdLabel(cmd);
-		return;
+	if (finalPipeline) {
+		vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, finalPipeline);
+		vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, smaaPass_.pipelineLayout, 0, 1, &finalDescriptorSet, 0, nullptr);
+		vkCmdPushConstants(cmd, smaaPass_.pipelineLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(SmaaPushConstants), &pushConstants);
+		vkCmdDraw(cmd, 3, 1, 0, 0);
+		if (drawOverlay) drawUI(cmd);
 	}
-
-	vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, finalPipeline);
-	vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, smaaPass_.pipelineLayout, 0, 1, &finalDescriptorSet, 0, nullptr);
-	vkCmdPushConstants(cmd, smaaPass_.pipelineLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(SmaaPushConstants), &pushConstants);
-	vkCmdDraw(cmd, 3, 1, 0, 0);
-	if (drawOverlay) drawUI(cmd);
 	vkCmdEndRenderPass(cmd);
 	if (debugLabel_) debugLabel_->endCmdLabel(cmd);
 }
@@ -753,12 +809,19 @@ void VulkanGLTFSampleViewer::recordSmaaResolvePassPure(
 		static_cast<float>(passHeight));
 	pushConstants.toneMapParams.x = userCamera_ ? userCamera_->Exposure : 1.0f;
 	pushConstants.toneMapParams.y = static_cast<float>(constantValue_.toneMap());
+	pushConstants.debugParams.x = constantValue_.debugChannel();
 
 	if (debugLabel_) debugLabel_->beginCmdLabel(cmd, "SMAA.Final.Pure");
 
 	VkPipeline finalPipeline = smaaPass_.neighborhoodPipelinePure;
 	VkDescriptorSet finalDescriptorSet = smaaPass_.neighborhoodDescriptorSet;
-	if (constantValue_.debugChannel() == DEBUG_SMAA_SCENE) {
+	const int shadowCascadeDebug = getShadowMapDebugCascadeIndex(constantValue_.debugChannel());
+	if (shadowCascadeDebug >= 0 && shadowCascadeDebug < SHADOW_CASCADE_MAX) {
+		finalPipeline = smaaPass_.debugDisplayPipelinePure;
+		if (constantValue_.shadowMode() == SHADOW_MODE_VSM) finalDescriptorSet = smaaPass_.debugShadowMomentsDescriptorSets[shadowCascadeDebug];
+		else finalDescriptorSet = smaaPass_.debugShadowDepthDescriptorSets[shadowCascadeDebug];
+	}
+	else if (constantValue_.debugChannel() == DEBUG_SMAA_SCENE) {
 		finalPipeline = smaaPass_.debugDisplayPipelinePure;
 		finalDescriptorSet = smaaPass_.debugSceneDescriptorSet;
 	} else if (constantValue_.debugChannel() == DEBUG_SMAA_EDGE) {
