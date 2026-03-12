@@ -78,6 +78,15 @@ struct MainPassResources
 	VkRenderPass renderPass = VK_NULL_HANDLE;
 };
 
+struct EnviromentSourceEntry
+{
+	std::string selectionName;
+	std::string cubeRootDir;
+	std::string envName;
+	std::string lutRootDir;
+	bool isCache = false;
+};
+
 struct ShadowPassResources
 {
 	static constexpr uint32_t kMaxFramesInFlight = gltfviewer::kMaxFramesInFlight;
@@ -244,6 +253,8 @@ public:
 	std::vector<SceneDrawRef> frameTransparentDrawRefs_;
 	DrawableQueueGroup frameSkyDrawables_;
 	MaterialEditor materialEditor_;
+	std::vector<EnviromentSourceEntry> enviromentSources_;
+	std::vector<std::string> enviromentDisplayNames_;
 
 	float animationTime_ = 0.0f;
 	bool cameraFixed_ = false;
@@ -392,6 +403,8 @@ public:
 	void OnUpdateUIOverlay(vks::UIOverlay* overlay) override;
 	void loadSettingsFromIni();
 	void applyStartupArgsFromCommandLine();
+	void refreshEnvironmentAssetList();
+	bool resolveEnviromentImagesPath(const std::string& envSelection, EnviromentImagesPath& outPath) const;
 	void pickMaterialAtScreenPos(float x, float y);
 	VkDevice getVkDevice() const { return device; }
 	VkQueue getGraphicsQueue() const { return queue; }

@@ -4442,3 +4442,18 @@ Cutout 已经有独立的 GDR cull 和 `CutoutPass.Pure`，Transparent 也有自
 
 ### Notes
 - 纹理名在 glTF 未提供时回退为 `Texture N`。
+## 2026-03-12
+
+### Task
+改造环境资源解析为内置目录与 cache/ibl 统一扫描，并支持动态环境列表选择。
+
+### Changes
+- 在 `VulkanGLTFSampleViewer` 新增环境源缓存与解析接口：`refreshEnvironmentAssetList`、`resolveEnviromentImagesPath`。
+- 将环境路径拼装改为“cubemap 根目录 + LUT 根目录”解耦，避免缓存环境错误引用 LUT。
+- `reloadEnviroment` 与模型重载路径改为通过环境源解析后再加载，UI Environment 下拉改为动态列表。
+
+### Rationale
+为后续 IBL 烘焙缓存接入做前置改造，先打通“缓存目录可被渲染系统识别并安全回退”的基础链路，减少后续烘焙步骤的集成风险。
+
+### Notes
+- 当前仅完成环境源解析与 UI 动态列表，烘焙流程将在后续提交接入。

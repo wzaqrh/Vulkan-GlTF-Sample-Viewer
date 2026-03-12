@@ -9,6 +9,7 @@
 #include "TimeProfile.h"
 #include "VulkanCommandTaskManager.h"
 #include <filesystem>
+#include <algorithm>
 #if defined(_WIN32)
 #include <windows.h>
 #endif
@@ -464,21 +465,42 @@ void VulkanGLTFSampleViewer::prepare()
 #pragma endregion
 
 #pragma region SceneLoadHelpers
-static EnviromentImagesPath MakeEnvImgsPath(std::string envDir, std::string envName)
+static std::string NormalizeDirForJoin(std::string path)
 {
-	if (!envDir.empty() && envDir.back() != '/') envDir.push_back('/');
+	if (path.empty()) return path;
+	const char back = path.back();
+	if (back != '/' && back != '\\') path.push_back('/');
+	return path;
+}
+
+static EnviromentImagesPath MakeEnvImgsPath(std::string envCubeRootDir, std::string envName, std::string lutRootDir)
+{
+	envCubeRootDir = NormalizeDirForJoin(std::move(envCubeRootDir));
+	lutRootDir = NormalizeDirForJoin(std::move(lutRootDir));
+	if (lutRootDir.empty()) lutRootDir = envCubeRootDir;
+
 	EnviromentImagesPath eip;
-	eip.lambertEnvPath = envDir + envName + "/lambertian/diffuse.ktx2";
+	eip.lambertEnvPath = envCubeRootDir + envName + "/lambertian/diffuse.ktx2";
 
-	eip.ggxEnvPath = envDir + envName + "/ggx/specular.ktx2";
-	eip.ggxLutPath = envDir + "lut_ggx.png";
+	eip.ggxEnvPath = envCubeRootDir + envName + "/ggx/specular.ktx2";
+	eip.ggxLutPath = lutRootDir + "lut_ggx.png";
 
-	eip.charlieEnvPath = envDir + envName + "/charlie/sheen.ktx2";
-	eip.charlieLutPath = envDir + "lut_charlie.png";
+	eip.charlieEnvPath = envCubeRootDir + envName + "/charlie/sheen.ktx2";
+	eip.charlieLutPath = lutRootDir + "lut_charlie.png";
 
-	eip.sheenLutPath = envDir + "lut_sheen_E.png";
+	eip.sheenLutPath = lutRootDir + "lut_sheen_E.png";
 	return eip;
 };
+
+static bool isEnviromentImagesPathValid(const EnviromentImagesPath& imagesPath)
+{
+	return std::filesystem::exists(imagesPath.lambertEnvPath)
+		&& std::filesystem::exists(imagesPath.ggxEnvPath)
+		&& std::filesystem::exists(imagesPath.charlieEnvPath)
+		&& std::filesystem::exists(imagesPath.ggxLutPath)
+		&& std::filesystem::exists(imagesPath.charlieLutPath)
+		&& std::filesystem::exists(imagesPath.sheenLutPath);
+}
 
 static EnvTransmissionSource GetTransmissionSource(
 	const std::shared_ptr<vks::Framebuffer>& framebuffer,
@@ -536,6 +558,86 @@ static bool LoadModelByNameOrPath(
 	return LoadGltfModelFromFile(model, path, std::move(progress));
 }
 #pragma endregion
+
+void VulkanGLTFSampleViewer::refreshEnvironmentAssetList()
+{
+	enviromentSources_.clear();
+	enviromentDisplayNames_.clear();
+
+	const std::string builtinRoot = getEnviromentAssetPath();
+	const std::filesystem::path builtinRootPath = std::filesystem::path(builtinRoot);
+	const std::string lutRoot = builtinRoot;
+	if (std::filesystem::exists(builtinRootPath)) {
+		for (const auto& entry : std::filesystem::directory_iterator(builtinRootPath)) {
+			if (!entry.is_directory()) continue;
+
+			EnviromentSourceEntry sourceEntry{};
+			sourceEntry.selectionName = entry.path().filename().string();
+			sourceEntry.cubeRootDir = builtinRoot;
+			sourceEntry.envName = sourceEntry.selectionName;
+			sourceEntry.lutRootDir = lutRoot;
+			sourceEntry.isCache = false;
+
+			const EnviromentImagesPath imagesPath = MakeEnvImgsPath(sourceEntry.cubeRootDir, sourceEntry.envName, sourceEntry.lutRootDir);
+			if (!isEnviromentImagesPathValid(imagesPath)) continue;
+			enviromentSources_.push_back(std::move(sourceEntry));
+		}
+	}
+
+	const std::filesystem::path cacheRootPath = std::filesystem::current_path() / "cache" / "ibl";
+	if (std::filesystem::exists(cacheRootPath)) {
+		const std::string cacheRoot = cacheRootPath.generic_string();
+		for (const auto& entry : std::filesystem::directory_iterator(cacheRootPath)) {
+			if (!entry.is_directory()) continue;
+			const std::string cacheDirName = entry.path().filename().string();
+
+			EnviromentSourceEntry sourceEntry{};
+			sourceEntry.selectionName = "cache/" + cacheDirName;
+			sourceEntry.cubeRootDir = cacheRoot;
+			sourceEntry.envName = cacheDirName;
+			sourceEntry.lutRootDir = lutRoot;
+			sourceEntry.isCache = true;
+
+			const EnviromentImagesPath imagesPath = MakeEnvImgsPath(sourceEntry.cubeRootDir, sourceEntry.envName, sourceEntry.lutRootDir);
+			if (!isEnviromentImagesPathValid(imagesPath)) continue;
+			enviromentSources_.push_back(std::move(sourceEntry));
+		}
+	}
+
+	std::stable_sort(enviromentSources_.begin(), enviromentSources_.end(), [](const EnviromentSourceEntry& lhs, const EnviromentSourceEntry& rhs) {
+		if (lhs.selectionName == "neutral" && rhs.selectionName != "neutral") return true;
+		if (rhs.selectionName == "neutral" && lhs.selectionName != "neutral") return false;
+		if (lhs.isCache != rhs.isCache) return !lhs.isCache;
+		return lhs.selectionName < rhs.selectionName;
+	});
+
+	enviromentDisplayNames_.reserve(enviromentSources_.size());
+	for (const EnviromentSourceEntry& sourceEntry : enviromentSources_) {
+		enviromentDisplayNames_.push_back(sourceEntry.selectionName);
+	}
+
+	if (enviromentDisplayNames_.empty()) return;
+	const bool hasCurrentSelection = std::find(enviromentDisplayNames_.begin(), enviromentDisplayNames_.end(), enviromentName_) != enviromentDisplayNames_.end();
+	if (hasCurrentSelection) return;
+	const auto neutralIt = std::find(enviromentDisplayNames_.begin(), enviromentDisplayNames_.end(), "neutral");
+	if (neutralIt != enviromentDisplayNames_.end()) {
+		enviromentName_ = *neutralIt;
+		return;
+	}
+	enviromentName_ = enviromentDisplayNames_.front();
+}
+
+bool VulkanGLTFSampleViewer::resolveEnviromentImagesPath(const std::string& envSelection, EnviromentImagesPath& outPath) const
+{
+	for (const EnviromentSourceEntry& sourceEntry : enviromentSources_) {
+		if (sourceEntry.selectionName != envSelection) continue;
+		EnviromentImagesPath resolvedPath = MakeEnvImgsPath(sourceEntry.cubeRootDir, sourceEntry.envName, sourceEntry.lutRootDir);
+		if (!isEnviromentImagesPathValid(resolvedPath)) return false;
+		outPath = std::move(resolvedPath);
+		return true;
+	}
+	return false;
+}
 
 #pragma region SceneManagement
 bool VulkanGLTFSampleViewer::rebuildSceneModels(tinygltf::Model& gltfCamera, bool showProgress)
@@ -653,7 +755,12 @@ void VulkanGLTFSampleViewer::refreshSceneAfterModelReload(tinygltf::Model& gltfC
 	if (forceReloadEnvironment || transmissionChanged) {
 		const EnvTransmissionSource* transmissionSourcePtr =
 			(transmissionSource.image != VK_NULL_HANDLE) ? &transmissionSource : nullptr;
-		enviroment_->load(MakeEnvImgsPath(getEnviromentAssetPath(), enviromentName_), transmissionSourcePtr);
+		EnviromentImagesPath envImgsPath{};
+		if (!resolveEnviromentImagesPath(enviromentName_, envImgsPath)) {
+			refreshEnvironmentAssetList();
+			resolveEnviromentImagesPath(enviromentName_, envImgsPath);
+		}
+		if (isEnviromentImagesPathValid(envImgsPath)) enviroment_->load(envImgsPath, transmissionSourcePtr);
 	}
 	hasTransmission_ = hasTransmission;
 	// 模型重载会重建 Camera/Material/Model 描述符集，RG 录制的旧命令会继续绑定旧句柄。
@@ -694,6 +801,8 @@ void VulkanGLTFSampleViewer::refreshSceneAfterModelReload(tinygltf::Model& gltfC
 
 bool VulkanGLTFSampleViewer::initScene()
 {
+	refreshEnvironmentAssetList();
+
 	const int uniformAllocCount = 256;
 	const int storageAllocCount = 1024;
 	const int samplerAllocCount = 1024;
@@ -947,6 +1056,15 @@ BoundingBox VulkanGLTFSampleViewer::getSceneBoundingBox() const
 
 bool VulkanGLTFSampleViewer::reloadEnviroment()
 {
+	refreshEnvironmentAssetList();
+
+	EnviromentImagesPath envImgsPath{};
+	if (!resolveEnviromentImagesPath(enviromentName_, envImgsPath)) {
+		const auto neutralIt = std::find(enviromentDisplayNames_.begin(), enviromentDisplayNames_.end(), "neutral");
+		if (neutralIt != enviromentDisplayNames_.end()) enviromentName_ = *neutralIt;
+		if (!resolveEnviromentImagesPath(enviromentName_, envImgsPath)) return false;
+	}
+
 	EnvTransmissionSource transmissionSource{};
 	if (hasTransmission_) {
 		createRgTransmissionFramebuffer();
@@ -954,7 +1072,7 @@ bool VulkanGLTFSampleViewer::reloadEnviroment()
 	}
 	const EnvTransmissionSource* transmissionSourcePtr =
 		(transmissionSource.image != VK_NULL_HANDLE) ? &transmissionSource : nullptr;
-	enviroment_->load(MakeEnvImgsPath(getEnviromentAssetPath(), enviromentName_), transmissionSourcePtr);
+	enviroment_->load(envImgsPath, transmissionSourcePtr);
 
 	std::vector<VkWriteDescriptorSet> writeDescriptorSet;
 	enviroment_->uploadDescriptorSet2Gpu(writeDescriptorSet);

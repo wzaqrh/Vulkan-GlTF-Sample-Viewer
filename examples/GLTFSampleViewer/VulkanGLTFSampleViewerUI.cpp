@@ -841,13 +841,6 @@ static std::map<int, std::string> sDegreeMappings =
 	{270, "-Z"},
 	{0,   "+X"}
 };
-static std::vector<std::string> sEnviromentAssets = 
-{
-	"neutral", 
-	"pisa", 
-	"footprint_court", 
-	"doge2"
-};
 static std::vector<std::string> sModelAssets = 
 {
 	"ToyCar",
@@ -1317,9 +1310,10 @@ void VulkanGLTFSampleViewer::OnUpdateUIOverlay(vks::UIOverlay* overlay)
 {
 	materialEditor_.invalidateIfModelMissing(sceneModels_);
 	if (sceneManager_) materialEditor_.invalidateIfMaterialMissing(*sceneManager_);
+	refreshEnvironmentAssetList();
 	cameraFixed_ = ui.visible && ImGui::GetIO().WantCaptureMouse;
 	int enviromentIndex, enviromentIndexOld;
-	enviromentIndex = enviromentIndexOld = getIndex(sEnviromentAssets, enviromentName_);
+	enviromentIndex = enviromentIndexOld = getIndex(enviromentDisplayNames_, enviromentName_);
 
 	bool isGlb = modelGlb_;
 	int modelIndex, modelIndexOld;
@@ -1371,7 +1365,8 @@ void VulkanGLTFSampleViewer::OnUpdateUIOverlay(vks::UIOverlay* overlay)
 	if (overlay->header("Rendering"))
 	{
 		overlay->checkBox("Wireframe", &wireframe_);
-		ImGui_Combo("Environment", vector2map(sEnviromentAssets), enviromentIndex);
+		if (!enviromentDisplayNames_.empty()) ImGui_Combo("Environment", vector2map(enviromentDisplayNames_), enviromentIndex);
+		else ImGui::TextUnformatted("Environment: <none>");
 		overlay->checkBox("Show EnviromentMap", &showEnviromentMap_);
 		overlay->checkBox("Blur Enviroment", &enviroment_->environmentBlur);
 		ImGui_Combo("EnviromentMap Rotation", sDegreeMappings, enviroment_->environmentRotation);
@@ -1536,8 +1531,10 @@ void VulkanGLTFSampleViewer::OnUpdateUIOverlay(vks::UIOverlay* overlay)
 	}
 	if (enviromentIndex != enviromentIndexOld)
 	{
-		enviromentName_ = sEnviromentAssets[enviromentIndex];
-		reloadEnviroment();
+		if (!enviromentDisplayNames_.empty() && enviromentIndex >= 0 && enviromentIndex < static_cast<int>(enviromentDisplayNames_.size())) {
+			enviromentName_ = enviromentDisplayNames_[enviromentIndex];
+			reloadEnviroment();
+		}
 	}
 	if (modelIndex != modelIndexOld || isGlb != modelGlb_ || floorScaleXZ_ != floorScaleXZOld || floorYOffset_ != floorYOffsetOld)
 	{
