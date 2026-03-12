@@ -639,6 +639,67 @@ bool VulkanGLTFSampleViewer::resolveEnviromentImagesPath(const std::string& envS
 	return false;
 }
 
+bool VulkanGLTFSampleViewer::startEnvironmentBake(const std::string& panoramaPath, bool applyWhenDone)
+{
+	if (panoramaPath.empty()) {
+		envIblStatus_ = "Environment bake failed: empty panorama path";
+		return false;
+	}
+
+	envIblPanoramaPath_ = panoramaPath;
+	envIblApplyWhenDone_ = applyWhenDone;
+	if (!envIblBaker_.start(envIblPanoramaPath_, envIblBakeConfig_)) {
+		const auto& failed = envIblBaker_.getLastResult();
+		if (!failed.errorText.empty()) envIblStatus_ = failed.errorText;
+		else envIblStatus_ = "Environment bake start failed";
+		return false;
+	}
+
+	const EnvironmentIblBakeState state = envIblBaker_.getState();
+	if (state == EnvironmentIblBakeState::CacheHit) {
+		const auto& result = envIblBaker_.getLastResult();
+		envIblStatus_ = result.statusText.empty() ? "Environment bake cache hit" : result.statusText;
+	}
+	else {
+		envIblStatus_ = envIblBaker_.getStateText();
+	}
+	return true;
+}
+
+void VulkanGLTFSampleViewer::tickEnvironmentBake()
+{
+	const EnvironmentIblBakeState oldState = envIblBaker_.getState();
+	envIblBaker_.tick();
+	const EnvironmentIblBakeState state = envIblBaker_.getState();
+	if (state != oldState) envIblStatus_ = envIblBaker_.getStateText();
+
+	if (state == EnvironmentIblBakeState::Done || state == EnvironmentIblBakeState::CacheHit) {
+		const auto& result = envIblBaker_.getLastResult();
+		if (!result.success) {
+			envIblStatus_ = result.errorText.empty() ? "Environment bake failed" : result.errorText;
+			envIblApplyWhenDone_ = false;
+			return;
+		}
+		envIblStatus_ = result.statusText.empty() ? envIblBaker_.getStateText() : result.statusText;
+
+		if (!envIblApplyWhenDone_) return;
+		envIblApplyWhenDone_ = false;
+
+		refreshEnvironmentAssetList();
+		enviromentName_ = result.selectionName;
+		if (!reloadEnviroment()) {
+			envIblStatus_ = "Environment baked but reload failed";
+			return;
+		}
+		envIblStatus_ = result.cacheHit ? "Environment cache hit and applied" : "Environment baked and applied";
+	}
+	else if (state == EnvironmentIblBakeState::Failed) {
+		const auto& result = envIblBaker_.getLastResult();
+		envIblStatus_ = result.errorText.empty() ? "Environment bake failed" : result.errorText;
+		envIblApplyWhenDone_ = false;
+	}
+}
+
 #pragma region SceneManagement
 bool VulkanGLTFSampleViewer::rebuildSceneModels(tinygltf::Model& gltfCamera, bool showProgress)
 {
@@ -1059,10 +1120,16 @@ bool VulkanGLTFSampleViewer::reloadEnviroment()
 	refreshEnvironmentAssetList();
 
 	EnviromentImagesPath envImgsPath{};
+	const std::string requestedEnv = enviromentName_;
+	bool fallbackToNeutral = false;
 	if (!resolveEnviromentImagesPath(enviromentName_, envImgsPath)) {
 		const auto neutralIt = std::find(enviromentDisplayNames_.begin(), enviromentDisplayNames_.end(), "neutral");
 		if (neutralIt != enviromentDisplayNames_.end()) enviromentName_ = *neutralIt;
-		if (!resolveEnviromentImagesPath(enviromentName_, envImgsPath)) return false;
+		fallbackToNeutral = true;
+		if (!resolveEnviromentImagesPath(enviromentName_, envImgsPath)) {
+			envIblStatus_ = "Environment reload failed: no valid environment assets";
+			return false;
+		}
 	}
 
 	EnvTransmissionSource transmissionSource{};
@@ -1077,6 +1144,7 @@ bool VulkanGLTFSampleViewer::reloadEnviroment()
 	std::vector<VkWriteDescriptorSet> writeDescriptorSet;
 	enviroment_->uploadDescriptorSet2Gpu(writeDescriptorSet);
 	vkUpdateDescriptorSets(device, writeDescriptorSet.size(), writeDescriptorSet.data(), 0, nullptr);
+	if (fallbackToNeutral) envIblStatus_ = "Environment missing (" + requestedEnv + "), fallback to neutral";
 	return true;
 }
 bool VulkanGLTFSampleViewer::reloadModel()

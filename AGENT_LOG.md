@@ -4457,3 +4457,51 @@ Cutout 已经有独立的 GDR cull 和 `CutoutPass.Pure`，Transparent 也有自
 
 ### Notes
 - 当前仅完成环境源解析与 UI 动态列表，烘焙流程将在后续提交接入。
+## 2026-03-12
+
+### Task
+实现环境 IBL 进程内烘焙核心与缓存写入链路（第 2 步提交）。
+
+### Changes
+- 新增 `EnvironmentIblBaker.h/.cpp`，实现 Hashing/Baking/Done/Failed/CacheHit 状态机、文件内容+配置哈希、`cache/ibl/<hash>` 输出目录管理与缓存命中校验。
+- 新增 Win32 下对 `environment_assets/GltfIblSampler.dll` 的动态加载与 `IBLLib::sample` 调用，生成 `lambertian/ggx/charlie` 三套 ktx2，并同步写出 `source/cubemap.ktx2` 与 `meta.ini`。
+- 在 `VulkanGLTFSampleViewer` 增加 `startEnvironmentBake` / `tickEnvironmentBake` 接口与每帧轮询接入；新增 IBL 相关运行时状态成员。
+- 新增 `ibl_panorama_to_cubemap.frag`、`ibl_filtering.frag` 两个 GLSL 文件，预留本地 shader 烘焙路径。
+
+### Rationale
+优先复用已验证的 Vulkan IBL 采样库完成进程内烘焙，先打通“输入 panorama -> 缓存目录产物 -> 运行时切换”闭环；通过哈希与完整性校验避免重复烘焙并提升稳定性。
+
+### Notes
+- 当前烘焙核心依赖 Win32 动态库 `GltfIblSampler.dll`；非 Win32 路径会返回失败状态。
+## 2026-03-12
+
+### Task
+接入环境 IBL 烘焙的 ImGui 交互与异步 Bake&Use 流程（第 3 步提交）。
+
+### Changes
+- 在 `VulkanGLTFSampleViewerUI.cpp` 新增 `OpenPanoramaFileDialog`（Win32），支持 `.hdr/.png/.jpg/.jpeg` 过滤。
+- 在 Rendering 面板新增 Environment IBL Bake 区域：`Open Panorama...`、`Bake & Use`、烘焙参数（分辨率/采样数/mip/lodBias）、状态与消息展示。
+- `Open Panorama...` 记忆最近路径（`LastPanoramaFile`），`Bake & Use` 调用 `startEnvironmentBake(...)`，由后台状态机轮询完成后自动切换到缓存环境。
+
+### Rationale
+将烘焙触发、进度反馈与应用切换放进同一 UI 流程，先保证可操作闭环，减少命令行和手动文件操作依赖。
+
+### Notes
+- 旧版 ImGui 不支持 `BeginDisabled`，按钮禁用采用“点击时忽略”的兼容策略。
+## 2026-03-12
+
+### Task
+持久化 IBL 烘焙 UI 状态并加固缓存失效/环境回退处理（第 4 步提交）。
+
+### Changes
+- 在 `loadSettingsFromIni` 新增 IBL 烘焙状态读取：`IblBakePanoramaPath`、分辨率、采样数、mip、lodBias、输出格式。
+- 在 UI 每帧对 IBL 烘焙参数与 panorama 路径做变更检测并写回 `gltfsampleviewer.ini`。
+- `reloadEnviroment` 增加缺失环境回退提示：解析失败时自动回退 `neutral` 并写入状态消息。
+- `handleLoadSettingsFromIni` 在应用设置后强制 `reloadEnviroment()`，保证设置文件里的环境选择立即生效并触发缺失回退。
+- `EnvironmentIblBaker` 缓存校验增强：必需文件除存在外还要求文件大小>0，损坏缓存会被视为无效并重新烘焙。
+
+### Rationale
+让 IBL 烘焙入口具备完整“可恢复”能力：重启可继续上次参数，缓存损坏可自动修复，设置引用失效环境时有确定性回退路径，避免黑屏或静默失败。
+
+### Notes
+- `IblBakeOutputFormat` 当前默认仍为 `R8G8B8A8_UNORM`，后续可在 UI 增加格式下拉再细化验证策略。

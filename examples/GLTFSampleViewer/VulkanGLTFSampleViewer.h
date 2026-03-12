@@ -14,6 +14,7 @@
 #include "SceneManager.h"
 #include "GpuDrivenResources.h"
 #include "MaterialEditor.h"
+#include "EnvironmentIblBaker.h"
 #include "GLTFConfig.h"
 #include <array>
 #include <memory>
@@ -253,8 +254,13 @@ public:
 	std::vector<SceneDrawRef> frameTransparentDrawRefs_;
 	DrawableQueueGroup frameSkyDrawables_;
 	MaterialEditor materialEditor_;
+	EnvironmentIblBaker envIblBaker_;
 	std::vector<EnviromentSourceEntry> enviromentSources_;
 	std::vector<std::string> enviromentDisplayNames_;
+	EnvironmentIblBakeConfig envIblBakeConfig_{};
+	std::string envIblPanoramaPath_;
+	std::string envIblStatus_;
+	bool envIblApplyWhenDone_ = false;
 
 	float animationTime_ = 0.0f;
 	bool cameraFixed_ = false;
@@ -403,6 +409,8 @@ public:
 	void OnUpdateUIOverlay(vks::UIOverlay* overlay) override;
 	void loadSettingsFromIni();
 	void applyStartupArgsFromCommandLine();
+	bool startEnvironmentBake(const std::string& panoramaPath, bool applyWhenDone = true);
+	void tickEnvironmentBake();
 	void refreshEnvironmentAssetList();
 	bool resolveEnviromentImagesPath(const std::string& envSelection, EnviromentImagesPath& outPath) const;
 	void pickMaterialAtScreenPos(float x, float y);

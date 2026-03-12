@@ -473,6 +473,7 @@ void VulkanGLTFSampleViewer::updateScene()
 {
 	TIMEPROFILE_FUNCTION_AUTO();
 	if (textureCommandTaskManager_) textureCommandTaskManager_->collectCompleted(false);
+	tickEnvironmentBake();
 	if (!paused) animationTime_ += timerSpeed * frameTimer;
 	if (userCamera_) userCamera_->setFrameIndex(rgFrameIndex_);
 	if (lightMgr_) lightMgr_->setFrameIndex(rgFrameIndex_);

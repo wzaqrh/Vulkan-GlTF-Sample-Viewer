@@ -135,6 +135,26 @@ static std::string OpenTextureFileDialog(const std::string& initialPathOrDir)
 	return WideToUtf8(fileBuffer);
 }
 
+static std::string OpenPanoramaFileDialog(const std::string& initialPathOrDir)
+{
+	wchar_t fileBuffer[MAX_PATH] = { 0 };
+	wchar_t dirBuffer[MAX_PATH] = { 0 };
+	SetupInitialPathBuffers(initialPathOrDir, fileBuffer, dirBuffer);
+
+	OPENFILENAMEW ofn = {};
+	ofn.lStructSize = sizeof(ofn);
+	ofn.hwndOwner = GetActiveWindow();
+	ofn.lpstrFile = fileBuffer;
+	ofn.nMaxFile = MAX_PATH;
+	ofn.lpstrFilter = L"Panorama Files (*.hdr;*.png;*.jpg;*.jpeg)\0*.hdr;*.png;*.jpg;*.jpeg\0All Files (*.*)\0*.*\0";
+	ofn.nFilterIndex = 1;
+	ofn.lpstrInitialDir = dirBuffer[0] ? dirBuffer : nullptr;
+	ofn.Flags = OFN_PATHMUSTEXIST | OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR;
+
+	if (!GetOpenFileNameW(&ofn)) return {};
+	return WideToUtf8(fileBuffer);
+}
+
 static std::string SaveCameraIniFileDialog(const std::string& initialPathOrDir)
 {
 	wchar_t fileBuffer[MAX_PATH] = { 0 };
@@ -164,6 +184,11 @@ static std::string OpenCameraIniFileDialog(const std::string&)
 }
 
 static std::string OpenTextureFileDialog(const std::string&)
+{
+	return {};
+}
+
+static std::string OpenPanoramaFileDialog(const std::string&)
 {
 	return {};
 }
@@ -734,6 +759,10 @@ static bool handleLoadSettingsFromIni(VulkanGLTFSampleViewer& viewer, std::strin
 	}
 	if (!applyViewerSettings(viewer, loadedState)) {
 		outStatus = "Settings apply failed.";
+		return false;
+	}
+	if (!viewer.reloadEnviroment()) {
+		outStatus = "Settings loaded but environment reload failed.";
 		return false;
 	}
 
@@ -1332,6 +1361,8 @@ void VulkanGLTFSampleViewer::OnUpdateUIOverlay(vks::UIOverlay* overlay)
 	const float oldShadowZNearTightenMinStep = shadowZNearTightenMinStep_;
 	const float oldShadowZFarTightenMinStep = shadowZFarTightenMinStep_;
 	const bool oldSmaaEnabled = smaaEnabled_;
+	const std::string oldIblPanoramaPath = envIblPanoramaPath_;
+	const EnvironmentIblBakeConfig oldIblBakeConfig = envIblBakeConfig_;
 	int animationIndex = model_->getAnimationIndex();
 	int cameraIndex = userCamera_->getCurrentIndex();
 	ConstantValue oldConstantValue = constantValue_;
@@ -1370,6 +1401,34 @@ void VulkanGLTFSampleViewer::OnUpdateUIOverlay(vks::UIOverlay* overlay)
 		overlay->checkBox("Show EnviromentMap", &showEnviromentMap_);
 		overlay->checkBox("Blur Enviroment", &enviroment_->environmentBlur);
 		ImGui_Combo("EnviromentMap Rotation", sDegreeMappings, enviroment_->environmentRotation);
+
+		ImGui::Separator();
+		ImGui::TextUnformatted("Environment IBL Bake");
+		if (ImGui::Button("Open Panorama...")) {
+			std::string initPath;
+			ImGuiIOHelper::readValueApp("GLTFSampleViewer", "LastPanoramaFile", initPath);
+			if (initPath.empty()) initPath = envIblPanoramaPath_.empty() ? getEnviromentAssetPath() : envIblPanoramaPath_;
+			const std::string panoramaPath = OpenPanoramaFileDialog(initPath);
+			if (!panoramaPath.empty()) {
+				envIblPanoramaPath_ = panoramaPath;
+				ImGuiIOHelper::writeValueApp("GLTFSampleViewer", "LastPanoramaFile", panoramaPath);
+			}
+		}
+		ImGui::SameLine();
+		const bool isBakeBusy = envIblBaker_.isBusy();
+		if (ImGui::Button("Bake & Use")) {
+			if (!isBakeBusy) startEnvironmentBake(envIblPanoramaPath_, true);
+		}
+		if (!envIblPanoramaPath_.empty()) ImGui::TextWrapped("Panorama: %s", envIblPanoramaPath_.c_str());
+		int iblBakeResolution = static_cast<int>(envIblBakeConfig_.cubemapResolution);
+		int iblBakeSamples = static_cast<int>(envIblBakeConfig_.sampleCount);
+		int iblBakeMipCount = static_cast<int>(envIblBakeConfig_.mipmapCount);
+		if (ImGui::SliderInt("IBL Bake Resolution", &iblBakeResolution, 64, 1024)) envIblBakeConfig_.cubemapResolution = static_cast<uint32_t>(std::max(1, iblBakeResolution));
+		if (ImGui::SliderInt("IBL Bake Samples", &iblBakeSamples, 32, 4096)) envIblBakeConfig_.sampleCount = static_cast<uint32_t>(std::max(1, iblBakeSamples));
+		if (ImGui::SliderInt("IBL Bake Mip Count", &iblBakeMipCount, 0, 10)) envIblBakeConfig_.mipmapCount = static_cast<uint32_t>(std::max(0, iblBakeMipCount));
+		ImGui::SliderFloat("IBL Bake LOD Bias", &envIblBakeConfig_.lodBias, -4.0f, 4.0f, "%.2f");
+		ImGui::Text("IBL Bake State: %s", envIblBaker_.getStateText().c_str());
+		if (!envIblStatus_.empty()) ImGui::TextWrapped("IBL Bake Message: %s", envIblStatus_.c_str());
 
 		overlay->checkBox("Enable IBL", &constantValue_.useIbl());
 		ImGui::SliderFloat("IBL Intensity", &enviroment_->envIntensity, 0.01f, 100.0f, "%.2f", 10);
@@ -1544,6 +1603,24 @@ void VulkanGLTFSampleViewer::OnUpdateUIOverlay(vks::UIOverlay* overlay)
 		}
 		reloadModel();
 	}
+	if (oldIblPanoramaPath != envIblPanoramaPath_) {
+		ImGuiIOHelper::writeValueApp("GLTFSampleViewer", "IblBakePanoramaPath", envIblPanoramaPath_);
+	}
+	if (oldIblBakeConfig.cubemapResolution != envIblBakeConfig_.cubemapResolution) {
+		ImGuiIOHelper::writeIntApp("GLTFSampleViewer", "IblBakeResolution", static_cast<int>(envIblBakeConfig_.cubemapResolution));
+	}
+	if (oldIblBakeConfig.sampleCount != envIblBakeConfig_.sampleCount) {
+		ImGuiIOHelper::writeIntApp("GLTFSampleViewer", "IblBakeSampleCount", static_cast<int>(envIblBakeConfig_.sampleCount));
+	}
+	if (oldIblBakeConfig.mipmapCount != envIblBakeConfig_.mipmapCount) {
+		ImGuiIOHelper::writeIntApp("GLTFSampleViewer", "IblBakeMipCount", static_cast<int>(envIblBakeConfig_.mipmapCount));
+	}
+	if (oldIblBakeConfig.outputFormat != envIblBakeConfig_.outputFormat) {
+		ImGuiIOHelper::writeIntApp("GLTFSampleViewer", "IblBakeOutputFormat", static_cast<int>(envIblBakeConfig_.outputFormat));
+	}
+	if (oldIblBakeConfig.lodBias != envIblBakeConfig_.lodBias) {
+		ImGuiIOHelper::writeValueApp("GLTFSampleViewer", "IblBakeLodBias", std::to_string(envIblBakeConfig_.lodBias));
+	}
 	if (overlay->header("Validation"))
 	{
 		const auto oldValidation = settings;
@@ -1586,6 +1663,41 @@ void VulkanGLTFSampleViewer::loadSettingsFromIni()
 		}
 		ImGuiIOHelper::readBoolApp("GLTFSampleViewer", "ShadowMaxDistanceAuto", shadowMaxDistanceAuto_);
 		shadowMaxDistanceAutoValue_ = shadowPass_.maxDistance;
+	}
+	{
+		ImGuiIOHelper::readValueApp("GLTFSampleViewer", "IblBakePanoramaPath", envIblPanoramaPath_);
+		if (envIblPanoramaPath_.empty()) {
+			ImGuiIOHelper::readValueApp("GLTFSampleViewer", "LastPanoramaFile", envIblPanoramaPath_);
+		}
+
+		int iblBakeResolution = static_cast<int>(envIblBakeConfig_.cubemapResolution);
+		if (ImGuiIOHelper::readIntApp("GLTFSampleViewer", "IblBakeResolution", iblBakeResolution)) {
+			envIblBakeConfig_.cubemapResolution = static_cast<uint32_t>(std::clamp(iblBakeResolution, 16, 4096));
+		}
+
+		int iblBakeSamples = static_cast<int>(envIblBakeConfig_.sampleCount);
+		if (ImGuiIOHelper::readIntApp("GLTFSampleViewer", "IblBakeSampleCount", iblBakeSamples)) {
+			envIblBakeConfig_.sampleCount = static_cast<uint32_t>(std::clamp(iblBakeSamples, 1, 65536));
+		}
+
+		int iblBakeMipCount = static_cast<int>(envIblBakeConfig_.mipmapCount);
+		if (ImGuiIOHelper::readIntApp("GLTFSampleViewer", "IblBakeMipCount", iblBakeMipCount)) {
+			envIblBakeConfig_.mipmapCount = static_cast<uint32_t>(std::max(0, iblBakeMipCount));
+		}
+
+		int iblBakeFormat = static_cast<int>(envIblBakeConfig_.outputFormat);
+		if (ImGuiIOHelper::readIntApp("GLTFSampleViewer", "IblBakeOutputFormat", iblBakeFormat)) {
+			envIblBakeConfig_.outputFormat = static_cast<uint32_t>(std::max(0, iblBakeFormat));
+		}
+
+		std::string iblBakeLodBias;
+		if (ImGuiIOHelper::readValueApp("GLTFSampleViewer", "IblBakeLodBias", iblBakeLodBias)) {
+			try {
+				envIblBakeConfig_.lodBias = std::stof(iblBakeLodBias);
+			}
+			catch (...) {
+			}
+		}
 	}
 
 	const std::string section = "Validation";
