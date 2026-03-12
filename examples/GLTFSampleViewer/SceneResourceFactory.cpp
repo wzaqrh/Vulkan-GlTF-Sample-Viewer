@@ -102,7 +102,7 @@ bool SceneResourceFactory::loadModel(AnimatedModel& model, tinygltf::Model& gltf
 		geometry.destroy(vulkanDevice_->logicalDevice);
 		return resetOnError();
 	}
-	geometry.rebuild(model.nodes_);
+	geometry.rebuild(model.nodes_, std::move(vertexBuffer), std::move(indexBuffer));
 
 	if (!sceneManager_->registerModelResources(
 		model,

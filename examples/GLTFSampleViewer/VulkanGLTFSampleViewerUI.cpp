@@ -1,8 +1,10 @@
 #include "VulkanGLTFSampleViewer.h"
 #include "ImGuiIOHelper.h"
 #include "IniFileHelper.h"
+#include "ResourceUuid.h"
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <filesystem>
 #include <sstream>
 #ifdef _WIN32
@@ -113,6 +115,26 @@ static std::string OpenCameraIniFileDialog(const std::string& initialPathOrDir)
 	return WideToUtf8(fileBuffer);
 }
 
+static std::string OpenTextureFileDialog(const std::string& initialPathOrDir)
+{
+	wchar_t fileBuffer[MAX_PATH] = { 0 };
+	wchar_t dirBuffer[MAX_PATH] = { 0 };
+	SetupInitialPathBuffers(initialPathOrDir, fileBuffer, dirBuffer);
+
+	OPENFILENAMEW ofn = {};
+	ofn.lStructSize = sizeof(ofn);
+	ofn.hwndOwner = GetActiveWindow();
+	ofn.lpstrFile = fileBuffer;
+	ofn.nMaxFile = MAX_PATH;
+	ofn.lpstrFilter = L"Texture Files (*.png;*.ktx;*.ktx2)\0*.png;*.ktx;*.ktx2\0All Files (*.*)\0*.*\0";
+	ofn.nFilterIndex = 1;
+	ofn.lpstrInitialDir = dirBuffer[0] ? dirBuffer : nullptr;
+	ofn.Flags = OFN_PATHMUSTEXIST | OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR;
+
+	if (!GetOpenFileNameW(&ofn)) return {};
+	return WideToUtf8(fileBuffer);
+}
+
 static std::string SaveCameraIniFileDialog(const std::string& initialPathOrDir)
 {
 	wchar_t fileBuffer[MAX_PATH] = { 0 };
@@ -137,6 +159,11 @@ static std::string SaveCameraIniFileDialog(const std::string& initialPathOrDir)
 }
 #else
 static std::string OpenCameraIniFileDialog(const std::string&)
+{
+	return {};
+}
+
+static std::string OpenTextureFileDialog(const std::string&)
 {
 	return {};
 }
@@ -846,8 +873,450 @@ static std::vector<std::string> sModelAssets =
 	"AttenuationTest",
 	"EnvironmentTest"
 };
+
+struct MaterialTextureSlotUiConfig
+{
+	int binding = MTL_TEX_BASE_COLOR_BINDING;
+	const char* label = "";
+};
+
+struct UvTransformState
+{
+	glm::vec2 translate = glm::vec2(0.0f);
+	glm::vec2 scale = glm::vec2(1.0f);
+	float rotationRad = 0.0f;
+};
+
+static AnimatedModel* findSceneModelById(VulkanGLTFSampleViewer& viewer, const gltfviewer::Uuid& modelId)
+{
+	for (auto& modelHandle : viewer.sceneModels_) {
+		AnimatedModel* model = modelHandle.get();
+		if (!model) continue;
+		if (model->id_ == modelId) return model;
+	}
+	return nullptr;
+}
+
+static int findTextureGlobalIndexById(const SceneManager& sceneManager, const gltfviewer::Uuid& textureId)
+{
+	const auto& textures = sceneManager.textureArray().textures();
+	for (int i = 0; i < static_cast<int>(textures.size()); ++i) {
+		if (textures[i].id == textureId) return i;
+	}
+	return -1;
+}
+
+static int mapLocalTextureIndexToGlobal(const AnimatedModel& model, const SceneManager& sceneManager, int localIndex)
+{
+	if (localIndex < 0 || localIndex >= static_cast<int>(model.textures_.size())) return -1;
+	const HTexture& textureHandle = model.textures_[localIndex];
+	if (!textureHandle) return -1;
+	return findTextureGlobalIndexById(sceneManager, textureHandle.id());
+}
+
+static int mapGlobalTextureIndexToLocal(const AnimatedModel& model, const SceneManager& sceneManager, int globalIndex)
+{
+	if (globalIndex < 0) return -1;
+	const auto& allTextures = sceneManager.textureArray().textures();
+	if (globalIndex >= static_cast<int>(allTextures.size())) return -1;
+
+	const gltfviewer::Uuid& targetTextureId = allTextures[globalIndex].id;
+	for (int localIndex = 0; localIndex < static_cast<int>(model.textures_.size()); ++localIndex) {
+		const HTexture& textureHandle = model.textures_[localIndex];
+		if (!textureHandle) continue;
+		if (textureHandle.id() == targetTextureId) return localIndex;
+	}
+	return -1;
+}
+
+static std::string extractTextureNameFromPath(const std::string& path)
+{
+	if (path.empty()) return {};
+	std::filesystem::path fsPath(path);
+	if (!fsPath.has_filename()) return path;
+	return fsPath.filename().string();
+}
+
+static std::string getTextureDebugNameFromLocal(const AnimatedModel& model, int localIndex)
+{
+	if (localIndex < 0 || localIndex >= static_cast<int>(model.textures_.size())) return {};
+	const HTexture& textureHandle = model.textures_[localIndex];
+	if (!textureHandle) return {};
+	const vks::Texture2D* texture = textureHandle.get();
+	if (!texture) return {};
+	return texture->debugName;
+}
+
+static std::string getTextureDebugNameFromGlobal(const SceneManager& sceneManager, int globalIndex)
+{
+	const auto& textures = sceneManager.textureArray().textures();
+	if (globalIndex < 0 || globalIndex >= static_cast<int>(textures.size())) return {};
+	return textures[globalIndex].debugName;
+}
+
+static std::string buildTextureUiLabel(const std::string& textureName, int localIndex, int globalIndex)
+{
+	std::string name = textureName;
+	if (name.empty()) name = "Texture";
+	if (localIndex >= 0) name += " [L" + std::to_string(localIndex) + "]";
+	if (globalIndex >= 0) name += " [G" + std::to_string(globalIndex) + "]";
+	return name;
+}
+
+static UvTransformState decomposeUvTransform(const glm::mat3& uvTransform)
+{
+	UvTransformState result{};
+	result.translate = glm::vec2(uvTransform[2][0], uvTransform[2][1]);
+
+	const glm::vec2 axisX(uvTransform[0][0], uvTransform[0][1]);
+	const glm::vec2 axisY(uvTransform[1][0], uvTransform[1][1]);
+	float scaleX = glm::length(axisX);
+	float scaleY = glm::length(axisY);
+	if (scaleX < 1e-6f) scaleX = 1.0f;
+	if (scaleY < 1e-6f) scaleY = 1.0f;
+	result.scale = glm::vec2(scaleX, scaleY);
+	result.rotationRad = std::atan2(axisX.y, axisX.x);
+	return result;
+}
+
+static glm::mat3 composeUvTransform(const UvTransformState& state)
+{
+	const float s = std::sin(state.rotationRad);
+	const float c = std::cos(state.rotationRad);
+	const glm::mat3 mRotation = glm::mat3(
+		c, -s, 0.0f,
+		s, c, 0.0f,
+		0.0f, 0.0f, 1.0f);
+	const glm::mat3 mScale = glm::mat3(
+		state.scale.x, 0.0f, 0.0f,
+		0.0f, state.scale.y, 0.0f,
+		0.0f, 0.0f, 1.0f);
+	const glm::mat3 mTranslation = glm::mat3(
+		1.0f, 0.0f, 0.0f,
+		0.0f, 1.0f, 0.0f,
+		state.translate.x, state.translate.y, 1.0f);
+	return mTranslation * mRotation * mScale;
+}
+
+static bool drawUvSetSelector(int bindingIdx, MaterialProperties& editedProperties)
+{
+	const int values[3] = { -2, 0, 1 };
+	int currentValue = editedProperties.params.getSamplerUVSet(bindingIdx);
+	int currentIndex = 0;
+	for (int i = 0; i < 3; ++i) {
+		if (values[i] == currentValue) {
+			currentIndex = i;
+			break;
+		}
+	}
+	if (!ImGui::Combo("UV Set", &currentIndex, "Disabled\0UV0\0UV1\0")) return false;
+	editedProperties.params.getSamplerUVSet(bindingIdx) = values[std::clamp(currentIndex, 0, 2)];
+	return true;
+}
+
+static bool drawMaterialTextureSlotEditor(
+	VulkanGLTFSampleViewer& viewer,
+	AnimatedModel& selectedModel,
+	MaterialProperties& editedProperties,
+	const MaterialTextureSlotUiConfig& slotConfig,
+	bool& outTextureBindingChanged)
+{
+	if (!viewer.sceneManager_) return false;
+
+	bool edited = false;
+	const int bindingIdx = slotConfig.binding - MATERIAL_TEXTURE_FIRST_BINDING;
+	if (bindingIdx < 0 || bindingIdx >= MATERIAL_TEXTURE_COUNT) return false;
+
+	ImGui::PushID(slotConfig.binding);
+	if (ImGui::TreeNode(slotConfig.label)) {
+		int localTextureIndex = editedProperties.textureIndexs[bindingIdx];
+		const int globalTexIndexFromParams = editedProperties.params.getSamplerTexIndex(bindingIdx);
+		const bool slotEnabled = editedProperties.params.getSamplerUVSet(bindingIdx) >= 0;
+		if ((localTextureIndex < 0 || localTextureIndex >= static_cast<int>(selectedModel.textures_.size())) && slotEnabled && globalTexIndexFromParams >= 0) {
+			const int recoveredLocalIndex = mapGlobalTextureIndexToLocal(selectedModel, *viewer.sceneManager_, globalTexIndexFromParams);
+			if (recoveredLocalIndex >= 0) {
+				localTextureIndex = recoveredLocalIndex;
+				editedProperties.textureIndexs[bindingIdx] = recoveredLocalIndex;
+			}
+		}
+		if (localTextureIndex >= static_cast<int>(selectedModel.textures_.size())) localTextureIndex = -1;
+		int globalTextureIndex = mapLocalTextureIndexToGlobal(selectedModel, *viewer.sceneManager_, localTextureIndex);
+		if (localTextureIndex >= 0 && globalTextureIndex >= 0 && editedProperties.params.getSamplerTexIndex(bindingIdx) != globalTextureIndex) {
+			editedProperties.params.getSamplerTexIndex(bindingIdx) = globalTextureIndex;
+			edited = true;
+		}
+
+		std::string preview = "None";
+		if (localTextureIndex >= 0) {
+			preview = buildTextureUiLabel(getTextureDebugNameFromLocal(selectedModel, localTextureIndex), localTextureIndex, globalTextureIndex);
+		}
+		else if (slotEnabled && globalTexIndexFromParams >= 0) {
+			preview = buildTextureUiLabel(getTextureDebugNameFromGlobal(*viewer.sceneManager_, globalTexIndexFromParams), -1, globalTexIndexFromParams);
+		}
+
+		if (ImGui::BeginCombo("Texture", preview.c_str())) {
+			bool isSelectedNone = (localTextureIndex < 0);
+			if (ImGui::Selectable("None", isSelectedNone)) {
+				editedProperties.textureIndexs[bindingIdx] = -1;
+				editedProperties.params.getSamplerUVSet(bindingIdx) = -2;
+				editedProperties.params.getSamplerTexIndex(bindingIdx) = 0;
+				edited = true;
+				outTextureBindingChanged = true;
+			}
+			for (int i = 0; i < static_cast<int>(selectedModel.textures_.size()); ++i) {
+				const int mappedGlobal = mapLocalTextureIndexToGlobal(selectedModel, *viewer.sceneManager_, i);
+				std::string itemLabel = buildTextureUiLabel(getTextureDebugNameFromLocal(selectedModel, i), i, mappedGlobal);
+				const bool isSelected = (i == localTextureIndex);
+				if (ImGui::Selectable(itemLabel.c_str(), isSelected)) {
+					editedProperties.textureIndexs[bindingIdx] = i;
+					editedProperties.params.getSamplerUVSet(bindingIdx) = std::max(editedProperties.params.getSamplerUVSet(bindingIdx), 0);
+					editedProperties.params.getSamplerTexIndex(bindingIdx) = std::max(mappedGlobal, 0);
+					edited = true;
+					outTextureBindingChanged = true;
+				}
+				if (isSelected) ImGui::SetItemDefaultFocus();
+			}
+			ImGui::EndCombo();
+		}
+
+		if (ImGui::Button("Browse...")) {
+			std::string initPath;
+			ImGuiIOHelper::readValueApp("GLTFSampleViewer", "LastTextureFile", initPath);
+			if (initPath.empty()) initPath = viewer.modelFilleName_;
+			const std::string texturePath = OpenTextureFileDialog(initPath);
+			if (!texturePath.empty()) {
+				vks::Texture2D newTexture;
+				const bool loaded = newTexture.loadFromFile(
+					texturePath,
+					VK_FORMAT_R8G8B8A8_UNORM,
+					viewer.vulkanDevice,
+					viewer.getGraphicsQueue(),
+					VK_IMAGE_USAGE_SAMPLED_BIT,
+					VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+				if (loaded) {
+					newTexture.id = createResourceUuid();
+					newTexture.debugName = extractTextureNameFromPath(texturePath);
+					const gltfviewer::Uuid textureId = newTexture.id;
+					std::vector<vks::Texture2D> texturesToAppend;
+					texturesToAppend.push_back(std::move(newTexture));
+					const uint32_t globalIndex = viewer.sceneManager_->textureArray().append(std::move(texturesToAppend));
+
+					selectedModel.textures_.emplace_back(viewer.sceneManager_.get(), textureId);
+					const int newLocalIndex = static_cast<int>(selectedModel.textures_.size()) - 1;
+					editedProperties.textureIndexs[bindingIdx] = newLocalIndex;
+					editedProperties.params.getSamplerUVSet(bindingIdx) = std::max(editedProperties.params.getSamplerUVSet(bindingIdx), 0);
+					editedProperties.params.getSamplerTexIndex(bindingIdx) = static_cast<int>(globalIndex);
+					edited = true;
+					outTextureBindingChanged = true;
+					ImGuiIOHelper::writeValueApp("GLTFSampleViewer", "LastTextureFile", texturePath);
+				}
+				else {
+					viewer.materialEditor_.setStatusMessage("Texture load failed");
+				}
+			}
+		}
+
+		edited |= drawUvSetSelector(bindingIdx, editedProperties);
+
+		UvTransformState uvState = decomposeUvTransform(glm::mat3(editedProperties.params.getSamplerUVTransform(bindingIdx)));
+		float rotationDeg = glm::degrees(uvState.rotationRad);
+		bool uvEdited = false;
+		uvEdited |= ImGui::DragFloat2("UV Translate", &uvState.translate.x, 0.001f, -16.0f, 16.0f, "%.4f");
+		uvEdited |= ImGui::DragFloat2("UV Scale", &uvState.scale.x, 0.001f, -16.0f, 16.0f, "%.4f");
+		uvEdited |= ImGui::DragFloat("UV Rotate (deg)", &rotationDeg, 0.1f, -360.0f, 360.0f, "%.2f");
+		if (uvEdited) {
+			uvState.rotationRad = glm::radians(rotationDeg);
+			editedProperties.params.getSamplerUVTransform(bindingIdx) = composeUvTransform(uvState);
+			edited = true;
+		}
+
+		ImGui::TreePop();
+	}
+	ImGui::PopID();
+	return edited;
+}
+
+static void DrawCurrentMaterialWindow(VulkanGLTFSampleViewer& viewer)
+{
+	const MaterialPickSelection& selection = viewer.materialEditor_.selection();
+	const float windowX = std::max(10.0f, float(viewer.width) - 380.0f);
+	ImGui::SetNextWindowPos(ImVec2(windowX, 10.0f), ImGuiCond_FirstUseEver);
+	ImGui::SetNextWindowSize(ImVec2(380.0f, 680.0f), ImGuiCond_FirstUseEver);
+	ImGui::SetNextWindowBgAlpha(0.9f);
+	if (!ImGui::Begin("Current Material")) {
+		ImGui::End();
+		return;
+	}
+
+	ImGui::TextUnformatted("Alt + Left Click to pick material");
+	if (!selection.status.empty()) ImGui::TextWrapped("%s", selection.status.c_str());
+	if (!selection.hasSelection) {
+		ImGui::End();
+		return;
+	}
+
+	ImGui::Separator();
+	const char* modelName = selection.modelName.empty() ? "<unnamed>" : selection.modelName.c_str();
+	const char* materialName = selection.materialName.empty() ? "<unnamed>" : selection.materialName.c_str();
+	ImGui::Text("Model: %s", modelName);
+	ImGui::Text("Material: %s", materialName);
+	ImGui::Text("Node Index: %d", selection.nodeIndex);
+	ImGui::Text("Primitive Index: %d", selection.primitiveIndex);
+	ImGui::Text("Primitive Material Index: %d", selection.primitiveMaterialIndex);
+	ImGui::Text("Hit Distance: %.4f", selection.hitDistance);
+	if (selection.usedSkinFallback) ImGui::TextUnformatted("Path: AABB Fallback (Skinned)");
+	else if (selection.usedTrianglePrecision) ImGui::TextUnformatted("Path: Triangle Precise");
+
+	if (!viewer.sceneManager_) {
+		ImGui::End();
+		return;
+	}
+
+	Material* selectedMaterial = viewer.materialEditor_.resolveSelectedMaterial(*viewer.sceneManager_);
+	if (!selectedMaterial) {
+		ImGui::TextUnformatted("Material reference is no longer valid.");
+		ImGui::End();
+		return;
+	}
+
+	MaterialProperties editedProperties = selectedMaterial->properties;
+	bool edited = false;
+	bool textureBindingChanged = false;
+	AnimatedModel* selectedModel = findSceneModelById(viewer, selection.modelId);
+
+	auto drawTextureSlot = [&](int binding, const char* label) {
+		if (!selectedModel) return false;
+		MaterialTextureSlotUiConfig slotConfig{};
+		slotConfig.binding = binding;
+		slotConfig.label = label;
+		return drawMaterialTextureSlotEditor(viewer, *selectedModel, editedProperties, slotConfig, textureBindingChanged);
+	};
+
+	if (ImGui::CollapsingHeader("Base PBR", ImGuiTreeNodeFlags_DefaultOpen)) {
+		edited |= drawTextureSlot(MTL_TEX_BASE_COLOR_BINDING, "BaseColor Texture");
+		edited |= ImGui::ColorEdit4("Base Color Factor", &editedProperties.params.u_BaseColorFactor.x);
+
+		edited |= drawTextureSlot(MTL_TEX_NORMAL_BINDING, "Normal Texture");
+		edited |= ImGui::SliderFloat("Normal Scale", &editedProperties.params.u_NormalScale, 0.0f, 8.0f, "%.3f");
+
+		edited |= drawTextureSlot(MTL_TEX_METALLIC_ROUGHNESS_BINDING, "MetallicRoughness Texture");
+		edited |= ImGui::SliderFloat("Metallic Factor", &editedProperties.params.u_MetallicFactor, 0.0f, 1.0f, "%.3f");
+		edited |= ImGui::SliderFloat("Roughness Factor", &editedProperties.params.u_RoughnessFactor, 0.0f, 1.0f, "%.3f");
+
+		edited |= ImGui::SliderFloat("IOR", &editedProperties.params.u_Ior, 1.0f, 3.0f, "%.3f");
+
+		edited |= drawTextureSlot(MTL_TEX_OCCLUSION_BINDING, "Occlusion Texture");
+		edited |= ImGui::SliderFloat("Occlusion Strength", &editedProperties.params.u_OcclusionStrength, 0.0f, 1.0f, "%.3f");
+
+		int alphaModeUi = editedProperties.params.u_AlphaMode;
+		const int alphaModeNamesToValues[] = { ALPHAMODE_OPAQUE, ALPHAMODE_MASK, ALPHAMODE_BLEND };
+		int alphaModeUiIndex = 0;
+		for (int i = 0; i < 3; ++i) {
+			if (alphaModeNamesToValues[i] == alphaModeUi) {
+				alphaModeUiIndex = i;
+				break;
+			}
+		}
+		if (ImGui::Combo("Alpha Mode", &alphaModeUiIndex, "Opaque\0Mask\0Blend\0")) {
+			editedProperties.params.u_AlphaMode = alphaModeNamesToValues[std::clamp(alphaModeUiIndex, 0, 2)];
+			edited = true;
+		}
+		edited |= ImGui::SliderFloat("Alpha Cutoff", &editedProperties.params.u_AlphaCutoff, 0.0f, 1.0f, "%.3f");
+		edited |= ImGui::Checkbox("Double Sided", &editedProperties.doubleSided);
+	}
+
+	if (ImGui::CollapsingHeader("Emission", ImGuiTreeNodeFlags_DefaultOpen)) {
+		edited |= drawTextureSlot(MTL_TEX_EMISSIVE_BINDING, "Emissive Texture");
+		edited |= ImGui::ColorEdit3("Emissive Factor", &editedProperties.params.u_EmissiveFactor.x);
+		edited |= ImGui::DragFloat("Emissive Strength", &editedProperties.params.u_EmissiveStrength, 0.05f, 0.0f, 100.0f, "%.3f");
+	}
+
+	if (ImGui::CollapsingHeader("Sheen")) {
+		edited |= drawTextureSlot(MTL_TEX_SHEEN_COLOR_BINDING, "Sheen Color Texture");
+		edited |= ImGui::ColorEdit3("Sheen Color", &editedProperties.params.u_SheenColorFactor.x);
+		edited |= drawTextureSlot(MTL_TEX_SHEEN_ROUGHNESS_BINDING, "Sheen Roughness Texture");
+		edited |= ImGui::SliderFloat("Sheen Roughness", &editedProperties.params.u_SheenRoughnessFactor, 0.0f, 1.0f, "%.3f");
+	}
+
+	if (ImGui::CollapsingHeader("Clearcoat")) {
+		edited |= drawTextureSlot(MTL_TEX_CLEARCOAT_BINDING, "Clearcoat Texture");
+		edited |= ImGui::SliderFloat("Clearcoat Factor", &editedProperties.params.u_ClearcoatFactor, 0.0f, 1.0f, "%.3f");
+		edited |= drawTextureSlot(MTL_TEX_CLEARCOAT_ROUGHNESS_BINDING, "Clearcoat Roughness Texture");
+		edited |= ImGui::SliderFloat("Clearcoat Roughness", &editedProperties.params.u_ClearcoatRoughnessFactor, 0.0f, 1.0f, "%.3f");
+		edited |= drawTextureSlot(MTL_TEX_CLEARCOAT_NORMAL_BINDING, "Clearcoat Normal Texture");
+		edited |= ImGui::SliderFloat("Clearcoat Normal Scale", &editedProperties.params.u_ClearcoatNormalScale, 0.0f, 8.0f, "%.3f");
+	}
+
+	if (ImGui::CollapsingHeader("Transmission")) {
+		edited |= drawTextureSlot(MTL_TEX_TRANSMISSION_BINDING, "Transmission Texture");
+		edited |= ImGui::SliderFloat("Transmission Factor", &editedProperties.params.u_TransmissionFactor, 0.0f, 1.0f, "%.3f");
+		edited |= drawTextureSlot(MTL_TEX_DIFFUSE_TRANSIMISSION_BINDING, "Diffuse Transmission Texture");
+		edited |= ImGui::SliderFloat("Diffuse Transmission Factor", &editedProperties.params.u_DiffuseTransmissionFactor, 0.0f, 1.0f, "%.3f");
+		edited |= drawTextureSlot(MTL_TEX_DIFFUSE_TRANSIMISSION_COLOR_BINDING, "Diffuse Transmission Color Texture");
+		edited |= ImGui::ColorEdit3("Diffuse Transmission Color", &editedProperties.params.u_DiffuseTransmissionColorFactor.x);
+		edited |= drawTextureSlot(MTL_TEX_THICKNESS_BINDING, "Thickness Texture");
+		edited |= ImGui::SliderFloat("Thickness Factor", &editedProperties.params.u_ThicknessFactor, 0.0f, 1.0f, "%.3f");
+		edited |= ImGui::ColorEdit3("Attenuation Color", &editedProperties.params.u_AttenuationColor.x);
+		edited |= ImGui::DragFloat("Attenuation Distance", &editedProperties.params.u_AttenuationDistance, 0.1f, 0.0f, 10000.0f, "%.3f");
+	}
+
+	if (ImGui::CollapsingHeader("Iridescence")) {
+		edited |= ImGui::SliderFloat("Iridescence IOR", &editedProperties.params.u_IridescenceIor, 1.0f, 3.0f, "%.3f");
+		edited |= drawTextureSlot(MTL_TEX_IRIDESCENE_BINDING, "Iridescence Texture");
+		edited |= ImGui::SliderFloat("Iridescence Factor", &editedProperties.params.u_IridescenceFactor, 0.0f, 1.0f, "%.3f");
+		edited |= drawTextureSlot(MTL_TEX_IRIDESCENE_THICKNESS_BINDING, "Iridescence Thickness Texture");
+		edited |= ImGui::DragFloat("Iridescence Thickness Min", &editedProperties.params.u_IridescenceThicknessMinimum, 1.0f, 0.0f, 2000.0f, "%.1f");
+		edited |= ImGui::DragFloat("Iridescence Thickness Max", &editedProperties.params.u_IridescenceThicknessMaximum, 1.0f, 0.0f, 2000.0f, "%.1f");
+		if (editedProperties.params.u_IridescenceThicknessMaximum < editedProperties.params.u_IridescenceThicknessMinimum) {
+			editedProperties.params.u_IridescenceThicknessMaximum = editedProperties.params.u_IridescenceThicknessMinimum;
+			edited = true;
+		}
+	}
+
+	if (ImGui::CollapsingHeader("Anisotropy")) {
+		edited |= drawTextureSlot(MTL_TEX_ANISOTROPY_BINDING, "Anisotropy Texture");
+		edited |= ImGui::DragFloat3("Anisotropy Vector", &editedProperties.params.u_Anisotropy.x, 0.01f, -1.0f, 1.0f, "%.3f");
+		edited |= ImGui::DragFloat("Dispersion", &editedProperties.params.u_Dispersion, 0.001f, 0.0f, 1.0f, "%.4f");
+	}
+
+	if (ImGui::CollapsingHeader("Specular")) {
+		edited |= drawTextureSlot(MTL_TEX_SPECULAR_BINDING, "Specular Texture");
+		edited |= ImGui::SliderFloat("Specular Factor", &editedProperties.params.u_SpecularFactor, 0.0f, 2.0f, "%.3f");
+		edited |= drawTextureSlot(MTL_TEX_SPECULAR_COLOR_BINDING, "Specular Color Texture");
+		edited |= ImGui::ColorEdit3("Specular Color", &editedProperties.params.u_SpecularColorFactor.x);
+	}
+
+	if (!selectedModel) {
+		ImGui::Separator();
+		ImGui::TextUnformatted("Model reference invalid, texture binding edit disabled.");
+	}
+
+	if (edited) {
+		bool alphaModeChanged = false;
+		if (viewer.materialEditor_.applySelectedMaterialProperties(*viewer.sceneManager_, editedProperties, alphaModeChanged)) {
+			if (selectedModel) {
+				std::vector<VkWriteDescriptorSet> writeDescriptorSet;
+				viewer.sceneManager_->materialArray().uploadDescriptorSet2GpuForModel(*selectedModel, writeDescriptorSet);
+				if (!writeDescriptorSet.empty()) {
+					vkUpdateDescriptorSets(viewer.getVkDevice(), static_cast<uint32_t>(writeDescriptorSet.size()), writeDescriptorSet.data(), 0, nullptr);
+				}
+			}
+			if (alphaModeChanged) viewer.sceneManager_->markGdrStaticDirty();
+			if (viewer.gpuDrivenResources_ && viewer.gpuDrivenResources_->isReady()) {
+				if (textureBindingChanged) viewer.gpuDrivenResources_->rebuildStaticResources(*viewer.sceneManager_, viewer.sceneModels_);
+				else viewer.gpuDrivenResources_->refreshMaterialArray(*viewer.sceneManager_);
+			}
+			viewer.materialEditor_.setStatusMessage(textureBindingChanged ? "Material and texture updated" : "Material updated");
+		}
+	}
+
+	ImGui::End();
+}
+
 void VulkanGLTFSampleViewer::OnUpdateUIOverlay(vks::UIOverlay* overlay)
 {
+	materialEditor_.invalidateIfModelMissing(sceneModels_);
+	if (sceneManager_) materialEditor_.invalidateIfMaterialMissing(*sceneManager_);
 	cameraFixed_ = ui.visible && ImGui::GetIO().WantCaptureMouse;
 	int enviromentIndex, enviromentIndexOld;
 	enviromentIndex = enviromentIndexOld = getIndex(sEnviromentAssets, enviromentName_);
@@ -1104,6 +1573,7 @@ void VulkanGLTFSampleViewer::OnUpdateUIOverlay(vks::UIOverlay* overlay)
 			ImGuiIOHelper::writeBoolApp(section, "DebugPrintf", settings.validationDebugPrintf);
 		}
 	}
+	DrawCurrentMaterialWindow(*this);
 }
 
 void VulkanGLTFSampleViewer::loadSettingsFromIni()

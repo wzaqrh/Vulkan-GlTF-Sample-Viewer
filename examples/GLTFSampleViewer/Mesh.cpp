@@ -70,12 +70,19 @@ void Geometry::clear()
 {
 	meshes.clear();
 	primitives.clear();
+	cpuVertices.clear();
+	cpuIndices.clear();
 	id = createResourceUuid();
 }
 
-void Geometry::rebuild(const AnimatedModelNodeVector& nodes)
+void Geometry::rebuild(
+	const AnimatedModelNodeVector& nodes,
+	std::vector<Vertex>&& cpuVerticesIn,
+	std::vector<uint32_t>&& cpuIndicesIn)
 {
 	clear();
+	cpuVertices = std::move(cpuVerticesIn);
+	cpuIndices = std::move(cpuIndicesIn);
 	for (uint32_t rootIndex : nodes.rootNodeIndices()) {
 		collectGeometryData(nodes, rootIndex, meshes, primitives);
 	}

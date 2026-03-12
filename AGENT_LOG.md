@@ -4312,3 +4312,133 @@ Cutout 已经有独立的 GDR cull 和 `CutoutPass.Pure`，Transparent 也有自
 
 ### Notes
 - 已执行 `cmake --build build --config Release --target GLTFSampleViewer -j 8`，编译通过；工程既有 C4819 警告未处理。
+## 2026-03-12
+
+### Task
+为材质拾取准备 CPU 侧几何缓存（顶点/索引）。
+
+### Changes
+- 在 `Geometry` 中新增 `cpuVertices` 与 `cpuIndices` 只读缓存字段。
+- 在 `SceneResourceFactory::loadModel` 中把加载得到的 CPU 顶点/索引转存到 `Geometry`。
+- 在 `Geometry::clear`/`destroy` 生命周期中同步清理 CPU 缓存。
+
+### Rationale
+三角形精确拾取需要稳定可访问的 CPU 网格数据，直接复用加载阶段数据可避免额外读取或反解 GPU buffer。
+
+### Notes
+- 无
+## 2026-03-12
+
+### Task
+实现材质拾取核心：BVH/AABB 候选筛选 + 三角形精确求交。
+
+### Changes
+- 在 `AnimatedModelNodeVector` 增加 `queryRayCandidateDrawableNodeIndices`，支持 BVH 查询与空 BVH 线性回退。
+- 在 `AnimatedModel` 增加对应射线候选节点查询对外接口。
+- 新增 `MaterialEditor` 模块，完成屏幕射线构建、按模型局部空间求交、最近命中材质记录。
+- 对带皮肤动画模型启用 AABB 命中回退，避免 bind pose 三角与动画姿态不一致。
+
+### Rationale
+先通过 BVH 缩小候选节点，再进行 primitive 级 AABB 与三角形测试，可在保持精度的同时控制 CPU 代价。
+
+### Notes
+- 动画模型当前为 AABB 回退路径，后续如需精确拾取需引入动画后 CPU 顶点更新。
+## 2026-03-12
+
+### Task
+接入 Alt+左键拾取触发，并增加右侧当前材质信息窗口。
+
+### Changes
+- 在 Win32 `OnHandleMessage` 中接入 `Alt + WM_LBUTTONUP` 触发材质拾取，并在 ImGui 捕获鼠标时忽略。
+- 在 `VulkanGLTFSampleViewer` 新增 `MaterialEditor` 成员与 `pickMaterialAtScreenPos` 调用链。
+- 在 `OnUpdateUIOverlay` 增加独立窗口 `Current Material`，显示命中模型/材质/节点/primitive/距离与命中路径。
+- 每帧执行已选中模型有效性检查，模型移除后自动清理选中状态。
+
+### Rationale
+将拾取触发与展示解耦于现有左侧调参面板，可在不干扰相机交互的前提下快速定位当前材质。
+
+### Notes
+- 当前窗口为信息展示窗口，参数编辑在下一步提交接入。
+## 2026-03-12
+
+### Task
+实现当前材质核心 PBR 编辑并同步 GPU 资源。
+
+### Changes
+- 在 `Current Material` 窗口接入核心参数编辑：BaseColor/Metallic/Roughness/Emissive/EmissiveStrength/AlphaMode/AlphaCutoff/DoubleSided。
+- 在 `MaterialEditor` 增加材质有效性检查与 `applySelectedMaterialProperties`，按 `setProperties -> uploadParams2Gpu` 写回。
+- 在 `SceneManager` 增加 `markGdrStaticDirty()` 显式标脏接口。
+- 在 `GpuDrivenResources` 增加 `refreshMaterialArray()` 公共接口，编辑后刷新材质数组缓冲。
+- 当 `AlphaMode` 变化时触发 `markGdrStaticDirty()`，保障 GDR 队列重建。
+
+### Rationale
+材质编辑后的 CPU/GPU 一致性需要同时覆盖传统绘制路径与 GDR 路径；其中 AlphaMode 变化会影响队列分类，必须触发静态重建。
+
+### Notes
+- 本轮未接入 INI 持久化，编辑结果仅在运行期生效。
+## 2026-03-12
+
+### Task
+修复材质拾取最近命中问题，并补全材质编辑器的 UVTransform 与纹理浏览替换能力。
+
+### Changes
+- 调整 `MaterialEditor::pickFromScreen` 最近命中判定：改为按世界射线参数 `t` 比较最近交点，避免仅按欧氏距离带来的误选。
+- 局部射线方向改为使用未归一化方向参与求交，降低跨模型缩放场景下的数值偏差。
+- 在 `Current Material` 面板新增纹理槽编辑（BaseColor/Normal/MetallicRoughness/Occlusion/Emissive）、UV Set 选择、UV 平移/缩放/旋转编辑。
+- 新增 Win32 纹理文件浏览对话框（`png/ktx/ktx2`），支持将外部纹理加载进场景并绑定到当前材质槽位。
+- 材质修改后补齐 GPU 同步：更新材质参数、更新对应模型材质描述符；纹理绑定变化时重建 GDR 静态资源，其他参数变化仅刷新材质数组。
+- 在 `VulkanGLTFSampleViewer` 增加 `getVkDevice/getGraphicsQueue` 访问器，供 UI 静态辅助函数安全调用。
+
+### Rationale
+拾取需要严格遵循“沿射线最近交点”语义，才能避免上层物体被穿透选中。材质编辑同时涉及 Uniform、Descriptor 和 GDR 纹理数组，必须在一次编辑链路中同步，避免出现 UI 已改但渲染未更新的问题。
+
+### Notes
+- 纹理浏览当前仅实现 Win32；非 Win32 平台会返回空路径。
+## 2026-03-12
+
+### Task
+按参考项目 mfc 的材质面板层级重组 ImGui 材质编辑界面。
+
+### Changes
+- 读取并对齐 `参考项目/mfc/Pds3DPropertyPane.cpp` 的材质分组结构。
+- 将 `Current Material` 重排为：`Base PBR / Emission / Sheen / Clearcoat / Transmission / Iridescence / Anisotropy / Specular`。
+- 把纹理槽编辑（含 UVSet 与 UV Transform）从独立 `Texture Slots` 区迁移到对应分组内，保持“纹理+参数”就近组织。
+
+### Rationale
+参考项目的材质面板按材质扩展语义分组，定位参数更直接；按同样层级组织后，调参与排错路径与参考项目一致，避免跨区域来回切换。
+
+### Notes
+- 目前仅对齐“分组组织与字段归类”，未引入 MFC 侧的材质库导入/选择控件语义。
+## 2026-03-12
+
+### Task
+修复材质拾取射线 Y 映射错误，并增强材质槽初始纹理索引恢复逻辑。
+
+### Changes
+- `buildWorldRayFromScreen` 的 NDC Y 由 `1 - 2y/h` 改为 `2y/h - 1`，匹配当前 Vulkan 正高度 viewport + 深度 0..1 的逆投影路径。
+- 材质槽 UI 增加 `global texture index -> model local texture index` 回填，避免旧数据/混合索引导致槽位初始化显示为 None。
+- 移除材质槽绘制阶段的自动清空行为，避免仅打开面板即把材质纹理绑定误改为禁用。
+- `pickFromScreen` 增加候选节点空集回退：当 BVH 查询无结果时按全节点可绘制 primitive 扫描，避免因候选筛选失效导致漏选。
+
+### Rationale
+屏幕拾取必须与实际渲染坐标系一致；当前工程使用正高度 viewport，而相机投影已在矩阵层做 Y 翻转，若再按 OpenGL 风格反转屏幕 Y 会导致射线镜像。材质槽初始化则需要兼容局部/全局纹理索引，避免 UI 首帧误清空。
+
+### Notes
+- 已检查本工程 `vkCmdSetViewport` 调用均传入正高度，未使用负高度 viewport 翻转。
+## 2026-03-12
+
+### Task
+修复材质纹理槽名称显示与预设相机首次拖拽跳变问题。
+
+### Changes
+- 在 `vks::Texture` 增加 `debugName` 字段，用于保存纹理显示名。
+- 在 `TextureFactory::createFromGltf` 中优先用 `texture.name`、其次 `image.name`、再次 `image.uri` 文件名回填 `debugName`。
+- 材质面板纹理下拉框改为显示纹理名（并附带 `L/G` 索引），不再只显示纯数字索引。
+- 外部 `Browse...` 导入纹理时，使用文件名初始化 `debugName`，保证新贴图可读。
+- 在 `Camera1::load` 为 glTF 预设相机同步 `rotAround_`，使 orbit 内部状态与当前旋转一致。
+
+### Rationale
+纹理槽仅显示索引会导致材质排查效率低；直接使用 glTF 纹理名可以快速定位资源。预设相机未同步 orbit 状态会在第一次拖拽时把旋转重置到默认角度附近，造成突变。
+
+### Notes
+- 纹理名在 glTF 未提供时回退为 `Texture N`。

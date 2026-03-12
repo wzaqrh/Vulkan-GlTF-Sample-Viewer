@@ -206,6 +206,13 @@ void Camera1::load(float aspect, glm::vec3 min, glm::vec3 max, tinygltf::Model& 
 
 		newCam.setPosition(translation);
 		newCam.setRotation(rot);
+		{
+			constexpr float kOrbitPitchLimit = float(M_PI) * 0.5f - 0.01f;
+			const glm::vec3 euler = glm::eulerAngles(rot);
+			newCam.rotAround_.x = glm::clamp(euler.x, -kOrbitPitchLimit, kOrbitPitchLimit);
+			newCam.rotAround_.y = euler.y;
+			newCam.rotAround_.z = 0.0f;
+		}
 
 		glm::vec3 target = (max + min) * 0.5f;
 		newCam.baseDistance_ = newCam.distance_ = glm::distance(target, translation);

@@ -105,6 +105,7 @@ public:
 	void invalidateBvh() const;
 	void appendVisibleNodeWorldBBoxes(const glm::mat4& viewProjection, const glm::mat4& rootTransform, std::vector<BoundingBox>& outBoxes) const;
 	void queryVisibleDrawableNodeIndices(const glm::mat4& viewProjectionWithRoot, std::vector<uint32_t>& outNodeIndices) const;
+	void queryRayCandidateDrawableNodeIndices(const glm::vec3& rayOrigin, const glm::vec3& rayDirection, std::vector<uint32_t>& outNodeIndices) const;
 	bool hasDrawableNodeBvhData() const;
 
 private:
@@ -184,6 +185,7 @@ public:
 		const glm::mat4& viewProjection,
 		const glm::mat4& rootTransform = glm::mat4(1.0f)) const;
 	void appendVisibleNodeWorldBBoxes(const glm::mat4& viewProjection, std::vector<BoundingBox>& outBoxes) const;
+	void queryRayCandidateDrawableNodeIndices(const glm::vec3& rayOrigin, const glm::vec3& rayDirection, std::vector<uint32_t>& outIndices) const;
 	bool hasDrawableNodeBvhData() const;
 	glm::mat4 makeGroundTransformForTargetBBox(const BoundingBox& targetBBox, const glm::vec2& scaleXZ = glm::vec2(1.0f), float yOffset = 0.0f) const;
 

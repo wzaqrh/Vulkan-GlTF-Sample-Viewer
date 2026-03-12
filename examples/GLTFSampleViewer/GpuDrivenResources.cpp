@@ -841,6 +841,12 @@ bool GpuDrivenResources::rebuildStaticResources(SceneManager& sceneManager, cons
 	return true;
 }
 
+void GpuDrivenResources::refreshMaterialArray(SceneManager& sceneManager)
+{
+	if (!materialArrayBuffer_.buffer) return;
+	uploadMaterialArray(sceneManager);
+}
+
 bool GpuDrivenResources::updatePerFrameResources(uint32_t frameIndex, SceneManager& sceneManager, const std::vector<HAnimatedModel>& models, const glm::mat4& viewMatrix)
 {
 	if (frameIndex >= kMaxFramesInFlight) return false;

@@ -107,6 +107,7 @@ public:
 	MaterialArray& materialArray();
 	MeshArray& meshArray();
 	bool consumeGdrStaticDirty();
+	void markGdrStaticDirty();
 	void buildPrimitiveGpuArray(const std::vector<HAnimatedModel>& models, std::vector<PrimitiveGpu>& outPrimitives) const;
 	void buildPrimitiveGpuArrayAll(const std::vector<HAnimatedModel>& models, std::vector<PrimitiveGpu>& outPrimitives) const;
 	void buildInstanceGpuArrayOpaque(const std::vector<HAnimatedModel>& models, std::vector<InstanceGpu>& outInstances) const;

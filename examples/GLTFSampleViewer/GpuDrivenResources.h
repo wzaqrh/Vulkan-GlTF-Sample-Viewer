@@ -93,6 +93,7 @@ public:
 
 	bool rebuildStaticResources(SceneManager& sceneManager, const std::vector<HAnimatedModel>& models);
 	bool updatePerFrameResources(uint32_t frameIndex, SceneManager& sceneManager, const std::vector<HAnimatedModel>& models, const glm::mat4& viewMatrix);
+	void refreshMaterialArray(SceneManager& sceneManager);
 
 	bool isReady() const;
 	bool hasDrawableInstances(uint32_t frameIndex) const;

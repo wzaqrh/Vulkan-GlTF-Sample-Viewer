@@ -79,11 +79,16 @@ public:
 	gltfviewer::Uuid id;
 	std::vector<Mesh> meshes;
 	std::vector<Primitive> primitives;
+	std::vector<Vertex> cpuVertices;
+	std::vector<uint32_t> cpuIndices;
 	VertexBuffer vertexBuffer;
 	IndexBuffer indexBuffer;
 
 	Geometry();
 	void destroy(VkDevice device);
 	void clear();
-	void rebuild(const AnimatedModelNodeVector& nodes);
+	void rebuild(
+		const AnimatedModelNodeVector& nodes,
+		std::vector<Vertex>&& cpuVerticesIn = {},
+		std::vector<uint32_t>&& cpuIndicesIn = {});
 };

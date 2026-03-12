@@ -36,6 +36,7 @@ class Texture
 {
   public:
 	gltfviewer::Uuid             id{};
+	std::string           debugName;
 	vks::VulkanDevice*    device = nullptr;
 	VkImage               image = VK_NULL_HANDLE;
 	VkImageLayout         imageLayout = VK_IMAGE_LAYOUT_UNDEFINED;

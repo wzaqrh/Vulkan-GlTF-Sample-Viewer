@@ -13,6 +13,7 @@
 #include "SceneResourceFactory.h"
 #include "SceneManager.h"
 #include "GpuDrivenResources.h"
+#include "MaterialEditor.h"
 #include "GLTFConfig.h"
 #include <array>
 #include <memory>
@@ -242,6 +243,7 @@ public:
 	std::vector<SceneDrawRef> frameTransmissionDrawRefs_;
 	std::vector<SceneDrawRef> frameTransparentDrawRefs_;
 	DrawableQueueGroup frameSkyDrawables_;
+	MaterialEditor materialEditor_;
 
 	float animationTime_ = 0.0f;
 	bool cameraFixed_ = false;
@@ -390,6 +392,9 @@ public:
 	void OnUpdateUIOverlay(vks::UIOverlay* overlay) override;
 	void loadSettingsFromIni();
 	void applyStartupArgsFromCommandLine();
+	void pickMaterialAtScreenPos(float x, float y);
+	VkDevice getVkDevice() const { return device; }
+	VkQueue getGraphicsQueue() const { return queue; }
 
 	void mouseMoved(double x, double y, int32_t mouseFlag, bool& handled) override;
 	void mouseWheeled(short wheelDelta, bool& handled) override;

@@ -2,6 +2,25 @@
 #include "GltfReadUtils.h"
 #include "ResourceUuid.h"
 
+namespace
+{
+std::string extractFileName(const std::string& path)
+{
+	const size_t slashPos = path.find_last_of("/\\");
+	if (slashPos == std::string::npos) return path;
+	if (slashPos + 1 >= path.size()) return path;
+	return path.substr(slashPos + 1);
+}
+
+std::string buildTextureDebugName(const tinygltf::Texture& gltfTexture, const tinygltf::Image& gltfImage, size_t textureIndex)
+{
+	if (!gltfTexture.name.empty()) return gltfTexture.name;
+	if (!gltfImage.name.empty()) return gltfImage.name;
+	if (!gltfImage.uri.empty()) return extractFileName(gltfImage.uri);
+	return "Texture " + std::to_string(textureIndex);
+}
+}
+
 void TextureFactory::destroyTextures(std::vector<vks::Texture2D>& textures) const
 {
 	for (auto& texture : textures) {
@@ -76,6 +95,7 @@ bool TextureFactory::createFromGltf(
 			true,
 			uploadCommand);
 		outTextures[i].id = createResourceUuid();
+		outTextures[i].debugName = buildTextureDebugName(gltfTexture, glTFImage, i);
 
 		if (deleteBuffer) delete[] buffer;
 	}

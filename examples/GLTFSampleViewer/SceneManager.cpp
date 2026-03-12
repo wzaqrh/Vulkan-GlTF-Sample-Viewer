@@ -521,6 +521,11 @@ bool SceneManager::consumeGdrStaticDirty()
 	return dirty;
 }
 
+void SceneManager::markGdrStaticDirty()
+{
+	gdrStaticDirty_ = true;
+}
+
 const TextureArray& SceneManager::textureArray() const
 {
 	return textureArray_;

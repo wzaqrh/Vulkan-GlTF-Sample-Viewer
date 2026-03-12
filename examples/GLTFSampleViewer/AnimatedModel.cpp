@@ -4,8 +4,10 @@
 #include "frustum.hpp"
 #include "bvh/v2/default_builder.h"
 #include <algorithm>
+#include <cmath>
 #include <glm/gtc/matrix_transform.hpp>
 #include <cstring>
+#include <limits>
 #include <span>
 
 namespace
@@ -45,6 +47,79 @@ void appendVisibleNodeIndicesFromBvh(
 		const glm::vec3 bboxMin(bbox.min[0], bbox.min[1], bbox.min[2]);
 		const glm::vec3 bboxMax(bbox.max[0], bbox.max[1], bbox.max[2]);
 		if (!frustum.checkAABB(bboxMin, bboxMax)) continue;
+
+		if (node.is_leaf()) {
+			const size_t begin = node.index.first_id();
+			const size_t end = begin + node.index.prim_count();
+			for (size_t i = begin; i < end; ++i) {
+				if (i >= bvh.prim_ids.size()) continue;
+				const size_t primId = bvh.prim_ids[i];
+				outNodeIndices.push_back(static_cast<uint32_t>(primId));
+			}
+		}
+		else {
+			const uint32_t firstChild = static_cast<uint32_t>(node.index.first_id());
+			stack.push_back(firstChild);
+			stack.push_back(firstChild + 1u);
+		}
+	}
+}
+
+bool intersectRayAABB(
+	const glm::vec3& rayOrigin,
+	const glm::vec3& rayDirection,
+	const glm::vec3& boxMin,
+	const glm::vec3& boxMax)
+{
+	constexpr float kEpsilon = 1e-6f;
+	float tMin = 0.0f;
+	float tMax = std::numeric_limits<float>::max();
+
+	for (int axis = 0; axis < 3; ++axis) {
+		const float originAxis = rayOrigin[axis];
+		const float directionAxis = rayDirection[axis];
+		const float minAxis = boxMin[axis];
+		const float maxAxis = boxMax[axis];
+
+		if (std::abs(directionAxis) <= kEpsilon) {
+			if (originAxis < minAxis || originAxis > maxAxis) return false;
+			continue;
+		}
+
+		float t0 = (minAxis - originAxis) / directionAxis;
+		float t1 = (maxAxis - originAxis) / directionAxis;
+		if (t0 > t1) std::swap(t0, t1);
+
+		tMin = std::max(tMin, t0);
+		tMax = std::min(tMax, t1);
+		if (tMax < tMin) return false;
+	}
+	return tMax >= 0.0f;
+}
+
+void appendRayCandidateNodeIndicesFromBvh(
+	const AnimatedModelNodeVector::DrawableNodeBvh& bvh,
+	const glm::vec3& rayOrigin,
+	const glm::vec3& rayDirection,
+	std::vector<uint32_t>& outNodeIndices)
+{
+	outNodeIndices.clear();
+	if (bvh.nodes.empty()) return;
+
+	std::vector<uint32_t> stack;
+	stack.reserve(64);
+	stack.push_back(0u);
+
+	while (!stack.empty()) {
+		const uint32_t nodeIndex = stack.back();
+		stack.pop_back();
+		if (nodeIndex >= bvh.nodes.size()) continue;
+
+		const auto& node = bvh.nodes[nodeIndex];
+		const auto bbox = node.get_bbox();
+		const glm::vec3 bboxMin(bbox.min[0], bbox.min[1], bbox.min[2]);
+		const glm::vec3 bboxMax(bbox.max[0], bbox.max[1], bbox.max[2]);
+		if (!intersectRayAABB(rayOrigin, rayDirection, bboxMin, bboxMax)) continue;
 
 		if (node.is_leaf()) {
 			const size_t begin = node.index.first_id();
@@ -258,6 +333,38 @@ void AnimatedModelNodeVector::queryVisibleDrawableNodeIndices(const glm::mat4& v
 			const BoundingBox& localBox = drawableNodeLocalBoxes_[i];
 			if (!localBox) continue;
 			if (!frustum.checkAABB(localBox.min, localBox.max)) continue;
+			drawableNodeVisibleIndices_.push_back(i);
+		}
+	}
+
+	outNodeIndices.reserve(drawableNodeVisibleIndices_.size());
+	for (uint32_t visibleIndex : drawableNodeVisibleIndices_) {
+		if (visibleIndex >= drawableNodeIndicesForBvh_.size()) continue;
+		outNodeIndices.push_back(drawableNodeIndicesForBvh_[visibleIndex]);
+	}
+}
+
+void AnimatedModelNodeVector::queryRayCandidateDrawableNodeIndices(
+	const glm::vec3& rayOrigin,
+	const glm::vec3& rayDirection,
+	std::vector<uint32_t>& outNodeIndices) const
+{
+	ensureDrawableNodeBvhCache();
+
+	outNodeIndices.clear();
+	if (drawableNodeIndicesForBvh_.empty()) return;
+	if (glm::length(rayDirection) <= 1e-6f) return;
+
+	if (drawableNodeBvh_.nodes.size()) {
+		appendRayCandidateNodeIndicesFromBvh(drawableNodeBvh_, rayOrigin, rayDirection, drawableNodeVisibleIndices_);
+	}
+	else {
+		drawableNodeVisibleIndices_.clear();
+		drawableNodeVisibleIndices_.reserve(drawableNodeLocalBoxes_.size());
+		for (uint32_t i = 0; i < drawableNodeLocalBoxes_.size(); ++i) {
+			const BoundingBox& localBox = drawableNodeLocalBoxes_[i];
+			if (!localBox) continue;
+			if (!intersectRayAABB(rayOrigin, rayDirection, localBox.min, localBox.max)) continue;
 			drawableNodeVisibleIndices_.push_back(i);
 		}
 	}
@@ -905,6 +1012,14 @@ void AnimatedModel::invalidateDrawableNodeBvhCache()
 void AnimatedModel::queryVisibleDrawableNodeIndices(const glm::mat4& viewProjectionWithRoot, std::vector<uint32_t>& outIndices) const
 {
 	nodes_.queryVisibleDrawableNodeIndices(viewProjectionWithRoot, outIndices);
+}
+
+void AnimatedModel::queryRayCandidateDrawableNodeIndices(
+	const glm::vec3& rayOrigin,
+	const glm::vec3& rayDirection,
+	std::vector<uint32_t>& outIndices) const
+{
+	nodes_.queryRayCandidateDrawableNodeIndices(rayOrigin, rayDirection, outIndices);
 }
 
 void AnimatedModel::appendDrawableQueueGroupBySingleNode(

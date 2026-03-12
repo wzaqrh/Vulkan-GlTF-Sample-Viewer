@@ -1183,10 +1183,35 @@ void VulkanGLTFSampleViewer::mouseMoved(double x, double y, int32_t mouseFlag, b
 #endif
 }
 
+void VulkanGLTFSampleViewer::pickMaterialAtScreenPos(float x, float y)
+{
+	if (!userCamera_) {
+		materialEditor_.clearSelection();
+		materialEditor_.setStatusMessage("Pick failed: camera unavailable");
+		return;
+	}
+
+	materialEditor_.invalidateIfModelMissing(sceneModels_);
+	materialEditor_.pickFromScreen(x, y, width, height, *userCamera_, sceneModels_);
+}
+
 #if defined(_WIN32)
-void VulkanGLTFSampleViewer::OnHandleMessage(HWND, UINT uMsg, WPARAM wParam, LPARAM)
+void VulkanGLTFSampleViewer::OnHandleMessage(HWND, UINT uMsg, WPARAM wParam, LPARAM lParam)
 {
 	ImGuiIO& io = ImGui::GetIO();
+	if (uMsg == WM_LBUTTONUP) {
+		const bool altDown = (GetKeyState(VK_MENU) & 0x8000) != 0;
+		if (altDown) {
+			const bool uiCapturesMouse = ui.visible && io.WantCaptureMouse;
+			if (!uiCapturesMouse) {
+				const float mouseX = float(LOWORD(lParam));
+				const float mouseY = float(HIWORD(lParam));
+				pickMaterialAtScreenPos(mouseX, mouseY);
+			}
+			return;
+		}
+	}
+
 	if (!ui.visible) return;
 	if (!io.WantCaptureKeyboard) return;
 
