@@ -1,29 +1,19 @@
-#include "EnvironmentIblBaker.h"
+﻿#include "EnvironmentIblBaker.h"
+#include "GltfIblSampler.h"
 #include "stb_image.h"
 #include <array>
 #include <chrono>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <vector>
-
 #if defined(_WIN32)
 #include <windows.h>
 #endif
 
 namespace
 {
-const char* kSamplerSymbolName = "?sample@IBLLib@@YA?AW4Result@1@PEBD00W4Distribution@1@IIIW4OutputFormat@1@M_N@Z";
-
-enum IblDistribution : unsigned int
-{
-	IblDistributionLambertian = 0u,
-	IblDistributionGGX = 1u,
-	IblDistributionCharlie = 2u
-};
-
-using IblSampleProc = int(__cdecl*)(const char*, const char*, const char*, unsigned int, unsigned int, unsigned int, unsigned int, unsigned int, float, bool);
-
 std::string bakeStateToText(EnvironmentIblBakeState state)
 {
 	if (state == EnvironmentIblBakeState::Idle) return "Idle";
@@ -32,6 +22,44 @@ std::string bakeStateToText(EnvironmentIblBakeState state)
 	if (state == EnvironmentIblBakeState::CacheHit) return "CacheHit";
 	if (state == EnvironmentIblBakeState::Done) return "Done";
 	if (state == EnvironmentIblBakeState::Failed) return "Failed";
+	return "Unknown";
+}
+
+void logBakerMessage(const std::string& message)
+{
+	if (message.empty()) return;
+#if defined(_WIN32)
+	static bool consoleReady = false;
+	if (!consoleReady) {
+		if (!AttachConsole(ATTACH_PARENT_PROCESS)) {
+			AllocConsole();
+		}
+		FILE* stream = nullptr;
+		freopen_s(&stream, "CONOUT$", "w", stdout);
+		freopen_s(&stream, "CONOUT$", "w", stderr);
+		consoleReady = true;
+	}
+#endif
+	fprintf(stderr, "%s\n", message.c_str());
+	printf("%s\n", message.c_str());
+#if defined(_WIN32)
+	OutputDebugStringA(message.c_str());
+	OutputDebugStringA("\n");
+#endif
+}
+
+const char* iblResultToText(IBLLib::Result result)
+{
+	if (result == IBLLib::Success) return "Success";
+	if (result == IBLLib::VulkanInitializationFailed) return "VulkanInitializationFailed";
+	if (result == IBLLib::VulkanError) return "VulkanError";
+	if (result == IBLLib::InputPanoramaFileNotFound) return "InputPanoramaFileNotFound";
+	if (result == IBLLib::ShaderFileNotFound) return "ShaderFileNotFound";
+	if (result == IBLLib::ShaderCompilationFailed) return "ShaderCompilationFailed";
+	if (result == IBLLib::FileNotFound) return "FileNotFound";
+	if (result == IBLLib::InvalidArgument) return "InvalidArgument";
+	if (result == IBLLib::KtxError) return "KtxError";
+	if (result == IBLLib::StbError) return "StbError";
 	return "Unknown";
 }
 
@@ -104,83 +132,35 @@ bool validatePanoramaByCpuDecode(const std::string& panoramaPath, std::string& o
 	return true;
 }
 
-#if defined(_WIN32)
-std::wstring utf8ToWide(const std::string& input)
-{
-	if (input.empty()) return {};
-	const int length = MultiByteToWideChar(CP_UTF8, 0, input.c_str(), -1, nullptr, 0);
-	if (length <= 0) return {};
-	std::wstring output;
-	output.resize(static_cast<size_t>(length - 1));
-	MultiByteToWideChar(CP_UTF8, 0, input.c_str(), -1, output.data(), length);
-	return output;
-}
-
-std::vector<std::filesystem::path> buildSamplerDllCandidates()
-{
-	std::vector<std::filesystem::path> candidates;
-	std::filesystem::path current = std::filesystem::current_path();
-	for (int i = 0; i < 6; ++i) {
-		candidates.push_back(current / "environment_assets" / "GltfIblSampler.dll");
-		candidates.push_back(current / "bin" / "GltfIblSampler.dll");
-		if (!current.has_parent_path()) break;
-		current = current.parent_path();
-	}
-	candidates.push_back("GltfIblSampler.dll");
-	return candidates;
-}
-
 bool runSampler(
 	const std::string& panoramaPath,
-	const std::string& outputCubePath,
-	unsigned int distribution,
+	const std::string& outputPath,
+	IBLLib::Distribution distribution,
 	const EnvironmentIblBakeConfig& config,
 	std::string& outError)
 {
-	HMODULE module = nullptr;
-	std::filesystem::path loadedPath;
-	for (const auto& candidate : buildSamplerDllCandidates()) {
-		if (!std::filesystem::exists(candidate) && candidate != std::filesystem::path("GltfIblSampler.dll")) continue;
-		const std::wstring widePath = utf8ToWide(candidate.generic_string());
-		module = LoadLibraryW(widePath.c_str());
-		if (module != nullptr) {
-			loadedPath = candidate;
-			break;
-		}
-	}
-	if (!module) {
-		outError = "Load GltfIblSampler.dll failed";
-		return false;
-	}
-
-	IblSampleProc sampleProc = reinterpret_cast<IblSampleProc>(GetProcAddress(module, kSamplerSymbolName));
-	if (!sampleProc) {
-		FreeLibrary(module);
-		outError = "GetProcAddress for IBLLib::sample failed";
-		return false;
-	}
-
-	const int sampleResult = sampleProc(
+	const auto outputFormat = static_cast<IBLLib::OutputFormat>(config.outputFormat);
+	const IBLLib::Result sampleResult = IBLLib::sample(
 		panoramaPath.c_str(),
-		outputCubePath.c_str(),
+		outputPath.c_str(),
 		nullptr,
 		distribution,
 		config.cubemapResolution,
 		config.mipmapCount,
 		config.sampleCount,
-		config.outputFormat,
+		outputFormat,
 		config.lodBias,
 		false);
 
-	FreeLibrary(module);
-
-	if (sampleResult != 0) {
-		outError = "IBLLib::sample failed with code " + std::to_string(sampleResult) + ", dll=" + loadedPath.generic_string();
+	if (sampleResult != IBLLib::Result::Success) {
+		outError = "IBLLib::sample failed with code "
+			+ std::to_string(static_cast<int>(sampleResult))
+			+ " (" + iblResultToText(sampleResult) + ")";
+		logBakerMessage(outError);
 		return false;
 	}
 	return true;
 }
-#endif
 }
 
 EnvironmentIblBaker::~EnvironmentIblBaker()
@@ -336,9 +316,11 @@ std::string EnvironmentIblBaker::buildCacheKey(const std::string& panoramaPath, 
 	if (!input.is_open()) return {};
 
 	static constexpr uint64_t kFnvOffset = 1469598103934665603ull;
+	static constexpr size_t kHashReadChunkSize = 64 * 1024;
 	uint64_t hash = kFnvOffset;
 
-	std::array<char, 1024 * 1024> readBuffer{};
+	std::vector<char> readBuffer(kHashReadChunkSize, 0);
+	if (readBuffer.empty()) return {};
 	while (input.good()) {
 		input.read(readBuffer.data(), readBuffer.size());
 		const std::streamsize readSize = input.gcount();
@@ -392,28 +374,27 @@ EnvironmentIblBakeResult EnvironmentIblBaker::runBakeTask(
 		return result;
 	}
 
-#if defined(_WIN32)
 	const std::string lambertPath = (outputRoot / "lambertian" / "diffuse.ktx2").generic_string();
 	const std::string ggxPath = (outputRoot / "ggx" / "specular.ktx2").generic_string();
 	const std::string charliePath = (outputRoot / "charlie" / "sheen.ktx2").generic_string();
 	const std::string sourcePath = (outputRoot / "source" / "cubemap.ktx2").generic_string();
 
 	std::string samplerError;
-	if (!runSampler(panoramaPath, lambertPath, IblDistributionLambertian, config, samplerError)) {
+	if (!runSampler(panoramaPath, lambertPath, IBLLib::Distribution::Lambertian, config, samplerError)) {
 		result.success = false;
 		result.errorText = samplerError;
 		result.statusText = "Failed";
 		return result;
 	}
 
-	if (!runSampler(panoramaPath, ggxPath, IblDistributionGGX, config, samplerError)) {
+	if (!runSampler(panoramaPath, ggxPath, IBLLib::Distribution::GGX, config, samplerError)) {
 		result.success = false;
 		result.errorText = samplerError;
 		result.statusText = "Failed";
 		return result;
 	}
 
-	if (!runSampler(panoramaPath, charliePath, IblDistributionCharlie, config, samplerError)) {
+	if (!runSampler(panoramaPath, charliePath, IBLLib::Distribution::Charlie, config, samplerError)) {
 		result.success = false;
 		result.errorText = samplerError;
 		result.statusText = "Failed";
@@ -427,12 +408,6 @@ EnvironmentIblBakeResult EnvironmentIblBaker::runBakeTask(
 		return result;
 	}
 	std::filesystem::copy_file(ggxPath, sourcePath, std::filesystem::copy_options::overwrite_existing, ignoreError);
-#else
-	result.success = false;
-	result.errorText = "Environment IBL bake is currently supported on Win32 only";
-	result.statusText = "Failed";
-	return result;
-#endif
 
 	if (!isBakeOutputReady(outputRoot)) {
 		result.success = false;

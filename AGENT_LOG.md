@@ -4505,3 +4505,86 @@ Cutout 已经有独立的 GDR cull 和 `CutoutPass.Pure`，Transparent 也有自
 
 ### Notes
 - `IblBakeOutputFormat` 当前默认仍为 `R8G8B8A8_UNORM`，后续可在 UI 增加格式下拉再细化验证策略。
+
+## 2026-03-13
+
+### Task
+将环境 IBL 烘焙从外部 DLL 动态调用改为源码内嵌直连调用。
+
+### Changes
+- 在 `examples/GLTFSampleViewer` 下新增 `IblSampler` 子模块（拷贝 `glTF-IBL-Sampler` 核心源码与内嵌 shader），并纳入 `GLTFSampleViewer` 目标编译。
+- 将 `EnvironmentIblBaker` 从 `LoadLibrary/GetProcAddress` 改为直接调用 `IBLLib::sample`，移除 DLL 路径搜索分支。
+- 将 IBL 采样器 `ShaderCompiler` 改为基于现有 `shaderc` 编译 GLSL，避免额外引入 `glslang` 构建链。
+- 由于仓库缺少 `stb_image_write.h`，将 `STBImage::saveHdr/savePng` 调整为显式返回失败（当前烘焙路径不依赖该分支）。
+
+### Rationale
+源码内嵌可以消除运行时 DLL 装载不确定性（路径、符号名、版本不匹配），并让烘焙逻辑与主程序统一发布。复用工程现有 `shaderc` 依赖可降低构建复杂度与符号冲突风险。
+
+### Notes
+- 已本地通过 `cmake --build build --target GLTFSampleViewer --config Debug`。
+- `saveHdr/savePng` 目前不可用；如后续需要导出 LUT PNG，需补齐 `stb_image_write.h` 或改为项目内其它图像写出方案。
+
+## 2026-03-13
+
+### Task
+修复内嵌 IBL 采样器返回 `ShaderCompilationFailed`（code 5）的问题并增强错误可读性。
+
+### Changes
+- 修正 `IblSampler/ShaderCompiler.cpp`：当入口函数不是 `main` 时，自动注入宏把目标入口别名到 `main`，兼容 `filter.frag` 中 `panoramaToCubeMap/filterCubeMap` 双入口风格。
+- `EnvironmentIblBaker` 新增 `IBLLib::Result` 到字符串的映射，报错从纯数字改为“数字 + 枚举名”。
+- 重新编译验证 `GLTFSampleViewer` Debug 目标通过。
+
+### Rationale
+该采样器原始实现依赖 glslang 的“自定义 source entry point”能力；改为 shaderc 后如果仍直接传非 `main` 入口，会触发编译失败。通过宏别名保持 shader 不改、入口语义不变，改动最小且稳定。
+
+### Notes
+- 当前失败信息会显示如：`IBLLib::sample failed with code 5 (ShaderCompilationFailed)`。
+
+## 2026-03-13
+
+### Task
+修复 IBL 内嵌采样器入口编译失败并在烘焙失败时同步输出控制台日志。
+
+### Changes
+- 重写 `IblSampler/ShaderCompiler.cpp`，修复非 `main` 入口编译路径：当请求入口不是 `main` 时自动注入宏别名并以 `main` 作为编译入口。
+- 在 shader 编译失败时输出完整上下文（stage、requestedEntry、compileEntry、shaderc 原始错误）到 `stdout/stderr` 与 `OutputDebugString`。
+- 在 `EnvironmentIblBaker` 的 `IBLLib::sample` 失败路径同步输出错误到 `stdout/stderr` 与 `OutputDebugString`。
+- Win32 下新增“按需附加/创建控制台”逻辑，确保 GUI 子系统下也能看到 console 日志。
+
+### Rationale
+原始 glTF-IBL-Sampler 依赖 glslang 的自定义入口能力，迁移到 shaderc 后必须显式兼容非 `main` 入口。仅在 UI 文本显示错误会降低排障效率，因此需要把关键失败信息同步输出到控制台和调试输出窗口。
+
+### Notes
+- 若从 VS 启动，可在 Output 窗口看到同样错误；若无父控制台，会自动创建控制台窗口。
+
+## 2026-03-13
+
+### Task
+修复内嵌 IBL shader 入口兼容导致的 `#version must occur first` 编译错误。
+
+### Changes
+- `IblSampler/ShaderCompiler.cpp` 非 `main` 入口策略从“头部宏替换”改为“源码末尾追加 `main` 包装函数调用目标入口”，避免破坏 GLSL `#version` 首行约束。
+- `IblSampler/lib.cpp` 中 IBL 两个 fragment pipeline 的入口名改为 `main`，与 shaderc 生成的 SPIR-V 入口保持一致。
+- 重新编译确认 `GLTFSampleViewer` Debug 通过。
+
+### Rationale
+GLSL 要求 `#version` 必须是首个预处理指令，头部注入宏会直接触发编译失败；通过尾部包装函数可保持源结构不变并兼容 shaderc。pipeline 入口名需与 SPIR-V 导出入口一致，否则会在管线创建阶段失配。
+
+### Notes
+- 运行期失败信息仍会同步输出到 UI、console 与 VS 输出窗口。
+
+## 2026-03-13
+
+### Task
+继续修复 IBL 内嵌 shader 入口兼容问题，避免 `Missing entry point` 持续出现。
+
+### Changes
+- `IblSampler/ShaderCompiler.cpp` 新增入口提升逻辑：优先把 `void <Entry>(` 直接改写为 `void main(`，不再依赖宏插入。
+- 保留兜底策略：当未找到函数定义时才追加 `main` 包装函数。
+- 编译失败时将最终送编译 GLSL 落盘到 `cache/ibl/last_failed_ibl_shader_stage*_*.glsl`，并打印落盘路径到日志输出。
+
+### Rationale
+直接改写函数定义可确保 SPIR-V 存在唯一 `main` 入口，避免某些驱动/编译器在 wrapper 路径下仍报告缺失入口。失败源码落盘可显著提升后续排障效率。
+
+### Notes
+- 仍保留 console + OutputDebugString 双通道日志输出。
