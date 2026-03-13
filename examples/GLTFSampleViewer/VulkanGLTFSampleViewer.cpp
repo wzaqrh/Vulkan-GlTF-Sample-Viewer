@@ -459,6 +459,7 @@ void VulkanGLTFSampleViewer::prepare()
 	textureCommandTaskManager_ = std::make_unique<vks::CommandTaskManager>(vulkanDevice, vulkanDevice->commandPool);
 	if (!initScene()) return;
 	preparePipelines();
+	syncAllFlightFrameResources();
 	buildCommandBuffers();
 	prepared = true;
 }
@@ -852,6 +853,7 @@ void VulkanGLTFSampleViewer::refreshSceneAfterModelReload(tinygltf::Model& gltfC
 	if (gpuDrivenResources_ && gpuDrivenResources_->isReady() && gpuDrivenEnabled_ && gpuDrivenSupported_) {
 		gpuDrivenResources_->rebuildStaticResources(*sceneManager_, sceneModels_);
 	}
+	syncAllFlightFrameResources();
 	applyDebugLabelsToSceneResources();
 
 	if (graphNeedsRebuild && rgGraph_) {
@@ -1103,6 +1105,55 @@ void VulkanGLTFSampleViewer::applyDebugLabelsToSceneResources()
 		labelModelResources(modelHandle, baseName);
 	}
 	if (gpuDrivenResources_) gpuDrivenResources_->applyDebugLabels(debugLabel_.get());
+}
+
+void VulkanGLTFSampleViewer::syncAllFlightFrameResources()
+{
+	const uint32_t activeFrameIndex = rgFrameIndex_ % kMaxFramesInFlight;
+
+	// 统一在重建后主动填充所有 flight 帧数据，避免某一帧首次切换时命中未初始化的 UBO/SSBO/Indirect 缓冲。
+	for (uint32_t frameIndex = 0; frameIndex < kMaxFramesInFlight; ++frameIndex) {
+		if (userCamera_) {
+			userCamera_->setFrameIndex(frameIndex);
+			userCamera_->uploadParams2Gpu();
+		}
+		if (lightMgr_) {
+			lightMgr_->setFrameIndex(frameIndex);
+			lightMgr_->uploadParams2Gpu();
+		}
+		if (enviroment_) {
+			enviroment_->setFrameIndex(frameIndex);
+			enviroment_->uploadParams2Gpu();
+		}
+		if (skyBox_) {
+			skyBox_->setFrameIndex(frameIndex);
+			skyBox_->setAnimationTime(animationTime_);
+		}
+		for (auto& modelHandle : sceneModels_) {
+			if (!modelHandle) continue;
+			modelHandle->setFrameIndex(frameIndex);
+			modelHandle->setAnimationTime(animationTime_);
+		}
+	}
+
+	if (gpuDrivenEnabled_ && gpuDrivenResources_ && gpuDrivenResources_->isReady() && sceneManager_) {
+		const glm::mat4 viewMatrix = userCamera_ ? userCamera_->getViewMatrix() : glm::mat4(1.0f);
+		for (uint32_t frameIndex = 0; frameIndex < kMaxFramesInFlight; ++frameIndex) {
+			if (!gpuDrivenResources_->updatePerFrameResources(frameIndex, *sceneManager_, sceneModels_, viewMatrix)) {
+				gpuDrivenEnabled_ = false;
+				break;
+			}
+		}
+	}
+
+	if (userCamera_) userCamera_->setFrameIndex(activeFrameIndex);
+	if (lightMgr_) lightMgr_->setFrameIndex(activeFrameIndex);
+	if (enviroment_) enviroment_->setFrameIndex(activeFrameIndex);
+	if (skyBox_) skyBox_->setFrameIndex(activeFrameIndex);
+	for (auto& modelHandle : sceneModels_) {
+		if (!modelHandle) continue;
+		modelHandle->setFrameIndex(activeFrameIndex);
+	}
 }
 
 BoundingBox VulkanGLTFSampleViewer::getSceneBoundingBox() const

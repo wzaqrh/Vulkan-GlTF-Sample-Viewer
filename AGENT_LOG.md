@@ -4588,3 +4588,19 @@ GLSL 要求 `#version` 必须是首个预处理指令，头部注入宏会直接
 
 ### Notes
 - 仍保留 console + OutputDebugString 双通道日志输出。
+
+## 2026-03-14
+
+### Task
+修复 `kMaxFramesInFlight=2` 下在启动/模型重载/切换渲染开关后出现的闪白屏问题。
+
+### Changes
+- 在 `VulkanGLTFSampleViewer` 新增 `syncAllFlightFrameResources()`，统一在重建后预热全部 flight 帧的 Camera/Light/Environment/Model 动态数据。
+- `syncAllFlightFrameResources()` 增加对 GPU-driven 每帧资源的全帧预更新（`updatePerFrameResources`），避免下一帧命中未初始化 indirect/count 数据。
+- 在 `prepare()`、`refreshSceneAfterModelReload()` 以及 UI 的 `Apply Macros`、`oldConstantValue`、`oldSmaaEnabled` 重建分支后调用该同步函数。
+
+### Rationale
+闪白屏只在双 flight 帧稳定出现，且集中在“资源重建后的下一帧”，本质是某些按帧分配的 UBO/SSBO/Indirect 数据未被同时填充，导致切到另一个 flight 槽位时只执行清屏而缺失有效绘制。通过在重建后一次性同步全部 flight 帧，可以把这类未初始化窗口消除。
+
+### Notes
+- 无

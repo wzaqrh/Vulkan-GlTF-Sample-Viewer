@@ -332,6 +332,7 @@ public:
 	void createOpaqueFramebuffer();
 #endif
 	void applyDebugLabelsToSceneResources();
+	void syncAllFlightFrameResources();
 	BoundingBox getSceneBoundingBox() const;
 	void buildSceneDrawBatches(std::vector<SceneDrawBatch>& sceneBatches);
 	void rebuildFrameSceneDrawCache();

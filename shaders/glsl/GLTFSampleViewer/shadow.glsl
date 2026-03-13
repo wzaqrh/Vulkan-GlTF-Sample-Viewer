@@ -33,26 +33,39 @@ float getCascadeBlendFactor(int cascadeIndex)
 vec3 projectToShadowSpace(vec3 worldPos, int cascadeIndex)
 {
     vec4 shadowClip = u_ShadowViewProjection[cascadeIndex] * vec4(worldPos, 1.0);
-    if (shadowClip.w <= 0.0) return vec3(-1.0);
+    if (shadowClip.w <= 0.0) return vec3(-2.0);
 
     vec3 shadowNdc = shadowClip.xyz / shadowClip.w;
     return vec3(shadowNdc.xy * 0.5 + 0.5, shadowNdc.z);
 }
 
-float computeShadowBias(vec3 normal, vec3 lightDir, vec3 projCoord, int cascadeIndex)
+float computeShadowBias(vec3 normal, vec3 lightDir, vec3 worldPos, int cascadeIndex)
 {
     float cascadeFactor = getCascadeBlendFactor(cascadeIndex);
     float normalBiasScale = mix(u_ShadowCascadeBiasScale.x, u_ShadowCascadeBiasScale.y, cascadeFactor);
     float rpdbScale = mix(u_ShadowCascadeBiasScale.z, u_ShadowCascadeBiasScale.w, cascadeFactor);
     float ndotl = clampedDot(normalize(normal), normalize(lightDir));
     float normalBias = u_ShadowNormalBias * max(normalBiasScale, 0.0) * (1.0 - ndotl);
-    float rpdb = u_ShadowRpdb * max(rpdbScale, 0.0) * max(abs(dFdx(projCoord.z)), abs(dFdy(projCoord.z)));
+
+    float viewDepth = -(u_ViewMatrix * vec4(worldPos, 1.0)).z;
+    float viewDepthGrad = max(abs(dFdx(viewDepth)), abs(dFdy(viewDepth)));
+    float splitStart = (cascadeIndex == 0) ? 0.0 : getCascadeSplit(cascadeIndex - 1);
+    float splitEnd = getCascadeSplit(cascadeIndex);
+    float splitSpan = max(0.01, splitEnd - splitStart);
+    float rpdbGrad = clamp(viewDepthGrad / splitSpan, 0.0, 0.25);
+    float splitBand = max(splitSpan * max(0.02, clamp(u_ShadowCascadeBlend, 0.0, 0.5)), 0.10);
+    float distToSplit = min(abs(viewDepth - splitStart), abs(viewDepth - splitEnd));
+    float splitFade = smoothstep(0.0, splitBand, distToSplit);
+
+    float rpdb = u_ShadowRpdb * max(rpdbScale, 0.0) * rpdbGrad * splitFade;
     return max(u_ShadowBias, u_ShadowBias + normalBias + rpdb);
 }
 
 float sampleShadowCmp(vec2 uv, float compareDepth, int cascadeIndex)
 {
-    float depth = texture(u_ShadowSampler, vec3(uv, float(cascadeIndex))).r;
+    vec2 texelSize = 1.0 / vec2(textureSize(u_ShadowSampler, 0).xy);
+    vec2 uvClamped = clamp(uv, texelSize * 0.5, vec2(1.0) - texelSize * 0.5);
+    float depth = texture(u_ShadowSampler, vec3(uvClamped, float(cascadeIndex))).r;
     return (compareDepth <= depth) ? 1.0 : 0.0;
 }
 
@@ -95,7 +108,9 @@ float reduceLightBleed(float pMax, float amount)
 
 float calculateShadowVSM(vec3 projCoord, float bias, int cascadeIndex)
 {
-    vec2 moments = texture(u_ShadowSampler, vec3(projCoord.xy, float(cascadeIndex))).rg;
+    vec2 texelSize = 1.0 / vec2(textureSize(u_ShadowSampler, 0).xy);
+    vec2 uvClamped = clamp(projCoord.xy, texelSize * 0.5, vec2(1.0) - texelSize * 0.5);
+    vec2 moments = texture(u_ShadowSampler, vec3(uvClamped, float(cascadeIndex))).rg;
     float compareDepth = clamp(projCoord.z - bias, 0.0, 1.0);
 
     float lit = (compareDepth <= moments.x) ? 1.0 : 0.0;
@@ -114,20 +129,16 @@ float calculateShadowSimple(vec3 projCoord, float bias, int cascadeIndex)
 float evaluateCascadeShadow(vec3 worldPos, vec3 normal, vec3 lightDir, int cascadeIndex, out bool valid)
 {
     vec3 projCoord = projectToShadowSpace(worldPos, cascadeIndex);
-    if (projCoord.x < 0.0 || projCoord.x > 1.0 || projCoord.y < 0.0 || projCoord.y > 1.0) {
+    if (projCoord.z <= -1.5) {
         valid = false;
         return 1.0;
     }
-    if (projCoord.z < 0.0 || projCoord.z > 1.0) {
-        valid = false;
-        return 1.0;
-    }
-
     valid = true;
-    float bias = computeShadowBias(normal, lightDir, projCoord, cascadeIndex);
-    if (SHADOW_MODE == SHADOW_MODE_SIMPLE) return calculateShadowSimple(projCoord, bias, cascadeIndex);
-    if (SHADOW_MODE == SHADOW_MODE_PCF) return calculateShadowPCF(projCoord, bias, cascadeIndex);
-    if (SHADOW_MODE == SHADOW_MODE_VSM) return calculateShadowVSM(projCoord, bias, cascadeIndex);
+    vec3 projCoordClamped = vec3(clamp(projCoord.xy, vec2(0.0), vec2(1.0)), clamp(projCoord.z, 0.0, 1.0));
+    float bias = computeShadowBias(normal, lightDir, worldPos, cascadeIndex);
+    if (SHADOW_MODE == SHADOW_MODE_SIMPLE) return calculateShadowSimple(projCoordClamped, bias, cascadeIndex);
+    if (SHADOW_MODE == SHADOW_MODE_PCF) return calculateShadowPCF(projCoordClamped, bias, cascadeIndex);
+    if (SHADOW_MODE == SHADOW_MODE_VSM) return calculateShadowVSM(projCoordClamped, bias, cascadeIndex);
     return 1.0;
 }
 
@@ -136,7 +147,8 @@ float getCascadeStitchBand(int cascadeIndex)
     float startDepth = (cascadeIndex == 0) ? 0.0 : getCascadeSplit(cascadeIndex - 1);
     float endDepth = getCascadeSplit(cascadeIndex);
     float span = max(0.01, endDepth - startDepth);
-    return max(span * 0.02, 0.05);
+    float ratioBand = span * clamp(u_ShadowCascadeBlend, 0.0, 0.5);
+    return max(max(span * 0.02, ratioBand), 0.05);
 }
 
 float calculateDirectionalShadow(vec3 worldPos, vec3 normal, vec3 lightDir)
@@ -165,12 +177,13 @@ float calculateDirectionalShadow(vec3 worldPos, vec3 normal, vec3 lightDir)
     if (!hasShadow) return 1.0;
 
     float stitchBand = getCascadeStitchBand(cascadeIndexBase);
+    float blendedShadow = shadowValue;
     if (cascadeIndexBase > 0) {
         float splitPrev = getCascadeSplit(cascadeIndexBase - 1);
         if (abs(viewDepth - splitPrev) <= stitchBand) {
             bool validPrev = false;
             float valuePrev = evaluateCascadeShadow(worldPos, normal, lightDir, cascadeIndexBase - 1, validPrev);
-            if (validPrev) shadowValue = min(shadowValue, valuePrev);
+            if (validPrev) blendedShadow = min(blendedShadow, valuePrev);
         }
     }
     if (cascadeIndexBase < cascadeCount - 1) {
@@ -178,11 +191,11 @@ float calculateDirectionalShadow(vec3 worldPos, vec3 normal, vec3 lightDir)
         if (abs(viewDepth - splitCurr) <= stitchBand) {
             bool validNext = false;
             float valueNext = evaluateCascadeShadow(worldPos, normal, lightDir, cascadeIndexBase + 1, validNext);
-            if (validNext) shadowValue = min(shadowValue, valueNext);
+            if (validNext) blendedShadow = min(blendedShadow, valueNext);
         }
     }
 
-    return shadowValue;
+    return blendedShadow;
 }
 
 float getShadowCascadeDebugValue(vec3 worldPos)

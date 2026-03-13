@@ -358,9 +358,10 @@ bool ShadowPassResources::createDepthSampler(VkDevice device)
 	samplerCI.magFilter = VK_FILTER_LINEAR;
 	samplerCI.minFilter = VK_FILTER_LINEAR;
 	samplerCI.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
-	samplerCI.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
-	samplerCI.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
-	samplerCI.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
+	// 级联边界处 PCF 核如果采到 border（白）会形成漏光白线，改为 clamp-to-edge 保持边缘连续性。
+	samplerCI.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+	samplerCI.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+	samplerCI.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
 	samplerCI.maxAnisotropy = 1.0f;
 	samplerCI.compareEnable = VK_FALSE;
 	samplerCI.minLod = 0.0f;
@@ -1033,7 +1034,8 @@ void VulkanGLTFSampleViewer::updateShadowCamera()
 
 		buildCascadeSplits(effectiveNear, effectiveFar, cascadeCount, shadowPass_.splitLambda, cascadeSplits);
 		lightMgr_->params.u_ShadowCascadeCount = static_cast<int>(cascadeCount);
-		lightMgr_->params.u_ShadowCascadeBlend = 0.0f;
+		// 级联边界过渡带比例，供 shader 在 split 附近平滑拼接，降低可见接缝。
+		lightMgr_->params.u_ShadowCascadeBlend = (cascadeCount > 1) ? 0.10f : 0.0f;
 		lightMgr_->params.u_ShadowMaxDistance = effectiveFar;
 		lightMgr_->params.u_ShadowSplitLambda = shadowPass_.splitLambda;
 		lightMgr_->params.u_ShadowCascadeSplits = glm::vec4(effectiveFar);
@@ -1047,9 +1049,15 @@ void VulkanGLTFSampleViewer::updateShadowCamera()
 	const glm::vec3 upRef = (std::abs(glm::dot(lightDir, glm::vec3(0.0f, 1.0f, 0.0f))) > 0.99f)
 		? glm::vec3(1.0f, 0.0f, 0.0f)
 		: glm::vec3(0.0f, 1.0f, 0.0f);
+	std::array<bool, SHADOW_CASCADE_MAX> cascadeHasValidFit{};
 	for (uint32_t cascadeIndex = 0; cascadeIndex < cascadeCount; ++cascadeIndex) {
-		const float cascadeNear = (cascadeIndex == 0) ? effectiveNear : cascadeSplits[cascadeIndex - 1];
-		const float cascadeFar = cascadeSplits[cascadeIndex];
+		const float cascadeNearBase = (cascadeIndex == 0) ? effectiveNear : cascadeSplits[cascadeIndex - 1];
+		const float cascadeFarBase = cascadeSplits[cascadeIndex];
+		const float cascadeSpan = std::max(0.01f, cascadeFarBase - cascadeNearBase);
+		// 在 split 两侧引入重叠区，避免相邻 cascade 由于紧裁剪产生“刚好漏一条线”的空隙。
+		const float depthOverlap = (cascadeCount > 1) ? std::max(0.25f, cascadeSpan * 0.10f) : 0.0f;
+		const float cascadeNear = std::max(effectiveNear, cascadeNearBase - depthOverlap);
+		const float cascadeFar = std::min(farClip, cascadeFarBase + depthOverlap);
 		glm::mat4 cascadeProjection{};
 		if (!buildCascadeProjectionFromCamera(cameraProjection, cascadeNear, cascadeFar, cascadeProjection)) continue;
 		vks::Frustum cascadeFrustum(cascadeProjection * viewMatrix);
@@ -1161,6 +1169,42 @@ void VulkanGLTFSampleViewer::updateShadowCamera()
 		if (cameraUbo.buffer) {
 			VK_CHECK_RESULT(cameraUbo.map());
 			std::memcpy(cameraUbo.mapped, &cameraParams, sizeof(cameraParams));
+			cameraUbo.unmap();
+		}
+		cascadeHasValidFit[cascadeIndex] = true;
+	}
+
+	int firstValidCascade = -1;
+	for (uint32_t i = 0; i < cascadeCount; ++i) {
+		if (cascadeHasValidFit[i]) {
+			firstValidCascade = static_cast<int>(i);
+			break;
+		}
+	}
+	if (firstValidCascade < 0) {
+		// 本帧没有任何可用级联拟合时直接关闭阴影，避免使用跨帧残留矩阵造成闪烁或分界线。
+		lightMgr_->params.u_ShadowEnabled = 0;
+		lightMgr_->uploadParams2Gpu();
+		return;
+	}
+
+	for (uint32_t cascadeIndex = 0; cascadeIndex < cascadeCount; ++cascadeIndex) {
+		if (cascadeHasValidFit[cascadeIndex]) continue;
+
+		int fallbackCascade = static_cast<int>(cascadeIndex) - 1;
+		while (fallbackCascade >= 0 && !cascadeHasValidFit[fallbackCascade]) {
+			--fallbackCascade;
+		}
+		if (fallbackCascade < 0) fallbackCascade = firstValidCascade;
+
+		// 无有效 receiver 的级联复用最近有效级联，保证 split 切换时不会采样到未初始化参数。
+		lightMgr_->params.u_ShadowViewProjection[cascadeIndex] = lightMgr_->params.u_ShadowViewProjection[fallbackCascade];
+		shadowPass_.cascadeCameraParams[cascadeIndex] = shadowPass_.cascadeCameraParams[fallbackCascade];
+
+		auto& cameraUbo = shadowPass_.cameraUniformBuffers[rgFrameIndex_][cascadeIndex];
+		if (cameraUbo.buffer) {
+			VK_CHECK_RESULT(cameraUbo.map());
+			std::memcpy(cameraUbo.mapped, &shadowPass_.cascadeCameraParams[cascadeIndex], sizeof(CameraUniforms));
 			cameraUbo.unmap();
 		}
 	}

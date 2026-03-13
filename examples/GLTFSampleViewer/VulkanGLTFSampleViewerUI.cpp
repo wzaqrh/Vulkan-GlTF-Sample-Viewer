@@ -1463,6 +1463,7 @@ void VulkanGLTFSampleViewer::OnUpdateUIOverlay(vks::UIOverlay* overlay)
 				shaderMacroError_.clear();
 				destroyRenderGraph();
 				preparePipelines();
+				syncAllFlightFrameResources();
 			}
 		}
 		if (!shaderMacroError_.empty()) {
@@ -1557,13 +1558,19 @@ void VulkanGLTFSampleViewer::OnUpdateUIOverlay(vks::UIOverlay* overlay)
 
 	if (oldConstantValue != constantValue_)
 	{
+		waitRenderGraphRunnablesIdle();
 		destroyRenderGraph();
+		
 		preparePipelines();
+		syncAllFlightFrameResources();
 	}
 	if (oldSmaaEnabled != smaaEnabled_) {
+		waitRenderGraphRunnablesIdle();
 		destroyRenderGraph();
+
 		if (smaaEnabled_) createSmaaPassResources();
 		else smaaPass_.destroy(device, descriptorPool);
+		syncAllFlightFrameResources();
 	}
 	if (userCamera_->getCurrentIndex() != cameraIndex)
 	{
